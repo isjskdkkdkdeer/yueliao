@@ -268,7 +268,7 @@ function geminiKey(): string {
   );
 }
 function geminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || "gemini-2.0-flash";
+  return process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash";
 }
 
 function glmRoute(): "direct" | "none" {
@@ -376,7 +376,7 @@ async function chatTranslate(args: {
    Endpoint: POST /v1beta/models/{model}:generateContent with the
    key in the x-goog-api-key header. The free tier key comes from
    Google AI Studio (GEMINI_API_KEY; GOOGLE_API_KEY is accepted
-   as an alias). Default model is gemini-2.0-flash — the current
+   as an alias). Default model is gemini-3.8-flash — the current
    free-tier Flash model — overridable via GEMINI_MODEL. */
 async function geminiTranslateCall(args: {
   text: string;
@@ -866,7 +866,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   async geminiTranslate(args) {
     // Primary channel: Google Gemini free tier via AI Studio.
     // Key is GEMINI_API_KEY (GOOGLE_API_KEY accepted as alias),
-    // model defaults to gemini-2.0-flash, overridable via
+    // model defaults to gemini-3.8-flash, overridable via
     // GEMINI_MODEL — all server-side only.
     return geminiTranslateCall({
       text: args.text,

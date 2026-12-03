@@ -71,7 +71,7 @@ function glossaryHint(pairs: { zh: string; vi: string }[]): string {
    call notes. No call site talks to a provider directly.
 
    Channel order: Gemini primary (Google AI Studio free tier,
-   GEMINI_API_KEY / GOOGLE_API_KEY, model gemini-2.0-flash by
+   GEMINI_API_KEY / GOOGLE_API_KEY, model gemini-3.8-flash by
    default), then GLM-4-Flash (direct Zhipu only, when
    ZHIPU_API_KEY is set). All keys live in the server environment
    behind the privileged handlers; nothing reaches the client.

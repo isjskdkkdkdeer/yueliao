@@ -6,7 +6,7 @@
 // `generationConfig.responseMimeType: "application/json"`, then
 // `schema.parse` on the parsed JSON content. Key: GEMINI_API_KEY
 // (GOOGLE_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY accepted as
-// aliases). Model: GEMINI_MODEL, else "gemini-2.0-flash" (Google AI
+// aliases). Model: GEMINI_MODEL, else "gemini-3.8-flash" (Google AI
 // Studio free tier).
 //
 // NO-KEY FALLBACK (demo / no-key mode): when no Gemini key is set
@@ -30,7 +30,7 @@ import type { InferenceClient, InferenceCompleteOptions } from "./sdk.js";
 
 const GEMINI_URL_BASE =
   "https://generativelanguage.googleapis.com/v1beta/models";
-const DEFAULT_MODEL = "gemini-2.0-flash";
+const DEFAULT_MODEL = "gemini-3.8-flash";
 const NO_KEY_ASSISTANT_REPLY =
   "未配置 GEMINI_API_KEY，AI 助手暂不可用。请在服务器环境变量中设置 GEMINI_API_KEY 后重试。";
 const NO_KEY_NOTE_SUMMARY = "未配置 GEMINI_API_KEY，无法生成通话笔记。";
