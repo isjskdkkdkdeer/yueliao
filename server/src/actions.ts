@@ -691,7 +691,7 @@ async function hashPassword(password: string): Promise<string> {
   return `pbkdf2:${PBKDF2_ITERATIONS}:${salt}:${digest}`;
 }
 
-async function verifyPassword(
+export async function verifyPassword(
   password: string,
   stored: string,
 ): Promise<boolean> {
