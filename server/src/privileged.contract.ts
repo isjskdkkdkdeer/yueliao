@@ -155,6 +155,26 @@ export const privileged = definePrivilegedContracts({
       configured: z.boolean(),
     }),
   },
+  // Readiness probe for the authorize step: Telegram only
+  // processes logins whose redirect_uri was pre-registered in
+  // @BotFather (Login Widget → Allowed URLs); for a bot with no
+  // matching registration its authorize endpoint answers the
+  // plain text "redirect_uri required" instead of the login page.
+  // The handler replays a minimal authorize request server-side
+  // so the client can warn in-app instead of stranding the user
+  // on that dead-end page. `accepted` is false ONLY for
+  // Telegram's two known plain-text refusals; any other outcome
+  // (login page, redirect, network failure) reports accepted so
+  // a probe quirk can never block a login that would have worked.
+  telegramAuthorizeProbe: {
+    request: z.object({
+      redirect_uri: z.string(),
+    }),
+    response: z.object({
+      accepted: z.boolean(),
+      problem: z.string(),
+    }),
+  },
   // Authorization Code Flow + PKCE, server side: exchanges the
   // one-time code (with the client's code_verifier and the exact
   // redirect_uri the client used, so native iOS/Android clients

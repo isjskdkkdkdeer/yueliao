@@ -184,6 +184,28 @@ export const privileged = definePrivilegedContracts({
   // exp, nonce) before returning the profile claims. `error` is a
   // stable machine code, "" on success; the action layer maps it
   // to user-facing wording.
+  // Readiness probe for the authorize step: Telegram only
+  // processes logins whose redirect_uri was pre-registered in
+  // @BotFather (Login Widget → Allowed URLs); for a bot with no
+  // matching registration its authorize endpoint answers the
+  // plain text "redirect_uri required" instead of the login page
+  // (verified live 2026-12-04 — the parameter IS sent, the
+  // registration is what's missing). The handler replays a
+  // minimal authorize request server-side so the client can warn
+  // in-app instead of stranding the user on that dead-end page.
+  // `accepted` is false ONLY for Telegram's two known plain-text
+  // refusals; any other outcome (login page, redirect, network
+  // failure) reports accepted so a probe quirk can never block a
+  // login that would have worked.
+  telegramAuthorizeProbe: {
+    request: z.object({
+      redirect_uri: z.string(),
+    }),
+    response: z.object({
+      accepted: z.boolean(),
+      problem: z.string(),
+    }),
+  },
   telegramExchangeCode: {
     request: z.object({
       code: z.string(),
@@ -345,6 +367,7 @@ function groqKey(stored: string): string {
    client ID alone (public: it appears in every authorize URL)
    plus a configured flag that also requires the secret. */
 const TELEGRAM_ISSUER = "https://oauth.telegram.org";
+const TELEGRAM_AUTHORIZE_URL = "https://oauth.telegram.org/auth";
 const TELEGRAM_TOKEN_URL = "https://oauth.telegram.org/token";
 const TELEGRAM_JWKS_URL = "https://oauth.telegram.org/.well-known/jwks.json";
 
@@ -779,6 +802,37 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       configured: Boolean(clientId && telegramClientSecret()),
     };
   },
+  async telegramAuthorizeProbe(args) {
+    const clientId = telegramClientId();
+    if (!clientId) return { accepted: false, problem: "not_configured" };
+    try {
+      const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: args.redirect_uri,
+        response_type: "code",
+        scope: "openid",
+      });
+      const res = await fetch(`${TELEGRAM_AUTHORIZE_URL}?${params}`, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+          Accept: "text/html",
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      const body = (await res.text()).trim();
+      if (body === "redirect_uri required") {
+        return { accepted: false, problem: "redirect_uri_not_registered" };
+      }
+      if (body === "bot_id required") {
+        return { accepted: false, problem: "client_unknown" };
+      }
+      return { accepted: true, problem: "" };
+    } catch {
+      // Fail open: an unreachable probe must not block a login.
+      return { accepted: true, problem: "" };
+    }
+  },
   async telegramExchangeCode(args) {
     const clientId = telegramClientId();
     const clientSecret = telegramClientSecret();
@@ -805,6 +859,9 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           grant_type: "authorization_code",
           code: args.code,
           redirect_uri: args.redirect_uri,
+          // Telegram's documented token request carries the
+          // client_id in the body alongside the Basic header.
+          client_id: clientId,
           code_verifier: args.code_verifier,
         }).toString(),
         signal: AbortSignal.timeout(15000),

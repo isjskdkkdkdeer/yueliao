@@ -3201,6 +3201,35 @@ export const Actions = {
     },
   }),
 
+  checkTelegramLoginReady: defineAction({
+    description:
+      "Checks before the browser is sent to Telegram whether Telegram will accept this deployment's redirect_uri: Telegram only processes logins for redirect URIs pre-registered in @BotFather (Login Widget → Allowed URLs) and otherwise answers 'redirect_uri required'. The probe replays a minimal authorize request server-side; it fails open, so only Telegram's known plain-text refusals report ready=false.",
+    request: z.object({
+      redirect_uri: z.string().trim().min(1).max(500),
+    }),
+    response: z.object({
+      configured: z.boolean(),
+      ready: z.boolean(),
+      problem: z.string(),
+    }),
+    privileged: [privileged.telegramConfig, privileged.telegramAuthorizeProbe],
+    async handler(ctx, args) {
+      const cfg = await ctx.executePrivileged(privileged.telegramConfig, {});
+      if (!cfg.configured) {
+        return { configured: false, ready: false, problem: "not_configured" };
+      }
+      const probe = await ctx.executePrivileged(
+        privileged.telegramAuthorizeProbe,
+        { redirect_uri: args.redirect_uri },
+      );
+      return {
+        configured: true,
+        ready: probe.accepted,
+        problem: probe.problem,
+      };
+    },
+  }),
+
   loginWithTelegram: defineAction({
     description:
       "Completes a Telegram OIDC login: the server exchanges the authorization code (Authorization Code Flow + PKCE) and verifies the ID token's signature, issuer, audience, expiry and nonce before binding the Telegram identity (sub) to an account — creating the account with a fresh numeric YueLiao ID and the Telegram name / picture on first authorization, signing in directly afterwards. Accepts the caller's redirect_uri so native iOS/Android clients can reuse the same exchange with their own callback.",

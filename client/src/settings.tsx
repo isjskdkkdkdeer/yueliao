@@ -37,7 +37,7 @@ import {
 } from "./ui";
 import { TranslationHistorySheet } from "./pages";
 import { NetworkDiagnostics } from "./netdiag";
-import { startTelegramLogin } from "./telegram";
+import { startTelegramLogin, telegramRedirectUri } from "./telegram";
 /* The welcome hero icon: the user's own uploaded app-icon artwork
    (YL letters + speech bubble on a pastel squircle), used as-is —
    never redrawn or recoloured. The JPEG carries black matte
@@ -968,6 +968,35 @@ export function AuthPanel({
     if (!cfg?.configured || !cfg.client_id) {
       setError(t("Telegram 登录暂未配置，请稍后再试"));
       return;
+    }
+    /* Pre-flight: Telegram only processes logins whose
+       redirect_uri was pre-registered in @BotFather (Login
+       Widget → Allowed URLs); without that registration its
+       authorize page is a plain-text dead end ("redirect_uri
+       required") with no way back. The server probe replays the
+       authorize request and reports that exact refusal, so the
+       warning can name the missing step — and the exact callback
+       URL to register — right here. The probe fails open: any
+       doubt and the flow proceeds exactly as before. */
+    try {
+      const check = await api.checkTelegramLoginReady({
+        redirect_uri: telegramRedirectUri(),
+      });
+      if (check.configured && !check.ready) {
+        if (check.problem === "redirect_uri_not_registered") {
+          setError(
+            t(
+              "Telegram 登录还没开通：回调地址没有在 @BotFather 登记。请打开 @BotFather → 这个机器人 → Login Widget → Allowed URLs，添加：{redirect_uri}",
+              { redirect_uri: telegramRedirectUri() },
+            ),
+          );
+        } else {
+          setError(t("Telegram 登录暂未配置，请稍后再试"));
+        }
+        return;
+      }
+    } catch {
+      /* Probe unreachable — proceed with the redirect as before. */
     }
     try {
       await startTelegramLogin(cfg.client_id);

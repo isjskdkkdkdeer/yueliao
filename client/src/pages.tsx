@@ -99,12 +99,18 @@ function ContactFormSheet({
   open,
   initial,
   onClose,
+  onAddById,
   notify,
   celebrate,
 }: {
   open: boolean;
   initial: Contact | null;
   onClose: () => void;
+  // Create mode only: jump to the add-friend-by-ID sheet. A
+  // hand-typed entry is a local address-book record, not a friend
+  // relation — the hint at the top of the form says so and this
+  // is the way out of the dead end.
+  onAddById?: () => void;
   notify: (m: string, tone?: "ok" | "error") => void;
   celebrate: (m: string) => void;
 }) {
@@ -163,6 +169,20 @@ function ContactFormSheet({
   return (
     <Sheet open={open} onClose={onClose} title={initial ? t("编辑联系人") : t("新建联系人")}>
       <div className="flex flex-col gap-3 pb-4">
+        {!initial && onAddById ? (
+          <div className="rounded-2xl bg-[var(--surface-2)] px-4 py-3">
+            <p className="text-sm leading-relaxed text-[var(--dim)]">
+              {t("这只是把姓名电话记进通讯录，没有验证对方的越聊账号；要真正加上好友，请用对方的越聊 ID 添加。")}
+            </p>
+            <button
+              type="button"
+              onClick={onAddById}
+              className="lg-press mt-2 text-sm font-semibold text-[var(--accent)]"
+            >
+              {t("用对方的 ID 添加好友")}
+            </button>
+          </div>
+        ) : null}
         <div>
           <label htmlFor="contact-name" className="mb-1.5 block text-sm text-[var(--dim)]">
             {t("姓名 *")}
@@ -501,45 +521,51 @@ function ContactProfile({
   );
 }
 
-/* ---------- Invite a friend by YueLiao ID ----------
+/* ---------- Friends by YueLiao ID ----------
    The friend model needs no room link or QR-to-join: once both
    sides are contacts, dialling the contact lands in the same room.
-   The missing link was getting the other side INTO the app and
-   added as a friend — done by sharing my own immutable YueLiao ID
-   (9 digits, the same one on my profile / QR code; IDs shared
-   before the numeric switch still carry the old VT prefix and
-   are accepted too — see submitAddFriend). Copy puts
-   just the ID on the clipboard; 分享 goes through the system share
-   sheet with the full invite text, falling back to copying that
-   text when the browser has no share sheet. No download URL is
-   included — none exists yet, and inventing one would be fake. */
-function InviteSheet({
-  open,
-  onClose,
+   The link that makes it real is the verified YueLiao ID (9
+   digits, the same one on my profile / QR code; IDs shared before
+   the numeric switch still carry the old VT prefix and are
+   accepted too — see submitAddFriend). Two sheets carry it:
+   - AddFriendSheet — what the contacts page's + button and the
+     empty-state CTA open. Adding by ID leads; sharing my own ID
+     and the manual name/phone form are one tap away inside it.
+   - InviteSheet — the share button's sheet: sharing my ID leads,
+     with the same add-by-ID form below it.
+   A hand-typed contact (ContactFormSheet) is only a local
+   address-book entry — no verified ID, no friend relation — and
+   the sheets now say so instead of letting the manual form pass
+   for adding a friend (it was the + button's only destination,
+   which is why adding a friend felt disconnected). */
+function AddFriendByIdForm({
   notify,
   celebrate,
+  onAdded,
+  submitPrimary,
 }: {
-  open: boolean;
-  onClose: () => void;
   notify: (m: string, tone?: "ok" | "error") => void;
   celebrate: (m: string) => void;
+  onAdded: () => void;
+  submitPrimary?: boolean;
 }) {
   const qc = useQueryClient();
   const settings = useQuery({
     queryKey: ["settings"],
     queryFn: () => api.getSettings({}),
-    enabled: open,
   });
   const myId = settings.data?.settings.account_id ?? "";
 
-  // Add-by-ID: the reverse direction of the invite. The other
-  // side sends me THEIR YueLiao ID; I type it here with the name
-  // they go by. The server verifies the ID against the accounts
-  // table — it must belong to a real account — and creates the
-  // friendship on BOTH sides, so the other side finds me in
-  // their contacts too. Server refusals (no such ID, already
-  // friends, my own ID, not signed in) are shown verbatim under
-  // the form.
+  // Add-by-ID: the other side sends me THEIR YueLiao ID; I type
+  // it here with the name they go by. The server verifies the ID
+  // against the accounts table — it must belong to a real
+  // account — and creates the friendship on BOTH sides, so the
+  // other side finds me in their contacts too. Server refusals
+  // (no such ID, already friends, my own ID, not signed in) are
+  // shown verbatim under the form. The form's state lives here,
+  // inside the sheet's children, so closing the sheet unmounts
+  // it and the next open starts clean instead of resurrecting
+  // the last attempt's ID, name and error.
   const [friendId, setFriendId] = useState("");
   const [friendName, setFriendName] = useState("");
   const [addError, setAddError] = useState("");
@@ -557,10 +583,7 @@ function InviteSheet({
         setAddError(t("对方已经是你的联系人了"));
         return;
       }
-      setFriendId("");
-      setFriendName("");
-      setAddError("");
-      onClose();
+      onAdded();
       // Same first-contact milestone as the form sheet: adding by
       // ID is still adding your first friend.
       void api
@@ -605,6 +628,74 @@ function InviteSheet({
     setAddError("");
     addFriend.mutate();
   };
+
+  return (
+    <div>
+      <p className="text-base font-medium text-[var(--text)]">{t("用对方的 ID 添加好友")}</p>
+      <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">
+        {t("对方把他的越聊 ID 发给你后，填在这里就能把他加进联系人。")}
+      </p>
+      <label className="mt-3 block">
+        <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">{t("对方的越聊 ID")}</span>
+        <input
+          {...FIELDS.addFriendById.yueliao_id}
+          aria-label={t("对方的越聊 ID")}
+          value={friendId}
+          onChange={(e) => setFriendId(e.target.value)}
+          placeholder={t("9 位数字")}
+          autoCapitalize="characters"
+          autoCorrect="off"
+          className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] tabular-nums outline-none placeholder:text-[var(--faint)]"
+        />
+      </label>
+      <label className="mt-3 block">
+        <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">{t("对方的名字")}</span>
+        <input
+          {...FIELDS.addFriendById.name}
+          aria-label={t("对方的名字")}
+          value={friendName}
+          onChange={(e) => setFriendName(e.target.value)}
+          placeholder={t("例如：阮文安")}
+          className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+        />
+      </label>
+      {addError ? (
+        <p role="alert" className="mt-2 text-sm text-[var(--red)]">
+          {addError}
+        </p>
+      ) : null}
+      <button
+        type="button"
+        onClick={submitAddFriend}
+        disabled={addFriend.isPending}
+        className={
+          submitPrimary
+            ? "btn-gloss lg-press mt-3 flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-base font-medium disabled:opacity-50"
+            : "lg-press mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-[var(--card-border)] bg-[var(--surface)] py-3.5 text-base font-semibold text-[var(--accent)] disabled:opacity-50"
+        }
+        style={submitPrimary ? undefined : { borderWidth: "0.5px" }}
+      >
+        {addFriend.isPending ? t("添加中…") : t("添加为联系人")}
+      </button>
+    </div>
+  );
+}
+
+/* My own YueLiao ID, to hand to the other side: copy puts just
+   the ID on the clipboard; 分享 goes through the system share
+   sheet with the full invite text, falling back to copying that
+   text when the browser has no share sheet. No download URL is
+   included — none exists yet, and inventing one would be fake. */
+function MyInviteBlock({
+  notify,
+}: {
+  notify: (m: string, tone?: "ok" | "error") => void;
+}) {
+  const settings = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.getSettings({}),
+  });
+  const myId = settings.data?.settings.account_id ?? "";
   const inviteText = t("我在用「越聊」和越南伙伴打带中越双语字幕的视频通话。装好越聊后，用我的越聊 ID 加我为好友：{myId}。加好后点我的名字就能直接拨打，通话里说话自动出双语字幕。", { myId });
 
   const copyId = async () => {
@@ -630,100 +721,131 @@ function InviteSheet({
     }
   };
 
+  if (settings.isError) {
+    return (
+      <div className="rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
+        <p className="text-base text-[var(--text)]">{t("越聊 ID 加载失败")}</p>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">{t("请检查网络后重试。")}</p>
+        <button
+          type="button"
+          onClick={() => void settings.refetch()}
+          className="mt-2.5 rounded-full glass-chip px-4 py-2 text-sm font-medium text-[var(--accent)]"
+        >
+          {t("重新加载")}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
+        <span className="min-w-0">
+          <span className="block text-sm text-[var(--dim)]">{t("我的越聊 ID")}</span>
+          <span className="block truncate text-xl font-semibold tracking-wide text-[var(--text)] tabular-nums">
+            {myId || t("加载中…")}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={copyId}
+          disabled={!myId}
+          className="lg-press flex shrink-0 items-center gap-1.5 rounded-full glass-chip px-3.5 py-2 text-sm font-medium text-[var(--accent)] disabled:opacity-50"
+        >
+          {I.copy(16)} {t("复制 ID")}
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={shareInvite}
+        disabled={!myId}
+        className="btn-gloss lg-press flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-base font-medium disabled:opacity-50"
+      >
+        {I.share(18)} {t("分享给好友")}
+      </button>
+      <p className="text-sm leading-relaxed text-[var(--faint)]">
+        {t("对方还没装越聊也没关系：把 ID 连同邀请一起发过去，对方装好后加你即可。")}
+      </p>
+    </>
+  );
+}
+
+function InviteSheet({
+  open,
+  onClose,
+  notify,
+  celebrate,
+}: {
+  open: boolean;
+  onClose: () => void;
+  notify: (m: string, tone?: "ok" | "error") => void;
+  celebrate: (m: string) => void;
+}) {
   return (
     <Sheet open={open} onClose={onClose} title={t("邀请好友")}>
       <div className="flex flex-col gap-3 pb-4">
         <p className="text-base leading-relaxed text-[var(--text)]">
           {t("把你的越聊 ID 发给对方。对方装好越聊后用这个 ID 加你为好友，你们就是联系人了——点名字直接拨打，进的是同一间通话，不用再发房间链接。")}
         </p>
-        {settings.isError ? (
-          <div className="rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
-            <p className="text-base text-[var(--text)]">{t("越聊 ID 加载失败")}</p>
-            <p className="mt-0.5 text-sm text-[var(--dim)]">{t("请检查网络后重试。")}</p>
-            <button
-              type="button"
-              onClick={() => void settings.refetch()}
-              className="mt-2.5 rounded-full glass-chip px-4 py-2 text-sm font-medium text-[var(--accent)]"
-            >
-              {t("重新加载")}
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
-              <span className="min-w-0">
-                <span className="block text-sm text-[var(--dim)]">{t("我的越聊 ID")}</span>
-                <span className="block truncate text-xl font-semibold tracking-wide text-[var(--text)] tabular-nums">
-                  {myId || t("加载中…")}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={copyId}
-                disabled={!myId}
-                className="lg-press flex shrink-0 items-center gap-1.5 rounded-full glass-chip px-3.5 py-2 text-sm font-medium text-[var(--accent)] disabled:opacity-50"
-              >
-                {I.copy(16)} {t("复制 ID")}
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={shareInvite}
-              disabled={!myId}
-              className="btn-gloss lg-press flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-base font-medium disabled:opacity-50"
-            >
-              {I.share(18)} {t("分享给好友")}
-            </button>
-            <p className="text-sm leading-relaxed text-[var(--faint)]">
-              {t("对方还没装越聊也没关系：把 ID 连同邀请一起发过去，对方装好后加你即可。")}
-            </p>
-          </>
-        )}
+        <MyInviteBlock notify={notify} />
+        <div className="vt-hairline" />
+        <AddFriendByIdForm notify={notify} celebrate={celebrate} onAdded={onClose} />
+      </div>
+    </Sheet>
+  );
+}
+
+/* The contacts page's primary add entry (the + button and the
+   empty-state CTA): adding a friend by YueLiao ID leads, because
+   that is the only path that creates a real, two-sided friend
+   relation. The reverse direction (share my ID so the other side
+   adds me) and the manual name/phone entry stay inside the same
+   sheet, one tap away, each labelled for what it actually does. */
+function AddFriendSheet({
+  open,
+  onClose,
+  notify,
+  celebrate,
+  onShareMine,
+  onManualNew,
+}: {
+  open: boolean;
+  onClose: () => void;
+  notify: (m: string, tone?: "ok" | "error") => void;
+  celebrate: (m: string) => void;
+  onShareMine: () => void;
+  onManualNew: () => void;
+}) {
+  return (
+    <Sheet open={open} onClose={onClose} title={t("添加好友")}>
+      <div className="flex flex-col gap-3 pb-4">
+        <AddFriendByIdForm notify={notify} celebrate={celebrate} onAdded={onClose} submitPrimary />
         <div className="vt-hairline" />
         <div>
-          <p className="text-base font-medium text-[var(--text)]">{t("用对方的 ID 添加好友")}</p>
+          <p className="text-base font-medium text-[var(--text)]">{t("让对方加你")}</p>
           <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">
-            {t("对方把他的越聊 ID 发给你后，填在这里就能把他加进联系人。")}
+            {t("把你的越聊 ID 发给对方，对方用你的 ID 就能把你加为好友。")}
           </p>
-          <label className="mt-3 block">
-            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">{t("对方的越聊 ID")}</span>
-            <input
-              {...FIELDS.addFriendById.yueliao_id}
-              aria-label={t("对方的越聊 ID")}
-              value={friendId}
-              onChange={(e) => setFriendId(e.target.value)}
-              placeholder={t("9 位数字")}
-              autoCapitalize="characters"
-              autoCorrect="off"
-              className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] tabular-nums outline-none placeholder:text-[var(--faint)]"
-            />
-          </label>
-          <label className="mt-3 block">
-            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">{t("对方的名字")}</span>
-            <input
-              {...FIELDS.addFriendById.name}
-              aria-label={t("对方的名字")}
-              value={friendName}
-              onChange={(e) => setFriendName(e.target.value)}
-              placeholder={t("例如：阮文安")}
-              className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
-            />
-          </label>
-          {addError ? (
-            <p role="alert" className="mt-2 text-sm text-[var(--red)]">
-              {addError}
-            </p>
-          ) : null}
           <button
             type="button"
-            onClick={submitAddFriend}
-            disabled={addFriend.isPending}
-            className="lg-press mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-[var(--card-border)] bg-[var(--surface)] py-3.5 text-base font-semibold text-[var(--accent)] disabled:opacity-50"
+            onClick={onShareMine}
+            className="lg-press mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-[var(--card-border)] bg-[var(--surface)] py-3.5 text-base font-semibold text-[var(--accent)]"
             style={{ borderWidth: "0.5px" }}
           >
-            {addFriend.isPending ? t("添加中…") : t("添加为联系人")}
+            {I.share(18)} {t("分享我的越聊 ID")}
           </button>
         </div>
+        <div className="vt-hairline" />
+        <button
+          type="button"
+          onClick={onManualNew}
+          className="lg-press flex w-full items-center gap-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3.5 text-left"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-base font-medium text-[var(--text)]">{t("手动新建联系人")}</span>
+            <span className="block text-sm text-[var(--dim)]">{t("没有对方的越聊 ID 时用，只是记一个姓名电话")}</span>
+          </span>
+          <span className="shrink-0 text-[var(--faint)]">{I.chevR(18)}</span>
+        </button>
       </div>
     </Sheet>
   );
@@ -735,6 +857,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
   const [query, setQuery] = useState("");
   const [searchFocus, setSearchFocus] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [editing, setEditing] = useState<Contact | null>(null);
   const [active, setActive] = useState<Contact | null>(null);
@@ -808,13 +931,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
           <HeaderIconButton label={t("邀请好友")} onClick={() => setInviteOpen(true)}>
             {I.share(19)}
           </HeaderIconButton>
-          <HeaderIconButton
-            label={t("新建联系人")}
-            onClick={() => {
-              setEditing(null);
-              setFormOpen(true);
-            }}
-          >
+          <HeaderIconButton label={t("添加好友")} onClick={() => setAddOpen(true)}>
             {I.plus(20)}
           </HeaderIconButton>
         </PageHeader>
@@ -888,13 +1005,8 @@ export function ContactsPage({ nav }: { nav: Nav }) {
               title={t("还没有联系人")}
               hint={t("添加你要沟通的越南伙伴，之后就能直接给他们发双语消息、打带字幕的视频通话。")}
               action={
-                <PrimaryButton
-                  onClick={() => {
-                    setEditing(null);
-                    setFormOpen(true);
-                  }}
-                >
-                  {I.plus(18)} {t("添加联系人")}
+                <PrimaryButton onClick={() => setAddOpen(true)}>
+                  {I.plus(18)} {t("添加好友")}
                 </PrimaryButton>
               }
             />
@@ -1006,8 +1118,28 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         open={formOpen}
         initial={editing}
         onClose={() => setFormOpen(false)}
+        onAddById={() => {
+          setFormOpen(false);
+          setAddOpen(true);
+        }}
         notify={nav.notify}
         celebrate={nav.celebrate}
+      />
+
+      <AddFriendSheet
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        notify={nav.notify}
+        celebrate={nav.celebrate}
+        onShareMine={() => {
+          setAddOpen(false);
+          setInviteOpen(true);
+        }}
+        onManualNew={() => {
+          setAddOpen(false);
+          setEditing(null);
+          setFormOpen(true);
+        }}
       />
 
       <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} notify={nav.notify} celebrate={nav.celebrate} />
