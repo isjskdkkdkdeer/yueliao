@@ -128,11 +128,24 @@ export function createInferenceClient(): InferenceClient {
         process.env.OPENROUTER_GPT_MODEL?.trim() ||
         DEFAULT_MODEL;
       const timeoutSecs = options.timeout_secs ?? 60;
+      // The response is parsed against a Zod object schema, but
+      // response_format alone does not tell the model WHICH keys the
+      // object must have: free models return valid JSON with the wrong
+      // shape (an array, or an object with other keys) and schema.parse
+      // then fails. State the exact top-level keys in the prompt so the
+      // model returns the shape the caller expects. Keyed path only —
+      // the no-key phrasebook above parses the raw prompt, so it must
+      // stay untouched.
+      const requiredKeys = objectSchemaKeys(options.schema);
+      const userContent =
+        requiredKeys.length > 0
+          ? `${prompt}\n\nRespond with a JSON object with exactly these top-level keys: ${requiredKeys.join(", ")}. Do not add other keys.`
+          : prompt;
       // Images are accepted by the contract but not used: YueLiao's
       // inference calls are text-only (translation / assistant / notes).
       const messages: { role: string; content: string }[] = [];
       if (options.system) messages.push({ role: "system", content: options.system });
-      messages.push({ role: "user", content: prompt });
+      messages.push({ role: "user", content: userContent });
 
       let res: Response;
       try {
