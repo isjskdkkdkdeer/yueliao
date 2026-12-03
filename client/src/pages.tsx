@@ -60,7 +60,7 @@ function PageHeader({
 }) {
   return (
     <header className="pt-safe shrink-0">
-      <div className="flex items-end justify-between px-4 pt-4 pb-3">
+      <div className="yl-page-heading flex items-end justify-between px-4 pt-4 pb-3">
         <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">{title}</h1>
         <div className="flex items-center gap-2 pb-1">{children}</div>
       </div>
@@ -85,7 +85,7 @@ function HeaderIconButton({
         vibrate(6);
         onClick();
       }}
-      className="lg-press vt-hit vt-card flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--accent)]"
+      className="yl-header-action lg-press vt-hit vt-card flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--accent)]"
     >
       {children}
     </button>
@@ -399,7 +399,7 @@ function ContactProfile({
           onPointerMove={cardMove}
           onPointerUp={cardUp}
           onPointerCancel={cardUp}
-          className={`vt-card pointer-events-auto w-full rounded-[28px] px-5 pt-14 pb-5 ${
+          className={`yl-profile-sheet vt-card pointer-events-auto w-full rounded-[28px] px-5 pt-14 pb-5 ${
             closing ? "vt-profile-card-out" : grabbed ? "" : "vt-profile-card-in"
           }`}
           style={{
