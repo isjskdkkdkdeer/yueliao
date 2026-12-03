@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "./fields.generated";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
+import { FriendsSheet } from "./FriendsSheet";
 import { ahaClaim } from "./aha";
 import {
 Avatar,
@@ -509,212 +510,6 @@ function ContactProfile({
   );
 }
 
-/* ---------- Invite a friend by YueLiao ID ----------
-   The friend model needs no room link or QR-to-join: once both
-   sides are contacts, dialling the contact lands in the same room.
-   The missing link was getting the other side INTO the app and
-   added as a friend — done by sharing my own immutable YueLiao ID
-   (VT + 9 digits, the same one on my profile / QR code). Copy puts
-   just the ID on the clipboard; 分享 goes through the system share
-   sheet with the full invite text, falling back to copying that
-   text when the browser has no share sheet. No download URL is
-   included — none exists yet, and inventing one would be fake. */
-function InviteSheet({
-  open,
-  onClose,
-  notify,
-  celebrate,
-}: {
-  open: boolean;
-  onClose: () => void;
-  notify: (m: string, tone?: "ok" | "error") => void;
-  celebrate: (m: string) => void;
-}) {
-  const qc = useQueryClient();
-  const settings = useQuery({
-    queryKey: ["settings"],
-    queryFn: () => api.getSettings({}),
-    enabled: open,
-  });
-  const myId = settings.data?.settings.account_id ?? "";
-
-  // Add-by-ID: the reverse direction of the invite. The other
-  // side sends me THEIR YueLiao ID; I type it here with the name
-  // they go by and they land in my contacts (the ID is kept on
-  // the contact's note, so it stays visible on their profile).
-  // There is no server directory to look a name up from an ID —
-  // the name field is asked for, never invented.
-  const [friendId, setFriendId] = useState("");
-  const [friendName, setFriendName] = useState("");
-  const [addError, setAddError] = useState("");
-  const addFriend = useMutation({
-    mutationFn: async () =>
-      await api.addContact({
-        name: friendName.trim(),
-        phone: "",
-        note: `越聊 ID：${friendId.trim().toUpperCase()}`,
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["contacts"] });
-      setFriendId("");
-      setFriendName("");
-      setAddError("");
-      onClose();
-      // Same first-contact milestone as the form sheet: adding by
-      // ID is still adding your first friend.
-      void api
-        .listContacts({})
-        .then((r) => {
-          if (r.contacts.length === 1 && ahaClaim("contact")) {
-            celebrate("第一位联系人 — 点名字就能拨打双语电话");
-          } else {
-            notify("已添加为联系人");
-          }
-        })
-        .catch(() => notify("已添加为联系人"));
-    },
-    onError: () => setAddError("添加失败，请检查网络后重试"),
-  });
-  const submitAddFriend = () => {
-    const id = friendId.trim().toUpperCase();
-    if (!/^VT\d{9}$/.test(id)) {
-      setAddError("越聊 ID 格式不对：应为 VT 加 9 位数字");
-      return;
-    }
-    if (myId && id === myId) {
-      setAddError("这是你自己的 ID，请输入对方的 ID");
-      return;
-    }
-    if (!friendName.trim()) {
-      setAddError("请填写对方的名字");
-      return;
-    }
-    setAddError("");
-    addFriend.mutate();
-  };
-  const inviteText = `我在用「越聊」和越南伙伴打带中越双语字幕的视频通话。装好越聊后，用我的越聊 ID 加我为好友：${myId}。加好后点我的名字就能直接拨打，通话里说话自动出双语字幕。`;
-
-  const copyId = async () => {
-    if (!myId) return;
-    if (await copyText(myId)) notify("越聊 ID 已复制");
-    else notify("复制失败，请长按 ID 手动复制", "error");
-  };
-
-  const shareInvite = async () => {
-    if (!myId) return;
-    if (typeof navigator !== "undefined" && navigator.share) {
-      try {
-        await navigator.share({ title: "邀请你用越聊", text: inviteText });
-      } catch {
-        // User dismissed the share sheet — nothing to report.
-      }
-      return;
-    }
-    if (await copyText(inviteText)) {
-      notify("邀请文案已复制，粘贴发送给对方吧");
-    } else {
-      notify("分享失败，请复制 ID 发送给对方", "error");
-    }
-  };
-
-  return (
-    <Sheet open={open} onClose={onClose} title="邀请好友">
-      <div className="flex flex-col gap-3 pb-4">
-        <p className="text-base leading-relaxed text-[var(--text)]">
-          把你的越聊 ID 发给对方。对方装好越聊后用这个 ID 加你为好友，你们就是联系人了——点名字直接拨打，进的是同一间通话，不用再发房间链接。
-        </p>
-        {settings.isError ? (
-          <div className="rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
-            <p className="text-base text-[var(--text)]">越聊 ID 加载失败</p>
-            <p className="mt-0.5 text-sm text-[var(--dim)]">请检查网络后重试。</p>
-            <button
-              type="button"
-              onClick={() => void settings.refetch()}
-              className="mt-2.5 rounded-full glass-chip px-4 py-2 text-sm font-medium text-[var(--accent)]"
-            >
-              重新加载
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
-              <span className="min-w-0">
-                <span className="block text-sm text-[var(--dim)]">我的越聊 ID</span>
-                <span className="block truncate text-xl font-semibold tracking-wide text-[var(--text)] tabular-nums">
-                  {myId || "加载中…"}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={copyId}
-                disabled={!myId}
-                className="lg-press flex shrink-0 items-center gap-1.5 rounded-full glass-chip px-3.5 py-2 text-sm font-medium text-[var(--accent)] disabled:opacity-50"
-              >
-                {I.copy(16)} 复制 ID
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={shareInvite}
-              disabled={!myId}
-              className="btn-gloss lg-press flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-base font-medium disabled:opacity-50"
-            >
-              {I.share(18)} 分享给好友
-            </button>
-            <p className="text-sm leading-relaxed text-[var(--faint)]">
-              对方还没装越聊也没关系：把 ID 连同邀请一起发过去，对方装好后加你即可。
-            </p>
-          </>
-        )}
-        <div className="vt-hairline" />
-        <div>
-          <p className="text-base font-medium text-[var(--text)]">用对方的 ID 添加好友</p>
-          <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">
-            对方把他的越聊 ID 发给你后，填在这里就能把他加进联系人。
-          </p>
-          <label className="mt-3 block">
-            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">对方的越聊 ID</span>
-            <input
-              aria-label="对方的越聊 ID"
-              value={friendId}
-              onChange={(e) => setFriendId(e.target.value)}
-              placeholder="VT + 9 位数字"
-              autoCapitalize="characters"
-              autoCorrect="off"
-              className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] tabular-nums outline-none placeholder:text-[var(--faint)]"
-            />
-          </label>
-          <label className="mt-3 block">
-            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">对方的名字</span>
-            <input
-              {...FIELDS.addContact.name}
-              aria-label="对方的名字"
-              value={friendName}
-              onChange={(e) => setFriendName(e.target.value)}
-              placeholder="例如：阮文安"
-              className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
-            />
-          </label>
-          {addError ? (
-            <p role="alert" className="mt-2 text-sm text-[var(--red)]">
-              {addError}
-            </p>
-          ) : null}
-          <button
-            type="button"
-            onClick={submitAddFriend}
-            disabled={addFriend.isPending}
-            className="lg-press mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-[var(--card-border)] bg-[var(--surface)] py-3.5 text-base font-semibold text-[var(--accent)] disabled:opacity-50"
-            style={{ borderWidth: "0.5px" }}
-          >
-            {addFriend.isPending ? "添加中…" : "添加为联系人"}
-          </button>
-        </div>
-      </div>
-    </Sheet>
-  );
-}
-
 export function ContactsPage({ nav }: { nav: Nav }) {
   const qc = useQueryClient();
   const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({}) });
@@ -791,7 +586,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         aria-hidden={searchFocus || undefined}
       >
         <PageHeader title="联系人">
-          <HeaderIconButton label="邀请好友" onClick={() => setInviteOpen(true)}>
+          <HeaderIconButton label="加好友" onClick={() => setInviteOpen(true)}>
             {I.share(19)}
           </HeaderIconButton>
           <HeaderIconButton
@@ -998,7 +793,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         celebrate={nav.celebrate}
       />
 
-      <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} notify={nav.notify} celebrate={nav.celebrate} />
+      <FriendsSheet open={inviteOpen} onClose={() => setInviteOpen(false)} />
     </div>
   );
 }
