@@ -531,26 +531,31 @@ function InviteSheet({
 
   // Add-by-ID: the reverse direction of the invite. The other
   // side sends me THEIR YueLiao ID; I type it here with the name
-  // they go by and they land in my contacts (the ID is kept on
-  // the contact's note, so it stays visible on their profile).
-  // There is no server directory to look a name up from an ID —
-  // the name field is asked for, never invented.
+  // they go by. addFriendById VERIFIES the ID against the
+  // accounts on this server (unknown ID, own ID and not-logged-in
+  // all come back as plain errors shown below) and creates the
+  // friendship both ways, so the other side sees me too. The ID
+  // is kept on the contact's note, so it stays visible on their
+  // profile.
   const [friendId, setFriendId] = useState("");
   const [friendName, setFriendName] = useState("");
   const [addError, setAddError] = useState("");
   const addFriend = useMutation({
     mutationFn: async () =>
-      await api.addContact({
+      await api.addFriendById({
+        yueliao_id: friendId.trim().toUpperCase(),
         name: friendName.trim(),
-        phone: "",
-        note: `越聊 ID：${friendId.trim().toUpperCase()}`,
       }),
-    onSuccess: () => {
+    onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["contacts"] });
       setFriendId("");
       setFriendName("");
       setAddError("");
       onClose();
+      if (data.already_friend) {
+        notify("已经是好友");
+        return;
+      }
       // Same first-contact milestone as the form sheet: adding by
       // ID is still adding your first friend.
       void api
@@ -564,7 +569,12 @@ function InviteSheet({
         })
         .catch(() => notify("已添加为联系人"));
     },
-    onError: () => setAddError("添加失败，请检查网络后重试"),
+    onError: (e) =>
+      setAddError(
+        e instanceof Error && e.message
+          ? e.message
+          : "添加失败，请检查网络后重试",
+      ),
   });
   const submitAddFriend = () => {
     const id = friendId.trim().toUpperCase();

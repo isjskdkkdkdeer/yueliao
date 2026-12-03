@@ -42,6 +42,18 @@ export const FIELDS = {
       "maxLength": 80
     }
   },
+  "addFriendById": {
+    "yueliao_id": {
+      "name": "yueliao_id",
+      "maxLength": 12
+    },
+    "name": {
+      "name": "name",
+      "minLength": 1,
+      "required": true,
+      "maxLength": 40
+    }
+  },
   "deleteContact": {
     "id": {
       "name": "id",

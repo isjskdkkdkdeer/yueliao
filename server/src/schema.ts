@@ -5,6 +5,11 @@ export const contacts = sqliteTable("contacts", {
   name: text("name").notNull(),
   phone: text("phone").notNull().default(""),
   note: text("note").notNull().default(""),
+  // Verified YueLiao ID of this contact when added by ID
+  // (addFriendById); NULL for contacts added by hand or before
+  // this column existed. Drives dedupe and the self-exclusion
+  // in listContacts (my own reciprocal row never shows to me).
+  yueliaoId: text("yueliao_id"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -107,6 +112,12 @@ export const accounts = sqliteTable("accounts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   email: text("email").notNull().unique(),
   passwordHash: text("password_hash").notNull().default(""),
+  // The account's own immutable YueLiao ID (VT + 9 digits), used
+  // to add friends by ID. Assigned at registration; accounts that
+  // predate this column get one lazily on first use. Unique when
+  // set; NULL only until assigned (SQLite lets several NULLs share
+  // a unique index).
+  yueliaoId: text("yueliao_id").unique(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

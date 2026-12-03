@@ -7,7 +7,7 @@
 // engine as the no-key-configured fallback.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./sdk.js";
-import { and, asc, desc, eq, gt, gte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, isNull, sql } from "drizzle-orm";
 import { AccessToken } from "livekit-server-sdk";
 import { privileged } from "./privileged.contract.js";
 import * as schema from "./schema.js";
@@ -479,6 +479,9 @@ const contactOut = z.object({
   name: z.string(),
   phone: z.string(),
   note: z.string(),
+  // Verified YueLiao ID when this contact was added by ID; null
+  // for hand-added or older contacts.
+  yueliao_id: z.string().nullable(),
   created_at: z.string(),
 });
 
@@ -533,6 +536,44 @@ function generateAccountId(): string {
   return `VT${Math.floor(100000000 + Math.random() * 900000000)}`;
 }
 
+/* Lazily claims a YueLiao ID for an account that predates the
+   yueliao_id column (or was created before it was assigned).
+   Claims with a guarded update so two concurrent claims cannot
+   overwrite each other; a unique-index collision just retries
+   with a fresh ID. Returns the account's ID. */
+async function ensureAccountYueliaoId(
+  ctx: Ctx,
+  account: { id: number; yueliaoId: string | null },
+): Promise<string> {
+  if (account.yueliaoId) return account.yueliaoId;
+  const db = ctx.db<typeof schema>();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = generateAccountId();
+    try {
+      const [updated] = await db
+        .update(schema.accounts)
+        .set({ yueliaoId: candidate })
+        .where(
+          and(
+            eq(schema.accounts.id, account.id),
+            isNull(schema.accounts.yueliaoId),
+          ),
+        )
+        .returning({ yueliaoId: schema.accounts.yueliaoId });
+      if (updated?.yueliaoId) return updated.yueliaoId;
+    } catch {
+      // Unique-index collision (or a concurrent claim): retry.
+    }
+    const [fresh] = await db
+      .select()
+      .from(schema.accounts)
+      .where(eq(schema.accounts.id, account.id))
+      .limit(1);
+    if (fresh?.yueliaoId) return fresh.yueliaoId;
+  }
+  throw new Error("分配越聊 ID 失败，请重试");
+}
+
 async function readSettings(ctx: Ctx): Promise<SettingsRow> {
   const db = ctx.db<typeof schema>();
   const rows = await db.select().from(schema.settings);
@@ -551,6 +592,17 @@ async function readSettings(ctx: Ctx): Promise<SettingsRow> {
     const fresh = await db.select().from(schema.settings);
     const freshMap = new Map(fresh.map((r) => [r.key, r.value]));
     accountId = freshMap.get("account_id") ?? accountId;
+  }
+  // Signed in: my YueLiao ID is my ACCOUNT's ID, not the shared
+  // device ID above — two accounts on one server have different
+  // IDs, which is what makes adding by ID resolvable at all.
+  // Logged out, the device ID above stays as-is.
+  const sessionEmail = map.get("account_email") ?? "";
+  if (sessionEmail && map.get("logged_out") !== "1") {
+    const account = await findAccount(ctx, sessionEmail);
+    if (account) {
+      accountId = await ensureAccountYueliaoId(ctx, account);
+    }
   }
   const theme = map.get("theme");
   const subtitle = map.get("subtitle_size");
@@ -878,12 +930,28 @@ export const Actions = {
         .select()
         .from(schema.contacts)
         .orderBy(asc(schema.contacts.id));
+      // I never appear in my own contacts: when signed in, hide
+      // the reciprocal row that addFriendById created for the
+      // other side's view of me. Logged out, nothing is hidden.
+      let ownId = "";
+      try {
+        const settings = await readSettings(ctx);
+        if (settings.account_email && !settings.logged_out) {
+          ownId = settings.account_id;
+        }
+      } catch {
+        ownId = "";
+      }
+      const visible = ownId
+        ? rows.filter((r) => r.yueliaoId !== ownId)
+        : rows;
       return {
-        contacts: rows.map((r) => ({
+        contacts: visible.map((r) => ({
           id: r.id,
           name: r.name,
           phone: r.phone,
           note: r.note,
+          yueliao_id: r.yueliaoId ?? null,
           created_at: r.createdAt.toISOString(),
         })),
       };
@@ -927,6 +995,112 @@ export const Actions = {
         .where(eq(schema.contacts.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  /* Add a friend by YueLiao ID — the real version of the
+     InviteSheet's add-by-ID. Unlike addContact (a local
+     address-book row), this VERIFIES the ID: it must belong to
+     a real account on this server. The friendship is mutual:
+     the friend's side gets a reciprocal contact row carrying
+     my ID, so after they sign in they see me too. Adding is
+     idempotent by ID — re-adding returns the existing contact
+     (and repairs a missing reciprocal row). Requires sign-in:
+     a verified two-sided friendship needs both sides to have
+     real accounts, and my own ID is my account's ID. */
+  addFriendById: defineAction({
+    description:
+      "Adds a friend by their YueLiao ID (VT + 9 digits): verifies the ID belongs to a real account on this server, creates the contact, and creates the reciprocal contact for the other side so both sides see each other. Idempotent by ID; requires sign-in.",
+    request: z.object({
+      yueliao_id: z.string().trim().max(12),
+      name: z.string().trim().min(1).max(40),
+    }),
+    response: z.object({
+      id: z.number(),
+      reciprocal_id: z.number(),
+      // True when the friendship already existed (re-add or the
+      // other side added me first): no new rows were created.
+      already_friend: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const friendId = args.yueliao_id.trim().toUpperCase();
+      if (!/^VT\d{9}$/.test(friendId)) {
+        throw new Error("越聊 ID 格式不对：应为 VT 加 9 位数字");
+      }
+      const settings = await readSettings(ctx);
+      if (!settings.account_email || settings.logged_out) {
+        throw new Error("请先登录越聊账号，再用 ID 添加好友");
+      }
+      const myId = settings.account_id;
+      if (friendId === myId) {
+        throw new Error("这是你自己的 ID，请输入对方的 ID");
+      }
+      const db = ctx.db<typeof schema>();
+      const [friend] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.yueliaoId, friendId))
+        .limit(1);
+      if (!friend?.yueliaoId) {
+        throw new Error("该越聊 ID 不存在，请确认后重试");
+      }
+      // Idempotent: already friends — return the existing row
+      // (and repair a missing reciprocal row, if any).
+      const [existing] = await db
+        .select()
+        .from(schema.contacts)
+        .where(eq(schema.contacts.yueliaoId, friendId))
+        .limit(1);
+      let reciprocalId = 0;
+      const [reciprocal] = await db
+        .select()
+        .from(schema.contacts)
+        .where(eq(schema.contacts.yueliaoId, myId))
+        .limit(1);
+      if (reciprocal) {
+        reciprocalId = reciprocal.id;
+      } else {
+        const [created] = await db
+          .insert(schema.contacts)
+          .values({
+            name: settings.profile_name || "越聊好友",
+            phone: "",
+            note: `越聊 ID：${myId}`,
+            yueliaoId: myId,
+          })
+          .returning({ id: schema.contacts.id });
+        if (!created) throw new Error("添加失败，请重试");
+        reciprocalId = created.id;
+      }
+      if (existing) {
+        // Already friends: keep my chosen name for them (the row
+        // may be the reciprocal one the other side created under
+        // their profile name).
+        if (existing.name !== args.name) {
+          await db
+            .update(schema.contacts)
+            .set({ name: args.name })
+            .where(eq(schema.contacts.id, existing.id));
+        }
+        ctx.invalidateQueries();
+        return {
+          id: existing.id,
+          reciprocal_id: reciprocalId,
+          already_friend: true,
+        };
+      }
+      const [mine] = await db
+        .insert(schema.contacts)
+        .values({
+          name: args.name,
+          phone: "",
+          note: `越聊 ID：${friendId}`,
+          yueliaoId: friendId,
+        })
+        .returning({ id: schema.contacts.id });
+      if (!mine) throw new Error("添加失败，请重试");
+      ctx.invalidateQueries();
+      return { id: mine.id, reciprocal_id: reciprocalId, already_friend: false };
     },
   }),
 

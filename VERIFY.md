@@ -157,3 +157,83 @@ npm 10.9.4. No provider keys set; temp database only
 Conclusion: the pushed commit builds and passes the full smoke test
 from a clean clone with no keys set. The honest gaps in §7 are
 unchanged.
+
+## 9. Add-friend by ID + email registration (2026-12-03, artifact v64)
+
+Artifact: `zhong-yue-shi-pin-tong-hua-fan-yi-app` v64 (was v63).
+Repo changes: migration `0014_friend_ids` (`accounts.yueliao_id`
+unique, `contacts.yueliao_id`), `server/src/actions.ts`
+(`addFriendById`, per-account `readSettings` ID, `ensureAccountYueliaoId`
+lazy backfill, `listContacts` self-exclusion, `contactOut.yueliao_id`),
+`client/src/pages.tsx` (InviteSheet calls `addFriendById`, server
+errors shown verbatim, `already_friend` → "已经是好友"),
+`client/src/fields.generated.ts` regenerated (53 actions).
+`npm run typecheck` zero errors (client + server); `npm run build`
+passes (Vite 152 modules, JS 1,346.33 kB, server `tsc` exit 0).
+Migration note: the first 0014 draft lacked drizzle-kit's
+`--> statement-breakpoint` separators, so only its first statement
+ran on a fresh DB (accounts column added, contacts column and unique
+index silently dropped, migration still recorded as applied). Fixed
+by rewriting the file with breakpoints and re-verifying on a fresh
+DB: both columns + `accounts_yueliao_id_unique` present, 14
+migrations recorded.
+
+- **Local two-account functional test** (repo server on a temp DB,
+  port 3100, no keys; test accounts `a/b/c@test.local`, known-code
+  rows seeded by computing the server's salted SHA-256 directly):
+  **33/33 checks PASS** — `getMailStatus` configured=false;
+  `sendEmailCode` without a key returns `{sent:false,
+  mail_configured:false}`; A and B register with the seeded codes
+  and get different VT+9 IDs; wrong code rejected; bad-format /
+  unknown-ID / own-ID (incl. lowercase input) rejected with the
+  exact messages; A adds B (`already_friend=false`), A's list has B
+  (chosen name, note carries B's ID), no self row, exactly 1 contact;
+  re-add returns the same id with `already_friend=true`, still 1
+  contact; B logs in and sees A (reciprocal row, name = A's
+  profile_name, note carries A's ID), no self row, exactly 1 contact;
+  B reverse-adds A → `already_friend`, no new row; A `signalCall`s
+  B's contact, `pollIncomingCall` returns the ringing signal
+  (matching contact_id/name/kind), `respondCall` accepted;
+  logged-out add is blocked ("请先登录"), the list is unfiltered
+  (2 rows), `account_id` falls back to the device ID; legacy
+  account C (NULL `yueliao_id`) gets a VT+9 ID lazily on first
+  login, stable on re-read, distinct from A/B.
+- **Smoke test** (fresh DB, port 3101): **SMOKE: ALL PASS (14/14)**,
+  same 14 checks as §4.
+- **Sandbox (artifact v64) spot-check**: `getMailStatus` →
+  `{"configured": false}`; `addFriendById` while logged out →
+  "请先登录越聊账号，再用 ID 添加好友". The full sandbox
+  two-account chain (A adds B, B logs in sees A, dedupe, four
+  error messages, call signal) was verified end-to-end by the
+  builder in the sandbox (test accounts deleted afterwards).
+
+## 10. Not verified live (stated honestly) — needs Ha
+
+- **Live add-friend and live email registration are NOT verified
+  on https://yueliao.eu.cc.** Both need two real accounts on the
+  live server, and account creation needs email OTP, which needs a
+  Resend key that does not exist anywhere (live `getMailStatus`
+  → `{"configured": false}`, checked 2026-12-03). Nothing was
+  faked: no Resend account or key was created on Ha's behalf.
+- **What Ha must do** (in order): (1) sign up for Resend free
+  (https://resend.com) with his Gmail `jameswilson199079@gmail.com`
+  — with the default sender `onboarding@resend.dev`, Resend free
+  only delivers to the account owner's own email, so using his
+  Gmail as the Resend account email is what makes OTPs arrive;
+  (2) create an API key in the Resend dashboard; (3) get it onto
+  the server: after the redeploy below, put
+  `RESEND_API_KEY=<the key>` in the `.env` at the root of
+  `yueliao-source/` on the Nodaroo panel (Files), then restart;
+  (4) register two accounts in the app (the OTPs will arrive at
+  his Gmail), then A adds B by YueLiao ID, B logs in and sees A,
+  A calls B from the contact. Only then is this job live-proven.
+- **Redeploy** (repo changes above are not yet on the live
+  server): back up the live DB first
+  (`server/data/yueliao.db` — copy it out of the panel before
+  deleting anything), delete `yueliao-source/`, upload +
+  unarchive the new source zip, restore the DB file if it held
+  real data, restart, verify https://yueliao.eu.cc/ and
+  `/api/health` → `{"ok":true}`. Live DB state checked
+  2026-12-03: `listContacts` → `[]`, no session — essentially
+  empty, so wipe risk is currently minimal, but the backup step
+  stays mandatory.
