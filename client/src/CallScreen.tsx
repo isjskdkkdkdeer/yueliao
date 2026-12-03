@@ -2624,9 +2624,8 @@ export function CallScreen({
         </div>
       ) : null}
 
-      {/* Subtitle rail — floats over the video. The caption itself
-          is bare text (no card, no fill, no border) in the
-          app-wide translation colours with a faint halo outline.
+      {/* Subtitle rail — floats over the video. Captions use a dark backing so bilingual text remains readable
+          over both bright and dark video.
           The switch row and composer are chrome and fade with it. */}
       <div data-chrome className="vt-controls-rise relative z-10 shrink-0 px-4" style={{ animationDelay: "300ms" }}>
         {/* Live-translation switch + recognition status */}
@@ -2794,12 +2793,9 @@ export function CallScreen({
         {/* Caption feed — a conversation, not a centred overlay:
             my captions hug the right edge, the peer's the left,
             each capped at 82% width so both sides keep a safe
-            margin clear of the controls and the PiP. Bare text
-            only (transparent background); the ink is the app-wide
-            translation pair — translation line in --tr-text blue,
-            original line in --tr-orig grey — with the faint
-            --tr-halo outline keeping both readable over video
-            and over the bright waiting mesh alike. Provisional
+            margin clear of the controls and the PiP. Caption text sits on
+            a compact dark backing; the translation and
+            original still use the same semantic ink tokens. Provisional
             captions (interim speech / just-sent typed text) sit
             one opacity notch lower with a · 临时 marker and an
             ellipsis until the final translation replaces them. */}
@@ -2815,7 +2811,7 @@ export function CallScreen({
                   setCapEditToGlossary(true);
                   setCapEdit({ id: c.id, draft: c.translation ?? "" });
                 }}
-                className={`vt-pop max-w-[82%] ${
+                className={`vt-pop yl-call-caption max-w-[82%] ${
                   c.who === "me" ? "self-end text-right" : "self-start text-left"
                 } ${c.provisional ? "opacity-70" : ""} ${c.provisional || c.pending ? "" : "cursor-pointer"}`}
               >
