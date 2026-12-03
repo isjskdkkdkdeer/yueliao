@@ -2711,10 +2711,7 @@ html canvas {
   --lg-tab-selection: var(--accent-soft);
   --lg-tab-width: clamp(62px, calc((100vw - 61px) / 4), 88px);
 }
-[data-theme] .vt-tabbar .lg-glass.lg-tab-lens {
-  background-color: var(--accent-soft);
-  background-image: none;
-}
+/* The selection lens stays transparent; Glisse paints the tint behind its copy. */
 [data-theme] .vt-well {
   border-color: var(--border);
 }
