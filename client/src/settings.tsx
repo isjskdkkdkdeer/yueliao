@@ -5,6 +5,7 @@ import { fileToBase64 } from "./rpc";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import {
+  getCurrentUiLang,
   getUiLangPref,
   resolveUiLang,
   seedUiLangPref,
@@ -826,6 +827,7 @@ export function AuthPanel({
   notify,
   embedded = false,
   welcome = false,
+  onOpenTerms,
 }: {
   notify: (m: string, tone?: "ok" | "error") => void;
   /* Inside the 账号安全 sheet the panel must not wear its page
@@ -835,10 +837,15 @@ export function AuthPanel({
      sheet's padding alone. */
   embedded?: boolean;
   /* Logged-out welcome page: no Section card, no 登录/注册 title
-     (the segmented control is the switcher), fields carry their
-     leading icons. State, mutations and validation are shared —
-     only the chrome differs. */
+     (a link under the card switches between the two forms),
+     fields carry their leading icons. State, mutations and
+     validation are shared — only the chrome differs. */
   welcome?: boolean;
+  /* Welcome page only: opens the in-app 用户协议 / 隐私政策
+     pages from the terms checkbox. The settings card and the
+     账号安全 sheet never show the checkbox, so they never pass
+     this. */
+  onOpenTerms?: (which: "terms" | "privacy") => void;
 }) {
   const qc = useQueryClient();
   const mailStatus = useQuery({
@@ -855,6 +862,10 @@ export function AuthPanel({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  /* Welcome register form only: the terms checkbox. Registration
+     must not submit until it is ticked (submitRegister guards on
+     it); the settings card and the sheet never render it. */
+  const [agreed, setAgreed] = useState(false);
   const loginCode = useEmailCode("login");
   const registerCode = useEmailCode("register");
 
@@ -913,6 +924,13 @@ export function AuthPanel({
   };
   const submitRegister = () => {
     setError("");
+    /* The terms checkbox gates registration on the welcome page:
+       the button stays tappable so the user gets a clear hint
+       instead of a dead button. */
+    if (welcome && !agreed) {
+      setError(t("请先阅读并同意用户协议与隐私政策"));
+      return;
+    }
     if (!checkEmail()) return;
     if (!/^\d{6}$/.test(registerCode.code)) {
       setError(t("请输入 6 位验证码"));
@@ -931,10 +949,10 @@ export function AuthPanel({
     registerMutation.isPending;
 
   /* The one primary button: on the welcome page it is the flat
-     near-black ink button (#17171D); the settings card and the
-     embedded sheet keep the app's gloss primary. */
+     near-black ink button (#17171D) as a big pill; the settings
+     card and the embedded sheet keep the app's gloss primary. */
   const primaryBtn = welcome
-    ? "btn-ink lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50"
+    ? "btn-ink lg-press mt-4 w-full rounded-full py-3.5 text-base font-semibold disabled:opacity-50"
     : "btn-gloss lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50";
 
   /* The form body is written once and shared by the welcome page,
@@ -960,18 +978,23 @@ export function AuthPanel({
 
   const formBody = (
     <>
-      <Segmented
-        ariaLabel={t("登录或注册")}
-        value={tab}
-        onChange={(v) => {
-          setTab(v);
-          setError("");
-        }}
-        options={[
-          { value: "login", label: t("登录") },
-          { value: "register", label: t("注册") },
-        ]}
-      />
+      {/* On the welcome page the link under the card switches
+          login / register, so there is no segmented switcher
+          here; the settings card and the sheet keep it. */}
+      {welcome ? null : (
+        <Segmented
+          ariaLabel={t("登录或注册")}
+          value={tab}
+          onChange={(v) => {
+            setTab(v);
+            setError("");
+          }}
+          options={[
+            { value: "login", label: t("登录") },
+            { value: "register", label: t("注册") },
+          ]}
+        />
+      )}
       <label htmlFor="auth-email" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
         {t("邮箱")}
       </label>
@@ -1064,6 +1087,54 @@ export function AuthPanel({
             onChange={(e) => setPassword(e.target.value)}
             placeholder={t("至少 6 位，之后可用密码登录")}
           />
+          {/* Welcome register form only: the terms checkbox. The
+              two document names are buttons opening the real
+              in-app pages; the surrounding words are labels for
+              the same checkbox, so tapping the text ticks it
+              while tapping a document name opens that page (the
+              buttons sit outside any label, so they never toggle
+              the box by accident). */}
+          {welcome ? (
+            <div className="mt-4 flex items-start gap-2.5">
+              <input
+                id="auth-agree"
+                type="checkbox"
+                checked={agreed}
+                onChange={(e) => {
+                  setAgreed(e.target.checked);
+                  if (e.target.checked) setError("");
+                }}
+                aria-label={t("我已阅读并同意用户协议与隐私政策")}
+                className="mt-0.5 h-5 w-5 shrink-0 accent-[#17171d]"
+              />
+              <span className="text-sm leading-relaxed text-[var(--dim)]">
+                {/* Explicit spaces between the parts: JSX drops the
+                    line breaks, and Vietnamese needs the spaces
+                    ("với Điều khoản sử dụng và …"); in Chinese the
+                    spaces simply set the two links apart. */}
+                <label htmlFor="auth-agree" className="cursor-pointer">
+                  {t("我已阅读并同意")}
+                </label>{" "}
+                <button
+                  type="button"
+                  onClick={() => onOpenTerms?.("terms")}
+                  className="font-medium text-[var(--accent)]"
+                >
+                  {t("用户协议")}
+                </button>{" "}
+                <label htmlFor="auth-agree" className="cursor-pointer">
+                  {t("与")}
+                </label>{" "}
+                <button
+                  type="button"
+                  onClick={() => onOpenTerms?.("privacy")}
+                  className="font-medium text-[var(--accent)]"
+                >
+                  {t("隐私政策")}
+                </button>
+              </span>
+            </div>
+          ) : null}
           {error ? (
             <p role="alert" className="pt-2 text-sm text-[var(--red)]">{error}</p>
           ) : null}
@@ -1073,7 +1144,13 @@ export function AuthPanel({
             onClick={submitRegister}
             className={primaryBtn}
           >
-            {t("注册并登录")}
+            {welcome ? (
+              <>
+                {t("注册并进入越聊")} <span aria-hidden="true">→</span>
+              </>
+            ) : (
+              t("注册并登录")
+            )}
           </button>
           <p className="pt-3 text-sm leading-relaxed text-[var(--faint)]">
             {t("注册要用邮箱验证码确认这个邮箱是你的；密码只存哈希，验证码 10 分钟内有效。")}
@@ -1083,13 +1160,28 @@ export function AuthPanel({
     </>
   );
 
-  /* Welcome page: flat on the pearl ambient — no card, no title.
-     The segmented control is the 登录/注册 switcher. */
+  /* Welcome page: the form sits in one white rounded card on
+     the pearl ambient; a link under the card switches between
+     the register and login forms. */
   if (welcome) {
     return (
       <div className="vt-fade-in">
         {mailBanner}
-        <div className="px-5">{formBody}</div>
+        <div className="mx-5">
+          <div className="vt-card rounded-[24px] px-5 py-5">{formBody}</div>
+        </div>
+        <div className="px-6 pt-4 pb-1 text-center">
+          <button
+            type="button"
+            onClick={() => {
+              setTab(tab === "register" ? "login" : "register");
+              setError("");
+            }}
+            className="lg-press text-base font-medium text-[var(--accent)]"
+          >
+            {tab === "register" ? t("已有账号？立即登录") : t("还没有账号？去注册")}
+          </button>
+        </div>
       </div>
     );
   }
@@ -3043,7 +3135,18 @@ function AboutSettingsPage({
   );
 }
 
-function PrivacyPage({ onBack }: { onBack: () => void }) {
+/* The privacy text is shared: from 关于 it is titled 隐私条款
+   and returns there; from the welcome page's terms checkbox it
+   is titled 隐私政策 and returns to the welcome page. */
+function PrivacyPage({
+  onBack,
+  title,
+  backLabel,
+}: {
+  onBack: () => void;
+  title?: string;
+  backLabel?: string;
+}) {
   const blocks: { t: string; d: string }[] = [
     {
       t: "数据保存在哪里",
@@ -3067,9 +3170,59 @@ function PrivacyPage({ onBack }: { onBack: () => void }) {
     },
   ];
   return (
-    <SubPage title={t("隐私条款")} backLabel={t("返回关于")} onBack={onBack}>
+    <SubPage
+      title={title ?? t("隐私条款")}
+      backLabel={backLabel ?? t("返回关于")}
+      onBack={onBack}
+    >
       <p className="vt-read px-4 pt-5 text-sm text-[var(--dim)]">
         {t("本条款说明越聊 1.0 当前版本实际的数据处理方式，与应用内已实现的功能一致；未接入的能力不会收集数据。")}
+      </p>
+      {blocks.map((b) => (
+        <section key={b.t} className="mt-7">
+          <h2 className="px-4 pb-2 text-sm font-semibold text-[var(--dim)]">{t(b.t)}</h2>
+          <div className="vt-card mx-4 rounded-[20px] bg-[var(--surface)] px-4 py-3.5">
+            <p className="vt-read text-base text-[var(--text)]">{t(b.d)}</p>
+          </div>
+        </section>
+      ))}
+      <p className="pt-6 text-center text-xs text-[var(--faint)]">{t("越聊 · 中越通话翻译 1.0")}</p>
+    </SubPage>
+  );
+}
+
+/* ---------------- 用户协议 ---------------- */
+
+/* Opened from the welcome page's terms checkbox. Real, short
+   terms that describe what the app actually does today — same
+   shape as PrivacyPage, so the two documents read as a pair. */
+function TermsPage({ onBack }: { onBack: () => void }) {
+  const blocks: { t: string; d: string }[] = [
+    {
+      t: "越聊是什么",
+      d: "越聊是一款中越视频通话翻译应用：帮你和越南朋友打电话、发消息时，把中文和越南语实时翻译成对方的语言。",
+    },
+    {
+      t: "账号与邮箱",
+      d: "注册需要一个真实邮箱：验证码发到你的邮箱确认这个邮箱是你的；密码只存哈希，服务器也看不到你的明文密码。退出登录后，用同一个邮箱重新登录即可继续使用。",
+    },
+    {
+      t: "通话与翻译",
+      d: "通话的音视频经服务端配置的 LiveKit Cloud 项目在双方之间传输；字幕翻译由 AI 引擎生成。翻译可能出错，重要内容请以对方原话为准。",
+    },
+    {
+      t: "你的内容归你",
+      d: "你的联系人、聊天记录和通话记录保存在本机和应用数据中；你可以随时单独删除，也可以在通用 → 数据与存储里一键清除。",
+    },
+    {
+      t: "合理使用",
+      d: "请不要用越聊发送违法、骚扰或欺诈内容；违规账号可能被限制使用。服务按现状提供，免费额度与第三方服务的可用性可能变化。",
+    },
+  ];
+  return (
+    <SubPage title={t("用户协议")} backLabel={t("返回")} onBack={onBack}>
+      <p className="vt-read px-4 pt-5 text-sm text-[var(--dim)]">
+        {t("欢迎使用越聊。请在使用前阅读以下条款；注册即表示你同意这些条款。")}
       </p>
       {blocks.map((b) => (
         <section key={b.t} className="mt-7">
@@ -3094,6 +3247,7 @@ type SettingsView =
   | "help"
   | "about"
   | "privacy"
+  | "terms"
   | "glossary"
   | "accent"
   | "netdiag"
@@ -3120,6 +3274,11 @@ export function SettingsPage({
   const qc = useQueryClient();
   const [view, setView] = useState<SettingsView>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  /* Welcome page language menu (top-right selector): open state
+     only — the preference itself lives in localStorage (see
+     i18n.ts) and a change re-renders the whole tree from the
+     root, so no local copy of the preference is kept here. */
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
 
   const updateMutation = useMutation({
     mutationFn: async (patch: SettingsPatch) => await api.updateSettings(patch),
@@ -3131,6 +3290,18 @@ export function SettingsPage({
 
   const update: UpdateFn = (patch, opts) =>
     updateMutation.mutate(patch, opts ? { onSuccess: opts.onSuccess } : undefined);
+
+  /* Welcome page language selector: the same three-way
+     preference as 设置 → 通用 → 界面语言 (see GeneralPage's
+     changeLangPref) — localStorage first, zh/vi also synced to
+     the server, 跟随系统 never sent (updateSettings accepts
+     zh/vi only). */
+  const changeLangPref = (v: UiLangPref) => {
+    setUiLangPref(v);
+    setCurrentUiLang(resolveUiLang(v));
+    if (v === "zh" || v === "vi") update({ ui_language: v });
+    setLangMenuOpen(false);
+  };
 
   // Loading / failure states: until the settings query answers,
   // the page must not silently render the fallback defaults (they
@@ -3185,17 +3356,82 @@ export function SettingsPage({
   const s: AppSettings = settings ?? FALLBACK_SETTINGS;
 
   if (s.logged_out) {
+    /* Language selector state: the stored three-way preference
+       (null = never set yet, behaves as 跟随系统). Read fresh on
+       every render — a language change re-renders the whole tree
+       from the root, so this is never stale. */
+    const langPref: UiLangPref = getUiLangPref() ?? "system";
     return (
       <div className="flex h-full flex-col">
         <div className="min-h-0 flex-1 overflow-y-auto pb-32">
-          {/* Welcome hero: brand wordmark + positioning line, flat on
-              the pearl ambient — no card, no glass on the content
-              layer, no decoration. */}
-          <div className="vt-fade-in px-5 pt-16 pb-1 text-center">
-            <p className="text-[28px] leading-[36px] font-semibold tracking-tight text-[var(--text)]">
-              越聊
-            </p>
-            <p className="mt-1.5 text-base text-[var(--dim)]">{t("中越视频通话翻译")}</p>
+          {/* Language selector, top-right: the current interface
+              language + ⌄; the same three options as
+              设置 → 通用 → 界面语言, switching re-renders the
+              whole UI in that language. */}
+          <div className="pt-safe flex justify-end px-5 pt-3">
+            <div className="relative">
+              <button
+                type="button"
+                aria-label={t("选择语言")}
+                aria-expanded={langMenuOpen}
+                onClick={() => setLangMenuOpen((o) => !o)}
+                className="lg-press vt-card flex min-h-[36px] items-center gap-1 rounded-full px-3.5 text-sm font-medium text-[var(--text)]"
+              >
+                {getCurrentUiLang() === "vi" ? "Tiếng Việt" : t("中文")}
+                <span aria-hidden="true" className="text-[var(--dim)]">
+                  {I.chevD(14)}
+                </span>
+              </button>
+              {langMenuOpen ? (
+                <>
+                  <button
+                    type="button"
+                    aria-hidden="true"
+                    tabIndex={-1}
+                    onClick={() => setLangMenuOpen(false)}
+                    className="fixed inset-0 z-40 cursor-default"
+                  />
+                  <div className="vt-card absolute top-[calc(100%+8px)] right-0 z-50 w-48 rounded-[20px] py-1.5">
+                    {(
+                      [
+                        { value: "system", label: t("跟随系统") },
+                        { value: "zh", label: t("简体中文") },
+                        { value: "vi", label: "Tiếng Việt" },
+                      ] as { value: UiLangPref; label: string }[]
+                    ).map((o) => (
+                      <button
+                        key={o.value}
+                        type="button"
+                        onClick={() => changeLangPref(o.value)}
+                        className="lg-press flex w-full items-center justify-between px-4 py-2.5 text-left text-base text-[var(--text)]"
+                      >
+                        {o.label}
+                        {langPref === o.value ? (
+                          <span className="text-[var(--accent)]">{I.check(18)}</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </div>
+          {/* Welcome hero: dark rounded-square YL icon, title and
+              positioning line, flat on the pearl ambient — no
+              card, no glass on the content layer, no decoration. */}
+          <div className="vt-fade-in px-5 pt-8 pb-1 text-center">
+            <div
+              aria-hidden="true"
+              className="yl-app-icon mx-auto flex h-[72px] w-[72px] items-center justify-center rounded-[20px]"
+            >
+              <span className="text-[26px] leading-none font-bold tracking-tight text-white">
+                YL
+              </span>
+            </div>
+            <h1 className="mt-5 text-[28px] leading-[36px] font-semibold tracking-tight text-[var(--text)]">
+              {t("欢迎来到越聊")}
+            </h1>
+            <p className="mt-1.5 text-base text-[var(--dim)]">{t("让语言不再成为距离")}</p>
           </div>
           {/* Logged-out notice, same meaning as before: the local
               data is kept, nothing was deleted. One compact flat
@@ -3213,7 +3449,11 @@ export function SettingsPage({
             </span>
           </div>
           <div className="pt-5">
-            <AuthPanel notify={notify} welcome />
+            <AuthPanel
+              notify={notify}
+              welcome
+              onOpenTerms={(w) => setView(w)}
+            />
           </div>
           {s.account_email ? null : (
             <div className="px-6 pt-1 pb-4 text-center">
@@ -3232,6 +3472,14 @@ export function SettingsPage({
             </div>
           )}
         </div>
+        {view === "terms" ? <TermsPage onBack={() => setView(null)} /> : null}
+        {view === "privacy" ? (
+          <PrivacyPage
+            title={t("隐私政策")}
+            backLabel={t("返回")}
+            onBack={() => setView(null)}
+          />
+        ) : null}
       </div>
     );
   }
