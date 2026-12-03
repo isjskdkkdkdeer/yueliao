@@ -1836,13 +1836,13 @@ function TranslateSettingsPage({
     queryKey: ["translation-status"],
     queryFn: () => api.getTranslationStatus({}),
   });
+  const geminiConfigured = tr.data?.gemini_configured === true;
   const glmConfigured = tr.data?.glm_configured === true;
-  const gptConfigured = tr.data?.gpt_configured === true;
   const chanStateTr = (configured: boolean, healthy: boolean) =>
     tr.isPending ? "…" : !configured ? t("未配置") : healthy ? t("已配置 · 正常") : t("已配置 · 探测未通");
   const fmtChars = (n: number) => t("{n} 字符", { n: n.toLocaleString("zh-CN") });
   const trChannelName = (c: string) =>
-    c === "glm" ? "GLM-4-Flash" : c === "gpt" ? "GPT" : t("应用内置引擎");
+    c === "gemini" ? "Gemini" : c === "glm" ? "GLM-4-Flash" : t("应用内置引擎");
   const trSwitches = tr.data?.recent_switches ?? [];
   const other = (l: "zh" | "vi"): "zh" | "vi" => (l === "zh" ? "vi" : "zh");
 
@@ -1891,27 +1891,25 @@ function TranslateSettingsPage({
 
       <Section
         title={t("文字翻译")}
-        footnote={t("聊天、通话字幕、翻译历史都走同一套翻译通道：GLM-4-Flash 为主通道（有智谱直连密钥走直连，否则走 OpenRouter 上的 GLM 免费模型），GPT 为第二通道（OpenRouter 免费模型）——主通道调用失败（网络 / 鉴权 / 额度 / 服务错误）时自动切换，恢复后自动切回，每次切换都记入下方记录。两条通道的密钥都只在服务端配置；都未配置时由应用内置引擎翻译（本应用一直以来的方式）。词库译法在 GLM / GPT 通道上优先命中。本月用量按原文字符数分通道真实累计。")}
+        footnote={t("聊天、通话字幕、翻译历史都走同一套翻译通道：Gemini 为主通道（Google AI Studio 免费版），GLM-4-Flash 为第二通道（直连智谱）——主通道调用失败（网络 / 鉴权 / 额度 / 服务错误）时自动切换，恢复后自动切回，每次切换都记入下方记录。两条通道的密钥都只在服务端配置（Gemini 用 GEMINI_API_KEY）；都未配置时由应用内置引擎翻译（本应用一直以来的方式）。词库译法在 Gemini / GLM 通道上优先命中。本月用量按原文字符数分通道真实累计。")}
       >
         <Row
           icon={I.languages(17)}
           tint="#0088ff"
-          label="GLM-4-Flash"
-          sub={
-            tr.data?.glm_route === "direct"
-              ? t("主通道 · 直连智谱")
-              : tr.data?.glm_route === "openrouter"
-                ? t("主通道 · 经 OpenRouter 免费模型")
-                : t("主通道 · 中越互译")
-          }
-          value={chanStateTr(glmConfigured, tr.data?.glm_healthy === true)}
+          label="Gemini"
+          sub={t("主通道 · Gemini 免费版 · 中越互译")}
+          value={chanStateTr(geminiConfigured, tr.data?.gemini_healthy === true)}
         />
         <Row
           icon={I.languages(17)}
           tint="#34c759"
-          label="GPT"
-          sub={t("第二通道 · OpenRouter 免费模型")}
-          value={chanStateTr(gptConfigured, tr.data?.gpt_healthy === true)}
+          label="GLM-4-Flash"
+          sub={
+            tr.data?.glm_route === "direct"
+              ? t("第二通道 · 直连智谱")
+              : t("第二通道 · 中越互译")
+          }
+          value={chanStateTr(glmConfigured, tr.data?.glm_healthy === true)}
         />
         <Row
           icon={I.activity(17)}
@@ -1929,16 +1927,16 @@ function TranslateSettingsPage({
         <Row
           icon={I.clock(17)}
           tint="#ff9500"
-          label={t("本月用量 · GLM")}
-          sub={glmConfigured ? t("GLM 已翻译原文") : t("未配置，暂无用量")}
-          value={glmConfigured ? fmtChars(tr.data?.glm_month_chars ?? 0) : t("0 字符")}
+          label={t("本月用量 · Gemini")}
+          sub={geminiConfigured ? t("Gemini 已翻译原文") : t("未配置，暂无用量")}
+          value={geminiConfigured ? fmtChars(tr.data?.gemini_month_chars ?? 0) : t("0 字符")}
         />
         <Row
           icon={I.clock(17)}
           tint="#ff9500"
-          label={t("本月用量 · GPT")}
-          sub={gptConfigured ? t("GPT 已翻译原文") : t("未配置，暂无用量")}
-          value={gptConfigured ? fmtChars(tr.data?.gpt_month_chars ?? 0) : t("0 字符")}
+          label={t("本月用量 · GLM")}
+          sub={glmConfigured ? t("GLM 已翻译原文") : t("未配置，暂无用量")}
+          value={glmConfigured ? fmtChars(tr.data?.glm_month_chars ?? 0) : t("0 字符")}
         />
         <Row
           icon={I.clock(17)}
@@ -2666,7 +2664,7 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
   const fmtChars = (n: number) => t("{n} 字符", { n: n.toLocaleString("zh-CN") });
   const sttName = (p: string) => (p === "groq" ? "Groq Whisper" : "Deepgram Nova-3");
   const trName = (c: string) =>
-    c === "glm" ? "GLM-4-Flash" : c === "gpt" ? "GPT" : t("应用内置引擎");
+    c === "gemini" ? "Gemini" : c === "glm" ? "GLM-4-Flash" : t("应用内置引擎");
   const fmtSwitchTime = (iso: string) =>
     new Date(iso).toLocaleString("zh-CN", { hour12: false });
 
@@ -2765,27 +2763,25 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
 
           <Section
             title={t("文字翻译")}
-            footnote={t("GLM-4-Flash 为主通道、GPT 为第二通道（都走免费路线，$0）；都未配置时由应用内置引擎翻译，内置引擎不占任何通道的免费额度。")}
+            footnote={t("Gemini 为主通道、GLM-4-Flash 为第二通道（都走免费路线，$0）；都未配置时由应用内置引擎翻译，内置引擎不占任何通道的免费额度。")}
           >
             <Row
               icon={I.languages(17)}
               tint="#0088ff"
-              label="GLM-4-Flash"
-              sub={
-                d.translation.glm_route === "direct"
-                  ? t("主通道 · 直连智谱")
-                  : d.translation.glm_route === "openrouter"
-                    ? t("主通道 · 经 OpenRouter 免费模型")
-                    : t("主通道 · 中越互译")
-              }
-              value={chanState(d.translation.glm_configured, d.translation.glm_healthy)}
+              label="Gemini"
+              sub={t("主通道 · Gemini 免费版 · 中越互译")}
+              value={chanState(d.translation.gemini_configured, d.translation.gemini_healthy)}
             />
             <Row
               icon={I.languages(17)}
               tint="#34c759"
-              label="GPT"
-              sub={t("第二通道 · OpenRouter 免费模型")}
-              value={chanState(d.translation.gpt_configured, d.translation.gpt_healthy)}
+              label="GLM-4-Flash"
+              sub={
+                d.translation.glm_route === "direct"
+                  ? t("第二通道 · 直连智谱")
+                  : t("第二通道 · 中越互译")
+              }
+              value={chanState(d.translation.glm_configured, d.translation.glm_healthy)}
             />
             <Row
               icon={I.activity(17)}
@@ -2799,14 +2795,14 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
 
           <Section title={t("翻译用量（本月）")}>
             <UsageBlock
+              label="Gemini"
+              value={fmtChars(d.translation.gemini_month_chars)}
+              detail={t("Google Gemini 免费版（AI Studio 免费额度），按官方免费额度计。")}
+            />
+            <UsageBlock
               label="GLM-4-Flash"
               value={fmtChars(d.translation.glm_month_chars)}
               detail={t("智谱 GLM-4-Flash 免费（$0），无月度字符额度。")}
-            />
-            <UsageBlock
-              label="GPT"
-              value={fmtChars(d.translation.gpt_month_chars)}
-              detail={t("OpenRouter 免费模型（$0），无月度字符额度。")}
             />
             <UsageBlock
               label={t("应用内置引擎")}
@@ -3188,7 +3184,7 @@ function ChannelLogsPage({ onBack }: { onBack: () => void }) {
   const providerName = (p: string) =>
     p === "groq" ? "Groq Whisper" : "Deepgram Nova-3";
   const trChannelName = (c: string) =>
-    c === "glm" ? "GLM-4-Flash" : c === "gpt" ? "GPT" : t("应用内置引擎");
+    c === "gemini" ? "Gemini" : c === "glm" ? "GLM-4-Flash" : t("应用内置引擎");
 
   return (
     <SubPage title={t("渠道日志")} backLabel={t("返回高级设置")} onBack={onBack}>

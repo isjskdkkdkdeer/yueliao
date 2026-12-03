@@ -89,12 +89,11 @@ export const privileged = definePrivilegedContracts({
   translationConfig: {
     request: z.object({}),
     response: z.object({
+      gemini_configured: z.boolean(),
       glm_configured: z.boolean(),
       // "direct" = ZHIPU_API_KEY set (straight to Zhipu);
-      // "openrouter" = no direct key, GLM rides the OpenRouter
-      // route; "none" = the GLM channel cannot serve.
-      glm_route: z.enum(["direct", "openrouter", "none"]),
-      gpt_configured: z.boolean(),
+      // "none" = the GLM channel cannot serve.
+      glm_route: z.enum(["direct", "none"]),
     }),
   },
   // Configured + health for the status page. Health probes are
@@ -102,11 +101,11 @@ export const privileged = definePrivilegedContracts({
   translationChannelsStatus: {
     request: z.object({}),
     response: z.object({
+      gemini_configured: z.boolean(),
+      gemini_healthy: z.boolean(),
       glm_configured: z.boolean(),
-      glm_route: z.enum(["direct", "openrouter", "none"]),
+      glm_route: z.enum(["direct", "none"]),
       glm_healthy: z.boolean(),
-      gpt_configured: z.boolean(),
-      gpt_healthy: z.boolean(),
     }),
   },
   glmTranslate: {
@@ -126,7 +125,7 @@ export const privileged = definePrivilegedContracts({
       error: z.string(),
     }),
   },
-  gptTranslate: {
+  geminiTranslate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),

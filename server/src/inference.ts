@@ -1,11 +1,15 @@
-// OpenRouter-backed `InferenceClient` for the standalone YueLiao server.
+// Gemini-backed `InferenceClient` for the standalone YueLiao server.
 //
-// Keyed path: POST https://openrouter.ai/api/v1/chat/completions with
-// `response_format: { type: "json_object" }`, then `schema.parse` on the
-// parsed JSON content. Model: OPENROUTER_INFERENCE_MODEL, else
-// OPENROUTER_GPT_MODEL, else "openai/gpt-oss-120b:free".
+// Keyed path: POST
+// https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent
+// with the key in the `x-goog-api-key` header and
+// `generationConfig.responseMimeType: "application/json"`, then
+// `schema.parse` on the parsed JSON content. Key: GEMINI_API_KEY
+// (GOOGLE_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY accepted as
+// aliases). Model: GEMINI_MODEL, else "gemini-2.0-flash" (Google AI
+// Studio free tier).
 //
-// NO-KEY FALLBACK (demo / no-key mode): when OPENROUTER_API_KEY is unset
+// NO-KEY FALLBACK (demo / no-key mode): when no Gemini key is set
 // the network is never called. The app must stay fully usable with zero
 // keys, so `complete()` answers from local fallbacks for the three
 // schemas the actions actually use:
@@ -15,7 +19,7 @@
 //     and semantics: exact-phrase hit, otherwise the original text
 //     unchanged). This is what keeps chat translation working with no key.
 //   - `{ reply: string }` — a plain message saying the AI assistant
-//     needs OPENROUTER_API_KEY.
+//     needs GEMINI_API_KEY.
 //   - `{ summary, decisions, actions, numbers }` (call notes) — an
 //     explicit "cannot generate" summary with empty lists; call notes
 //     are never invented.
@@ -24,11 +28,25 @@
 import { z } from "zod";
 import type { InferenceClient, InferenceCompleteOptions } from "./sdk.js";
 
-const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const DEFAULT_MODEL = "openai/gpt-oss-120b:free";
+const GEMINI_URL_BASE =
+  "https://generativelanguage.googleapis.com/v1beta/models";
+const DEFAULT_MODEL = "gemini-2.0-flash";
 const NO_KEY_ASSISTANT_REPLY =
-  "未配置 OPENROUTER_API_KEY，AI 助手暂不可用。请在服务器环境变量中设置 OPENROUTER_API_KEY 后重试。";
-const NO_KEY_NOTE_SUMMARY = "未配置 OPENROUTER_API_KEY，无法生成通话笔记。";
+  "未配置 GEMINI_API_KEY，AI 助手暂不可用。请在服务器环境变量中设置 GEMINI_API_KEY 后重试。";
+const NO_KEY_NOTE_SUMMARY = "未配置 GEMINI_API_KEY，无法生成通话笔记。";
+
+function geminiKey(): string {
+  return (
+    process.env.GEMINI_API_KEY?.trim() ||
+    process.env.GOOGLE_API_KEY?.trim() ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
+    ""
+  );
+}
+
+function geminiModel(): string {
+  return process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
+}
 
 /* Demo phrasebook — same list and semantics as the old standalone
    package: exact-phrase lookup only, no fuzzy matching, no invented
@@ -103,7 +121,7 @@ function noKeyComplete<T extends z.ZodType>(
     }) as z.infer<T>;
   }
   throw new Error(
-    "未配置 OPENROUTER_API_KEY，无法完成 AI 请求（该请求没有演示回退）。",
+    "未配置 GEMINI_API_KEY，无法完成 AI 请求（该请求没有演示回退）。",
   );
 }
 
@@ -119,20 +137,17 @@ export function createInferenceClient(): InferenceClient {
       prompt: string,
       options: InferenceCompleteOptions<T>,
     ): Promise<z.infer<T>> {
-      const apiKey = process.env.OPENROUTER_API_KEY?.trim() ?? "";
+      const apiKey = geminiKey();
       // Demo / no-key mode: no network call at all.
       if (!apiKey) return noKeyComplete(prompt, options);
 
-      const model =
-        process.env.OPENROUTER_INFERENCE_MODEL?.trim() ||
-        process.env.OPENROUTER_GPT_MODEL?.trim() ||
-        DEFAULT_MODEL;
+      const model = geminiModel();
       const timeoutSecs = options.timeout_secs ?? 60;
-      // The response is parsed against a Zod object schema, but
-      // response_format alone does not tell the model WHICH keys the
-      // object must have: free models return valid JSON with the wrong
-      // shape (an array, or an object with other keys) and schema.parse
-      // then fails. State the exact top-level keys in the prompt so the
+      // The response is parsed against a Zod object schema, but a JSON
+      // MIME type alone does not tell the model WHICH keys the object
+      // must have: free models return valid JSON with the wrong shape
+      // (an array, or an object with other keys) and schema.parse then
+      // fails. State the exact top-level keys in the prompt so the
       // model returns the shape the caller expects. Keyed path only —
       // the no-key phrasebook above parses the raw prompt, so it must
       // stay untouched.
@@ -143,52 +158,65 @@ export function createInferenceClient(): InferenceClient {
           : prompt;
       // Images are accepted by the contract but not used: YueLiao's
       // inference calls are text-only (translation / assistant / notes).
-      const messages: { role: string; content: string }[] = [];
-      if (options.system) messages.push({ role: "system", content: options.system });
-      messages.push({ role: "user", content: userContent });
+      const body: Record<string, unknown> = {
+        contents: [{ role: "user", parts: [{ text: userContent }] }],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: "application/json",
+        },
+      };
+      if (options.system) {
+        body.systemInstruction = { parts: [{ text: options.system }] };
+      }
 
       let res: Response;
       try {
-        res = await fetch(OPENROUTER_URL, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://yueliao.app",
-            "X-Title": "YueLiao",
+        res = await fetch(
+          `${GEMINI_URL_BASE}/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "x-goog-api-key": apiKey,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(timeoutSecs * 1000),
           },
-          body: JSON.stringify({
-            model,
-            messages,
-            response_format: { type: "json_object" },
-          }),
-          signal: AbortSignal.timeout(timeoutSecs * 1000),
-        });
+        );
       } catch (e) {
         throw new Error(
-          `OpenRouter 请求失败：${e instanceof Error ? e.message : "连接失败"}`,
+          `Gemini 请求失败：${e instanceof Error ? e.message : "连接失败"}`,
         );
       }
       if (!res.ok) {
-        const body = await res.text().catch(() => "");
+        const bodyText = await res.text().catch(() => "");
+        if (res.status === 401 || res.status === 403) {
+          throw new Error(`Gemini 鉴权失败（${res.status}）`);
+        }
+        if (res.status === 429) {
+          throw new Error("Gemini 限流或免费额度已用尽（429）");
+        }
         throw new Error(
-          `OpenRouter 返回 ${res.status}${body ? `：${body.slice(0, 300)}` : ""}`,
+          `Gemini 返回 ${res.status}${bodyText ? `：${bodyText.slice(0, 300)}` : ""}`,
         );
       }
       const data = (await res.json()) as {
-        choices?: { message?: { content?: unknown } }[];
+        candidates?: { content?: { parts?: { text?: unknown }[] } }[];
       };
-      const choice = data.choices?.[0];
-      const content = choice?.message?.content;
-      if (typeof content !== "string" || !content.trim()) {
-        throw new Error("OpenRouter 返回空内容");
+      const parts = data.candidates?.[0]?.content?.parts ?? [];
+      const content = parts
+        .map((p) => (typeof p.text === "string" ? p.text : ""))
+        .join("")
+        .trim();
+      if (!content) {
+        throw new Error("Gemini 返回空内容");
       }
       let parsed: unknown;
       try {
         parsed = JSON.parse(stripJsonFences(content)) as unknown;
       } catch {
         throw new Error(
-          `OpenRouter 返回了非 JSON 内容：${content.slice(0, 200)}`,
+          `Gemini 返回了非 JSON 内容：${content.slice(0, 200)}`,
         );
       }
       try {

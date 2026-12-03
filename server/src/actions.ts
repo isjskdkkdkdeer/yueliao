@@ -2,9 +2,10 @@
 //
 // Data model: everything is a user-created record (contacts, conversations,
 // messages, call logs, translation history, settings). The app starts empty.
-// zh<->vi translation runs through one channel layer (task 05):
-// GLM-4-Flash primary, GPT second, with the platform inference
-// engine as the no-key-configured fallback.
+// zh<->vi translation runs through one channel layer:
+// Gemini free tier primary, GLM-4-Flash (direct Zhipu) second,
+// with the platform inference engine as the no-key-configured
+// fallback. OpenRouter is no longer used.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./sdk.js";
 import { and, asc, desc, eq, gt, gte, sql } from "drizzle-orm";
@@ -69,12 +70,12 @@ function glossaryHint(pairs: { zh: string; vi: string }[]): string {
    translation, live call captions (fast), translation history,
    call notes. No call site talks to a provider directly.
 
-   Channel order: GLM-4-Flash primary (direct Zhipu when
-   ZHIPU_API_KEY is set, otherwise the GLM free model on the
-   existing OpenRouter route), then GPT (a free GPT-family model
-   on the same OpenRouter key — OpenAI's own API has no permanent
-   free tier). All keys live in the server environment behind the
-   privileged handlers; nothing reaches the client.
+   Channel order: Gemini primary (Google AI Studio free tier,
+   GEMINI_API_KEY / GOOGLE_API_KEY, model gemini-2.0-flash by
+   default), then GLM-4-Flash (direct Zhipu only, when
+   ZHIPU_API_KEY is set). All keys live in the server environment
+   behind the privileged handlers; nothing reaches the client.
+   OpenRouter is no longer used anywhere.
 
    Failover mirrors the STT router (task 04): a failure moves the
    router to the next channel for a 60s cooldown, every switch is
@@ -97,15 +98,15 @@ function glossaryHint(pairs: { zh: string; vi: string }[]): string {
    figures never include them. Usage writes are best-effort: a
    failed insert is swallowed and never fails the translation. */
 
-type TranslateChannel = "glm" | "gpt";
-const TRANSLATE_CHANNEL_ORDER: TranslateChannel[] = ["glm", "gpt"];
+type TranslateChannel = "gemini" | "glm";
+const TRANSLATE_CHANNEL_ORDER: TranslateChannel[] = ["gemini", "glm"];
 const TRANSLATE_CHANNEL_NAME: Record<TranslateChannel, string> = {
+  gemini: "Gemini",
   glm: "GLM-4-Flash",
-  gpt: "GPT",
 };
 const TRANSLATE_RETRY_AFTER_MS = 60_000;
 const translateFailover: { active: TranslateChannel; retryPrimaryAt: number } = {
-  active: "glm",
+  active: "gemini",
   retryPrimaryAt: 0,
 };
 
@@ -205,7 +206,7 @@ async function translateViaChannels(
     {},
   );
   const configured: TranslateChannel[] = TRANSLATE_CHANNEL_ORDER.filter(
-    (c) => (c === "glm" ? config.glm_configured : config.gpt_configured),
+    (c) => (c === "gemini" ? config.gemini_configured : config.glm_configured),
   );
   if (configured.length === 0) {
     // Built-in engine serves — and books its usage under the
@@ -219,8 +220,8 @@ async function translateViaChannels(
   const runChannel = async (
     channel: TranslateChannel,
   ): Promise<TranslateChanResult> => {
-    if (channel === "glm") {
-      return ctx.executePrivileged(privileged.glmTranslate, {
+    if (channel === "gemini") {
+      return ctx.executePrivileged(privileged.geminiTranslate, {
         text,
         from,
         to,
@@ -228,7 +229,7 @@ async function translateViaChannels(
         fast,
       });
     }
-    return ctx.executePrivileged(privileged.gptTranslate, {
+    return ctx.executePrivileged(privileged.glmTranslate, {
       text,
       from,
       to,
@@ -254,7 +255,7 @@ async function translateViaChannels(
   const now = Date.now();
   const sitting = translateFailover.active;
   const order: TranslateChannel[] =
-    sitting !== "glm" &&
+    sitting !== "gemini" &&
     now < translateFailover.retryPrimaryAt &&
     configured.includes(sitting)
       ? [sitting, ...configured.filter((c) => c !== sitting)]
@@ -276,9 +277,9 @@ async function translateViaChannels(
             : ([...errors.values()].pop() ?? "");
         translateFailover.active = channel;
         translateFailover.retryPrimaryAt =
-          channel === "glm" ? 0 : Date.now() + TRANSLATE_RETRY_AFTER_MS;
+          channel === "gemini" ? 0 : Date.now() + TRANSLATE_RETRY_AFTER_MS;
         await logTranslationSwitch(ctx, sitting, channel, reason);
-      } else if (channel === "glm") {
+      } else if (channel === "gemini") {
         translateFailover.retryPrimaryAt = 0;
       }
       await recordTranslationUsage(ctx, channel, text.length);
@@ -378,17 +379,17 @@ const transcribeSpeechResponse = z.object({
 });
 
 const translationStatusResponse = z.object({
+  gemini_configured: z.boolean(),
+  gemini_healthy: z.boolean(),
   glm_configured: z.boolean(),
   // How the GLM channel would reach GLM-4-Flash: straight to
-  // Zhipu, via the OpenRouter route, or not at all.
-  glm_route: z.enum(["direct", "openrouter", "none"]),
+  // Zhipu, or not at all.
+  glm_route: z.enum(["direct", "none"]),
   glm_healthy: z.boolean(),
-  gpt_configured: z.boolean(),
-  gpt_healthy: z.boolean(),
   // The channel the translation router would use right now.
   // "inference" = no external channel is configured, so the
   // platform's built-in engine serves (the pre-task-05 route).
-  active_channel: z.enum(["glm", "gpt", "inference"]),
+  active_channel: z.enum(["gemini", "glm", "inference"]),
   // This month's real usage in source characters, split per
   // channel — summed from translation_usage rows of that channel
   // only, written only by successful calls. inference_month_chars
@@ -397,8 +398,8 @@ const translationStatusResponse = z.object({
   // total INCLUDING the built-in engine, so it grows with every
   // successful translation even when nothing external is
   // configured.
+  gemini_month_chars: z.number(),
   glm_month_chars: z.number(),
-  gpt_month_chars: z.number(),
   inference_month_chars: z.number(),
   month_chars: z.number(),
   recent_switches: z.array(
@@ -448,14 +449,14 @@ const serviceStatusResponse = z.object({
     ),
   }),
   translation: z.object({
+    gemini_configured: z.boolean(),
+    gemini_healthy: z.boolean(),
     glm_configured: z.boolean(),
-    glm_route: z.enum(["direct", "openrouter", "none"]),
+    glm_route: z.enum(["direct", "none"]),
     glm_healthy: z.boolean(),
-    gpt_configured: z.boolean(),
-    gpt_healthy: z.boolean(),
-    active_channel: z.enum(["glm", "gpt", "inference"]),
+    active_channel: z.enum(["gemini", "glm", "inference"]),
+    gemini_month_chars: z.number(),
     glm_month_chars: z.number(),
-    gpt_month_chars: z.number(),
     inference_month_chars: z.number(),
     month_chars: z.number(),
     recent_switches: z.array(
@@ -1533,8 +1534,8 @@ export const Actions = {
     response: z.object({ message: messageOut }),
     privileged: [
       privileged.translationConfig,
+      privileged.geminiTranslate,
       privileged.glmTranslate,
-      privileged.gptTranslate,
       privileged.livekitEnvCreds,
     ],
     async handler(ctx, args) {
@@ -1584,8 +1585,8 @@ export const Actions = {
     response: z.object({ translation: z.string() }),
     privileged: [
       privileged.translationConfig,
+      privileged.geminiTranslate,
       privileged.glmTranslate,
-      privileged.gptTranslate,
     ],
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -1911,8 +1912,8 @@ export const Actions = {
     response: z.object({ translation: z.string() }),
     privileged: [
       privileged.translationConfig,
+      privileged.geminiTranslate,
       privileged.glmTranslate,
-      privileged.gptTranslate,
     ],
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -1940,8 +1941,8 @@ export const Actions = {
     response: z.object({ translation: z.string() }),
     privileged: [
       privileged.translationConfig,
+      privileged.geminiTranslate,
       privileged.glmTranslate,
-      privileged.gptTranslate,
     ],
     async handler(ctx, args) {
       const translation = await aiTranslateFast(ctx, args.text, args.from, args.to);
@@ -2496,10 +2497,10 @@ export const Actions = {
     },
   }),
 
-  // ---------- Translation channels (GLM primary / GPT second, voice chain 05) ----------
+  // ---------- Translation channels (Gemini primary / GLM second) ----------
   getTranslationStatus: defineAction({
     description:
-      "Reports the two zh<->vi translation channels — GLM-4-Flash (primary; direct Zhipu or the OpenRouter GLM route) and GPT (free model on the OpenRouter route): each one's configured state (server env key presence only, keys never leave the server) and live health from a read-only probe, the channel the router would use now ('inference' when no external channel is configured and the platform's built-in engine serves), this month's real per-channel usage in source characters from the usage table — including the built-in engine's own 'inference' rows and an all-channels month total — and recent failover switch records.",
+      "Reports the two zh<->vi translation channels — Gemini (primary; Google AI Studio free tier) and GLM-4-Flash (second; direct Zhipu only): each one's configured state (server env key presence only, keys never leave the server) and live health from a read-only probe, the channel the router would use now ('inference' when no external channel is configured and the platform's built-in engine serves), this month's real per-channel usage in source characters from the usage table — including the built-in engine's own 'inference' rows and an all-channels month total — and recent failover switch records.",
     request: z.object({}),
     response: translationStatusResponse,
     privileged: [privileged.translationChannelsStatus],
@@ -2517,13 +2518,15 @@ export const Actions = {
         .select()
         .from(schema.translationUsage)
         .where(gte(schema.translationUsage.createdAt, monthStart));
+      let geminiChars = 0;
       let glmChars = 0;
-      let gptChars = 0;
       let inferenceChars = 0;
+      let legacyChars = 0;
       for (const r of rows) {
-        if (r.channel === "glm") glmChars += r.chars;
-        else if (r.channel === "gpt") gptChars += r.chars;
+        if (r.channel === "gemini") geminiChars += r.chars;
+        else if (r.channel === "glm") glmChars += r.chars;
         else if (r.channel === "inference") inferenceChars += r.chars;
+        else legacyChars += r.chars;
       }
       const switchRows = await db
         .select()
@@ -2531,7 +2534,7 @@ export const Actions = {
         .orderBy(desc(schema.translationSwitches.id))
         .limit(5);
       const configuredOf = (c: TranslateChannel): boolean =>
-        c === "glm" ? status.glm_configured : status.gpt_configured;
+        c === "gemini" ? status.gemini_configured : status.glm_configured;
       // The router's sitting channel only counts when it is
       // actually configured; otherwise the first configured
       // channel in order serves, and with none configured the
@@ -2542,16 +2545,16 @@ export const Actions = {
           : (TRANSLATE_CHANNEL_ORDER.find((c) => configuredOf(c)) ??
             "inference");
       return {
+        gemini_configured: status.gemini_configured,
+        gemini_healthy: status.gemini_healthy,
         glm_configured: status.glm_configured,
         glm_route: status.glm_route,
         glm_healthy: status.glm_healthy,
-        gpt_configured: status.gpt_configured,
-        gpt_healthy: status.gpt_healthy,
         active_channel: active,
+        gemini_month_chars: geminiChars,
         glm_month_chars: glmChars,
-        gpt_month_chars: gptChars,
         inference_month_chars: inferenceChars,
-        month_chars: glmChars + gptChars + inferenceChars,
+        month_chars: geminiChars + glmChars + inferenceChars + legacyChars,
         recent_switches: switchRows.map((r) => ({
           from_channel: r.fromChannel,
           to_channel: r.toChannel,
@@ -2565,7 +2568,7 @@ export const Actions = {
   // ---------- Unified service status (voice chain task 10) ----------
   getServiceStatus: defineAction({
     description:
-      "Unified failover overview (voice chain task 10): in ONE response, every channel of the realtime voice chain — STT (Deepgram primary / Groq Whisper backup) and text translation (GLM-4-Flash primary / GPT second / built-in inference fallback) — plus the TTS note: translated voice is synthesized on each device by the system speech engine (browser speechSynthesis), so it reports mode='system' with nothing to configure, probe or count. Each server channel reports configured (server-side key presence only; keys never leave the server) and healthy (the same read-only probes the per-area status actions use), the channel each router would use right now, the most recent failover switches, and this month's real usage summed from the usage tables — STT in provider-reported audio seconds plus call counts per channel, translation in characters per channel. Nothing is estimated or hard-coded: unconfigured channels report configured=false and zero usage.",
+      "Unified failover overview (voice chain task 10): in ONE response, every channel of the realtime voice chain — STT (Deepgram primary / Groq Whisper backup) and text translation (Gemini primary / GLM-4-Flash second / built-in inference fallback) — plus the TTS note: translated voice is synthesized on each device by the system speech engine (browser speechSynthesis), so it reports mode='system' with nothing to configure, probe or count. Each server channel reports configured (server-side key presence only; keys never leave the server) and healthy (the same read-only probes the per-area status actions use), the channel each router would use right now, the most recent failover switches, and this month's real usage summed from the usage tables — STT in provider-reported audio seconds plus call counts per channel, translation in characters per channel. Nothing is estimated or hard-coded: unconfigured channels report configured=false and zero usage.",
     request: z.object({}),
     response: serviceStatusResponse,
     privileged: [
@@ -2630,13 +2633,15 @@ export const Actions = {
         .select()
         .from(schema.translationUsage)
         .where(gte(schema.translationUsage.createdAt, monthStart));
+      let geminiChars = 0;
       let glmChars = 0;
-      let gptChars = 0;
       let inferenceChars = 0;
+      let legacyChars = 0;
       for (const r of trRows) {
-        if (r.channel === "glm") glmChars += r.chars;
-        else if (r.channel === "gpt") gptChars += r.chars;
+        if (r.channel === "gemini") geminiChars += r.chars;
+        else if (r.channel === "glm") glmChars += r.chars;
         else if (r.channel === "inference") inferenceChars += r.chars;
+        else legacyChars += r.chars;
       }
       const trSwitchRows = await db
         .select()
@@ -2644,7 +2649,7 @@ export const Actions = {
         .orderBy(desc(schema.translationSwitches.id))
         .limit(5);
       const trConfiguredOf = (c: TranslateChannel): boolean =>
-        c === "glm" ? trStatus.glm_configured : trStatus.gpt_configured;
+        c === "gemini" ? trStatus.gemini_configured : trStatus.glm_configured;
       // Same active-channel rule as getTranslationStatus.
       const trActive: z.infer<typeof serviceStatusResponse>["translation"]["active_channel"] =
         trConfiguredOf(translateFailover.active)
@@ -2674,16 +2679,16 @@ export const Actions = {
           })),
         },
         translation: {
+          gemini_configured: trStatus.gemini_configured,
+          gemini_healthy: trStatus.gemini_healthy,
           glm_configured: trStatus.glm_configured,
           glm_route: trStatus.glm_route,
           glm_healthy: trStatus.glm_healthy,
-          gpt_configured: trStatus.gpt_configured,
-          gpt_healthy: trStatus.gpt_healthy,
           active_channel: trActive,
+          gemini_month_chars: geminiChars,
           glm_month_chars: glmChars,
-          gpt_month_chars: gptChars,
           inference_month_chars: inferenceChars,
-          month_chars: glmChars + gptChars + inferenceChars,
+          month_chars: geminiChars + glmChars + inferenceChars + legacyChars,
           recent_switches: trSwitchRows.map((r) => ({
             from_channel: r.fromChannel,
             to_channel: r.toChannel,
@@ -2805,8 +2810,8 @@ export const Actions = {
     }),
     privileged: [
       privileged.translationConfig,
+      privileged.geminiTranslate,
       privileged.glmTranslate,
-      privileged.gptTranslate,
     ],
     async handler(ctx, args) {
       const usable = args.captions.filter(

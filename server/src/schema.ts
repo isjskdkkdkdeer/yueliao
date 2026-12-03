@@ -260,23 +260,22 @@ export const sttSwitches = sqliteTable("stt_switches", {
     .$defaultFn(() => new Date()),
 });
 
-/* Translation channel usage accounting (realtime voice chain
-   task 05): one row per SUCCESSFUL translation, booked under the
-   channel that actually served it — "glm" (GLM-4-Flash, direct
-   Zhipu or the OpenRouter GLM route), "gpt" (OpenRouter free
-   model), or "inference" for the platform's built-in engine when
-   no external channel is configured. (Rows booked "azure" by the
-   removed Azure Translator backup may still exist from before
-   its removal; no new ones are written and the status actions no
-   longer count them.) `chars` is the source text's character
-   count for that call — the consistent per-channel measure for
-   the LLM channels. "inference" rows are
-   bookkeeping for cross-checking only: the built-in engine
-   consumes no channel's free quota, so the task-10 quota display
-   never counts them against one. Failed calls write nothing, and
-   a failed usage write never fails the translation itself. The
-   failover page of chain task 10 sums these rows per month and
-   channel. */
+/* Translation channel usage accounting: one row per SUCCESSFUL
+   translation, booked under the channel that actually served it
+   — "gemini" (Google Gemini free tier, primary), "glm"
+   (GLM-4-Flash, direct Zhipu only, backup), or "inference" for
+   the platform's built-in engine when no external channel is
+   configured. (Rows booked "gpt" / "azure" by removed channels
+   may still exist from before their removal; no new ones are
+   written and the status actions fold them into the month total
+   only.) `chars` is the source text's character count for that
+   call — the consistent per-channel measure for the LLM
+   channels. "inference" rows are bookkeeping for cross-checking
+   only: the built-in engine consumes no channel's free quota, so
+   the quota display never counts them against one. Failed calls
+   write nothing, and a failed usage write never fails the
+   translation itself. The failover page sums these rows per
+   month and channel. */
 export const translationUsage = sqliteTable("translation_usage", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   channel: text("channel").notNull(),
@@ -286,13 +285,13 @@ export const translationUsage = sqliteTable("translation_usage", {
     .$defaultFn(() => new Date()),
 });
 
-/* Translation channel failover log (voice chain task 05): one row
-   per automatic switch between the GLM primary and the GPT
-   channel — in either direction, including the switch back when
-   the primary recovers. `reason` is the failing channel's own
-   error wording, never invented. Rows are written only when a
-   switch actually happens; with no external channel configured
-   the table stays empty. */
+/* Translation channel failover log: one row per automatic switch
+   between the Gemini primary and the GLM backup channel — in
+   either direction, including the switch back when the primary
+   recovers. `reason` is the failing channel's own error wording,
+   never invented. Rows are written only when a switch actually
+   happens; with no external channel configured the table stays
+   empty. */
 export const translationSwitches = sqliteTable("translation_switches", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   fromChannel: text("from_channel").notNull(),
