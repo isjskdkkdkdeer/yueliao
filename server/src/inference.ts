@@ -1,0 +1,193 @@
+// OpenRouter-backed `InferenceClient` for the standalone YueLiao server.
+//
+// Keyed path: POST https://openrouter.ai/api/v1/chat/completions with
+// `response_format: { type: "json_object" }`, then `schema.parse` on the
+// parsed JSON content. Model: OPENROUTER_INFERENCE_MODEL, else
+// OPENROUTER_GPT_MODEL, else "openai/gpt-oss-120b:free".
+//
+// NO-KEY FALLBACK (demo / no-key mode): when OPENROUTER_API_KEY is unset
+// the network is never called. The app must stay fully usable with zero
+// keys, so `complete()` answers from local fallbacks for the three
+// schemas the actions actually use:
+//   - `{ translation: string }` — a small built-in zh<->vi phrasebook,
+//     reused from the old standalone package
+//     (`~/workspace/yueliao-source/server/src/index.js`, same phrases
+//     and semantics: exact-phrase hit, otherwise the original text
+//     unchanged). This is what keeps chat translation working with no key.
+//   - `{ reply: string }` — a plain message saying the AI assistant
+//     needs OPENROUTER_API_KEY.
+//   - `{ summary, decisions, actions, numbers }` (call notes) — an
+//     explicit "cannot generate" summary with empty lists; call notes
+//     are never invented.
+// Anything else throws: there is no honest demo answer for it.
+
+import { z } from "zod";
+import type { InferenceClient, InferenceCompleteOptions } from "./sdk.js";
+
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const DEFAULT_MODEL = "openai/gpt-oss-120b:free";
+const NO_KEY_ASSISTANT_REPLY =
+  "未配置 OPENROUTER_API_KEY，AI 助手暂不可用。请在服务器环境变量中设置 OPENROUTER_API_KEY 后重试。";
+const NO_KEY_NOTE_SUMMARY = "未配置 OPENROUTER_API_KEY，无法生成通话笔记。";
+
+/* Demo phrasebook — same list and semantics as the old standalone
+   package: exact-phrase lookup only, no fuzzy matching, no invented
+   translations. A miss returns the original text unchanged. */
+const PHRASEBOOK = new Map<string, string>([
+  ["你好", "Xin chào"],
+  ["谢谢", "Cảm ơn"],
+  ["再见", "Tạm biệt"],
+  ["这批货明天发", "Lô hàng này sẽ gửi đi vào ngày mai"],
+  ["你好，这批货明天下午可以发货吗？", "Xin chào, lô hàng này có thể gửi đi vào chiều mai không?"],
+  ["这批货质量很好，请放心。", "Lô hàng này chất lượng rất tốt, xin hãy yên tâm."],
+  ["明天见", "Hẹn gặp lại ngày mai"],
+  ["多少钱", "Bao nhiêu tiền?"],
+  ["Xin chào", "你好"],
+  ["Cảm ơn", "谢谢"],
+  ["Tạm biệt", "再见"],
+]);
+
+/** Keys of a top-level Zod object schema, or [] when it is not one. */
+function objectSchemaKeys(schema: z.ZodType): string[] {
+  const def = (
+    schema as unknown as {
+      _zod?: { def?: { type?: string; shape?: Record<string, unknown> } };
+    }
+  )._zod?.def;
+  if (!def || def.type !== "object" || !def.shape) return [];
+  return Object.keys(def.shape);
+}
+
+/**
+ * Recover the source sentence from a translation prompt. The actions
+ * build exactly two shapes: fast — `"<Lang> to <Lang>: <text>"` — and
+ * full — `"Translate from <Lang> to <Lang>: <text>"`. Anything else is
+ * returned as-is; the phrasebook lookup then simply misses and the
+ * original text is returned unchanged.
+ */
+function extractTranslationSource(prompt: string): string {
+  const full = /^Translate from (?:Chinese|Vietnamese) to (?:Chinese|Vietnamese): ([\s\S]*)$/.exec(
+    prompt,
+  );
+  if (full?.[1] !== undefined) return full[1];
+  const fast = /^(?:Chinese|Vietnamese) to (?:Chinese|Vietnamese): ([\s\S]*)$/.exec(prompt);
+  if (fast?.[1] !== undefined) return fast[1];
+  return prompt;
+}
+
+/** Demo / no-key mode: answer locally, never touch the network. */
+function noKeyComplete<T extends z.ZodType>(
+  prompt: string,
+  options: InferenceCompleteOptions<T>,
+): z.infer<T> {
+  const keys = objectSchemaKeys(options.schema);
+  if (keys.length === 1 && keys[0] === "translation") {
+    const source = extractTranslationSource(prompt);
+    const hit = PHRASEBOOK.get(source.trim());
+    return options.schema.parse({ translation: hit ?? source }) as z.infer<T>;
+  }
+  if (keys.length === 1 && keys[0] === "reply") {
+    return options.schema.parse({ reply: NO_KEY_ASSISTANT_REPLY }) as z.infer<T>;
+  }
+  if (
+    keys.includes("summary") &&
+    keys.includes("decisions") &&
+    keys.includes("actions") &&
+    keys.includes("numbers")
+  ) {
+    return options.schema.parse({
+      summary: NO_KEY_NOTE_SUMMARY,
+      decisions: [],
+      actions: [],
+      numbers: [],
+    }) as z.infer<T>;
+  }
+  throw new Error(
+    "未配置 OPENROUTER_API_KEY，无法完成 AI 请求（该请求没有演示回退）。",
+  );
+}
+
+function stripJsonFences(content: string): string {
+  const trimmed = content.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(trimmed);
+  return fenced?.[1] !== undefined ? fenced[1].trim() : trimmed;
+}
+
+export function createInferenceClient(): InferenceClient {
+  return {
+    async complete<T extends z.ZodType>(
+      prompt: string,
+      options: InferenceCompleteOptions<T>,
+    ): Promise<z.infer<T>> {
+      const apiKey = process.env.OPENROUTER_API_KEY?.trim() ?? "";
+      // Demo / no-key mode: no network call at all.
+      if (!apiKey) return noKeyComplete(prompt, options);
+
+      const model =
+        process.env.OPENROUTER_INFERENCE_MODEL?.trim() ||
+        process.env.OPENROUTER_GPT_MODEL?.trim() ||
+        DEFAULT_MODEL;
+      const timeoutSecs = options.timeout_secs ?? 60;
+      // Images are accepted by the contract but not used: YueLiao's
+      // inference calls are text-only (translation / assistant / notes).
+      const messages: { role: string; content: string }[] = [];
+      if (options.system) messages.push({ role: "system", content: options.system });
+      messages.push({ role: "user", content: prompt });
+
+      let res: Response;
+      try {
+        res = await fetch(OPENROUTER_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://yueliao.app",
+            "X-Title": "YueLiao",
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            response_format: { type: "json_object" },
+          }),
+          signal: AbortSignal.timeout(timeoutSecs * 1000),
+        });
+      } catch (e) {
+        throw new Error(
+          `OpenRouter 请求失败：${e instanceof Error ? e.message : "连接失败"}`,
+        );
+      }
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new Error(
+          `OpenRouter 返回 ${res.status}${body ? `：${body.slice(0, 300)}` : ""}`,
+        );
+      }
+      const data = (await res.json()) as {
+        choices?: { message?: { content?: unknown } }[];
+      };
+      const choice = data.choices?.[0];
+      const content = choice?.message?.content;
+      if (typeof content !== "string" || !content.trim()) {
+        throw new Error("OpenRouter 返回空内容");
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(stripJsonFences(content)) as unknown;
+      } catch {
+        throw new Error(
+          `OpenRouter 返回了非 JSON 内容：${content.slice(0, 200)}`,
+        );
+      }
+      try {
+        return options.schema.parse(parsed) as z.infer<T>;
+      } catch (e) {
+        throw new Error(
+          `推理结果不符合预期结构：${e instanceof Error ? e.message : "校验失败"}`,
+        );
+      }
+    },
+  };
+}
+
+/** Shared singleton; the client is stateless (keys are read per call). */
+export const inference = createInferenceClient();

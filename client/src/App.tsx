@@ -1,0 +1,620 @@
+import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Glass, TabBar } from "glisse";
+import { setFailureNoticeText } from "./rpc";
+import { api } from "./api";
+import { I, vibrate, type Conversation, type MorphOrigin } from "./ui";
+import { CallsPage, ChatsPage, ContactsPage, type Nav } from "./pages";
+import { ChatRoom } from "./ChatRoom";
+import { CallScreen, IncomingCallScreen, ownSignalIds } from "./CallScreen";
+import { AssistantPage } from "./ai";
+import { PreCallCheck } from "./precall";
+import { AboutPage, DesignSystemPage, SettingsPage } from "./settings";
+
+setFailureNoticeText((_error, message) =>
+  /[一-鿿]/.test(message) ? message : "操作失败，请检查网络后重试",
+);
+
+type Tab = "contacts" | "calls" | "chats" | "settings";
+
+const TABS: { id: Tab; label: string; icon: (s?: number) => React.ReactNode }[] = [
+  { id: "contacts", label: "联系人", icon: I.contacts },
+  { id: "calls", label: "通话", icon: I.phone },
+  { id: "chats", label: "聊天", icon: I.chat },
+  { id: "settings", label: "设置", icon: I.gear },
+];
+
+function useSystemDark(): boolean {
+  const [dark, setDark] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const fn = (e: MediaQueryListEvent) => setDark(e.matches);
+    mq.addEventListener("change", fn);
+    return () => mq.removeEventListener("change", fn);
+  }, []);
+  return dark;
+}
+
+function useOnline(): boolean {
+  const [online, setOnline] = useState<boolean>(
+    () => typeof navigator === "undefined" || navigator.onLine,
+  );
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, []);
+  return online;
+}
+
+export function App() {
+  const [tab, setTab] = useState<Tab>("contacts");
+  // Direction of the last tab switch, so the incoming page slides in
+  // from the side the user is travelling towards.
+  const [tabDir, setTabDir] = useState<1 | -1>(1);
+  const [chatConv, setChatConv] = useState<Conversation | null>(null);
+  // Morph origins (transitions 2–10): where the tapped row / button /
+  // entry card sits, so the surface it opens can grow out of it and
+  // shrink back into it.
+  const [chatOrigin, setChatOrigin] = useState<MorphOrigin | null>(null);
+  const [callOrigin, setCallOrigin] = useState<MorphOrigin | null>(null);
+  const [toolOrigin, setToolOrigin] = useState<MorphOrigin | null>(null);
+  const [call, setCall] = useState<{
+    contact: { id: number | null; name: string };
+    kind: "video" | "voice";
+    /* The call signal that opened this call (incoming answers
+       only; outgoing calls mint their own inside CallScreen). It
+       keys the server caption record set for this call (task 06),
+       so both ends poll the same session. */
+    signalId: number | null;
+  } | null>(null);
+  const [callDir, setCallDir] = useState<"out" | "in">("out");
+  // Pre-call device self-check: an outgoing call first lands here
+  // (camera / mic / speaker / network probed for real), and only
+  // the sheet's 开始通话 promotes it into the actual call screen.
+  // Incoming answers skip it — a ringing phone must not wait.
+  const [pendingCall, setPendingCall] = useState<{
+    contact: { id: number | null; name: string };
+    kind: "video" | "voice";
+  } | null>(null);
+  // Incoming call (ringing signal seen by the poller below): while
+  // set and no call is open, the full-screen incoming screen owns
+  // the surface, over whichever tab / chat was up.
+  const [incoming, setIncoming] = useState<{
+    signalId: number;
+    contact: { id: number | null; name: string };
+    kind: "video" | "voice";
+  } | null>(null);
+  // Call waiting: a second ring that arrives WHILE a call is open.
+  // It never interrupts the live call — a compact banner offers
+  // 接听 (ends the current call, joins the new one) or 忽略
+  // (declines and logs a missed call).
+  const [waiting, setWaiting] = useState<{
+    signalId: number;
+    contact: { id: number | null; name: string };
+    kind: "video" | "voice";
+  } | null>(null);
+  const qc = useQueryClient();
+  const [pushView, setPushView] = useState<"design" | "about" | null>(null);
+  const [tool, setTool] = useState<"assistant" | null>(null);
+  const [toast, setToast] = useState<{
+    msg: string;
+    key: number;
+    tone: "ok" | "error";
+    milestone?: boolean;
+  } | null>(null);
+  // iOS 26 tab-bar minimize: the floating capsule shrinks while the
+  // user scrolls down through a tab page and returns on scroll up or
+  // when scrolling rests. Capture-phase listener on the app root, so
+  // whichever inner list is scrolling drives it; overlays (chat, call,
+  // sheets) sit above the bar and freeze it as-is.
+  const [tabMini, setTabMini] = useState(false);
+  // The tab bar's selection motion is Glisse TabBar's own now (its
+  // lens springs between tabs and lifts while held); the old
+  // WAAPI pill flight is retired with the hand-rolled bar.
+  const scrollMem = useRef<{ top: number; el: EventTarget | null }>({
+    top: 0,
+    el: null,
+  });
+  const miniTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (chatConv || call || incoming || tool || pushView) return;
+    const onScroll = (e: Event) => {
+      const el = e.target as HTMLElement | null;
+      if (!el || typeof el.scrollTop !== "number") return;
+      const mem = scrollMem.current;
+      if (mem.el !== el) {
+        mem.el = el;
+        mem.top = el.scrollTop;
+        return;
+      }
+      const delta = el.scrollTop - mem.top;
+      mem.top = el.scrollTop;
+      if (delta > 6 && el.scrollTop > 120) setTabMini(true);
+      else if (delta < -4) setTabMini(false);
+      window.clearTimeout(miniTimer.current);
+      miniTimer.current = window.setTimeout(() => setTabMini(false), 1600);
+    };
+    document.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("scroll", onScroll, true);
+      window.clearTimeout(miniTimer.current);
+    };
+  }, [chatConv, call, incoming, tool, pushView]);
+
+  const settings = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.getSettings({}),
+  });
+  const systemDark = useSystemDark();
+  const online = useOnline();
+
+  const themePref = settings.data?.settings.theme ?? "system";
+  const effectiveTheme =
+    themePref === "system" ? (systemDark ? "dark" : "light") : themePref;
+
+  useEffect(() => {
+    if (!toast) return;
+    // A milestone stays long enough to be noticed and screenshotted;
+    // a plain toast is gone before it can nag.
+    const t = setTimeout(() => setToast(null), toast.milestone ? 4200 : 2200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Toast tone: success and failure must not wear the same face.
+  // Failure notices (deletes that didn't land, copies the clipboard
+  // refused, opens that failed) pass tone "error" and render the
+  // red alert glyph; everything else keeps the green check.
+  const notify = (msg: string, tone: "ok" | "error" = "ok") =>
+    setToast({ msg, key: Date.now(), tone });
+
+  // Aha moment (07): a first that only happens once — first
+  // connected call, first successful translation, first contact.
+  // Same toast slot as notify (never stacked, never a modal), with
+  // the milestone treatment: sparkle glyph, one soft halo, a
+  // gentle double-tap haptic, and a longer stay. Callers gate it
+  // through ahaClaim so it can only ever fire once per kind.
+  const celebrate = (msg: string) => {
+    vibrate([12, 50, 12]);
+    setToast({ msg, key: Date.now(), tone: "ok", milestone: true });
+  };
+
+  // State change worth a word: when the connection comes back,
+  // say so once, quietly — the offline strip vanishing on its own
+  // is easy to miss, and the user may be waiting to retry.
+  const wasOffline = useRef(false);
+  useEffect(() => {
+    if (!online) {
+      wasOffline.current = true;
+      return;
+    }
+    if (wasOffline.current) {
+      wasOffline.current = false;
+      notify("网络已恢复");
+    }
+  }, [online]);
+
+  // ---- Incoming calls: poll the signal table while the app is
+  // open and not already in a call. Gated by the 来电提醒 switch
+  // (设置 → 通用 → 通知）. This reaches an OPEN app only — waking a
+  // closed app needs push on a server, not connected yet, and the
+  // incoming screen + settings both say so. Signals this session
+  // created as the caller are skipped, so my own outgoing call can
+  // never ring my own screen.
+  const incomingQuery = useQuery({
+    queryKey: ["incoming-call"],
+    queryFn: () => api.pollIncomingCall({}),
+    enabled:
+      !incoming &&
+      !waiting &&
+      settings.data?.settings.notify_calls !== false,
+    refetchInterval: 3000,
+  });
+  // Signals this session has already answered (accepted or
+  // declined, on the full-screen incoming screen or the waiting
+  // banner). Answering is fire-and-forget: the poll query
+  // re-enables the moment the incoming screen closes and can
+  // refetch BEFORE the respondCall write lands, seeing the signal
+  // still "ringing" and re-raising the screen for a call that was
+  // just declined (or a waiting banner for the call just joined).
+  // The handled set makes the answer final regardless of which
+  // request wins the race.
+  const handledSignalIds = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    const c = incomingQuery.data?.call;
+    if (!c || incoming || waiting) return;
+    if (ownSignalIds.has(c.id)) return;
+    if (handledSignalIds.current.has(c.id)) return;
+    const next = {
+      signalId: c.id,
+      contact: { id: c.contact_id, name: c.contact_name },
+      kind: c.kind,
+    };
+    // In a call already: this is call waiting, banner only.
+    if (call) setWaiting(next);
+    else setIncoming(next);
+  }, [incomingQuery.data, call, incoming, waiting]);
+
+  // While the incoming screen rings, watch for the caller hanging
+  // up (or the ring window expiring): dismiss with a plain note
+  // instead of ringing at nobody.
+  useEffect(() => {
+    if (!incoming) return;
+    const iv = window.setInterval(() => {
+      void api
+        .getSignal({ id: incoming.signalId })
+        .then((res) => {
+          if (res.status === "cancelled" || res.status === "missed") {
+            setIncoming(null);
+            notify("对方已取消来电");
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(iv);
+    // notify is a stable setState wrapper here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incoming]);
+
+  const acceptIncoming = () => {
+    if (!incoming) return;
+    const inc = incoming;
+    handledSignalIds.current.add(inc.signalId);
+    setIncoming(null);
+    void api
+      .respondCall({ id: inc.signalId, response: "accepted" })
+      .catch(() => {});
+    // Same contact -> the call screen joins the same deterministic
+    // LiveKit room the caller is waiting in.
+    setCallDir("in");
+    setCallOrigin(null);
+    setCall({ contact: inc.contact, kind: inc.kind, signalId: inc.signalId });
+  };
+
+  // 忽略 (WeChat-style): the screen simply goes away. No response
+  // is written, so the caller is NOT told "declined" — their ring
+  // just expires into a missed call. The handled set keeps the
+  // still-ringing signal from re-raising this screen.
+  const ignoreIncoming = () => {
+    if (!incoming) return;
+    handledSignalIds.current.add(incoming.signalId);
+    setIncoming(null);
+    vibrate(6);
+  };
+
+  const declineIncoming = () => {
+    if (!incoming) return;
+    const inc = incoming;
+    handledSignalIds.current.add(inc.signalId);
+    setIncoming(null);
+    vibrate(10);
+    void api
+      .respondCall({ id: inc.signalId, response: "declined" })
+      .catch(() => {});
+    // A refused call still belongs in the log, as a missed one.
+    void api
+      .logCall({
+        contact_id: inc.contact.id,
+        contact_name: inc.contact.name,
+        kind: inc.kind,
+        direction: "missed",
+        duration_sec: 0,
+      })
+      .then(() => qc.invalidateQueries({ queryKey: ["calls"] }))
+      .catch(() => {});
+  };
+
+  // While the waiting banner is up, watch for the waiting caller
+  // hanging up: clear the banner instead of offering a dead call.
+  useEffect(() => {
+    if (!waiting) return;
+    const iv = window.setInterval(() => {
+      void api
+        .getSignal({ id: waiting.signalId })
+        .then((res) => {
+          if (res.status === "cancelled" || res.status === "missed") {
+            setWaiting(null);
+            notify("对方已取消来电");
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting]);
+
+  const acceptWaiting = () => {
+    if (!waiting) return;
+    const w = waiting;
+    handledSignalIds.current.add(w.signalId);
+    setWaiting(null);
+    void api
+      .respondCall({ id: w.signalId, response: "accepted" })
+      .catch(() => {});
+    // Switching calls: the current CallScreen unmounts (its own
+    // cleanup ends that call) and the new one joins the waiting
+    // contact's room.
+    setCallDir("in");
+    setCallOrigin(null);
+    setCall({ contact: w.contact, kind: w.kind, signalId: w.signalId });
+  };
+
+  const declineWaiting = () => {
+    if (!waiting) return;
+    const w = waiting;
+    handledSignalIds.current.add(w.signalId);
+    setWaiting(null);
+    vibrate(10);
+    void api
+      .respondCall({ id: w.signalId, response: "declined" })
+      .catch(() => {});
+    void api
+      .logCall({
+        contact_id: w.contact.id,
+        contact_name: w.contact.name,
+        kind: w.kind,
+        direction: "missed",
+        duration_sec: 0,
+      })
+      .then(() => qc.invalidateQueries({ queryKey: ["calls"] }))
+      .catch(() => {});
+  };
+
+  const switchTab = (next: Tab) => {
+    if (next === tab) return;
+    const from = TABS.findIndex((t) => t.id === tab);
+    const to = TABS.findIndex((t) => t.id === next);
+    setTabDir(to > from ? 1 : -1);
+    vibrate(6);
+    setTab(next);
+  };
+
+  const nav: Nav = {
+    openChat: (c, origin) => {
+      setChatOrigin(origin ?? null);
+      setChatConv(c);
+    },
+    startCall: (contact, kind, origin) => {
+      setCallOrigin(origin ?? null);
+      setPendingCall({ contact, kind });
+    },
+    notify,
+    celebrate,
+    goContacts: () => switchTab("contacts"),
+    openAssistant: (origin) => {
+      setToolOrigin(origin ?? null);
+      setTool("assistant");
+    },
+  };
+
+  return (
+    <div
+      data-theme={effectiveTheme}
+      className="h-[100dvh] w-full text-[var(--text)]"
+      style={{ background: "var(--bg)" }}
+    >
+      <div className="relative mx-auto flex h-full w-full max-w-[430px] flex-col overflow-hidden sm:border-x sm:border-[var(--hairline)]">
+        {/* Pearlescent backdrop layer — the app's ambient mesh,
+            unchanged, now on its own layer marked
+            data-glisse-backdrop so Glisse glass (tab bar, sheets,
+            toasts, call chrome) refracts THIS surface in Chromium
+            instead of sitting flat over it. */}
+        <div
+          aria-hidden="true"
+          data-glisse-backdrop=""
+          className="absolute inset-0"
+          style={{ background: "var(--ambient)" }}
+        />
+        {/* Call exclusivity: while a call is open the call screen
+            is the ONLY surface mounted — tab pages, tab bar, push
+            views, the assistant and the chat room all unmount, so
+            nothing underneath can show through it or receive taps.
+            Their state lives here in App (tab, chatConv, …), so
+            hanging up restores exactly where the user left off. */}
+        {call ? (
+          <CallScreen
+            contact={call.contact}
+            kind={call.kind}
+            settings={settings.data?.settings}
+            origin={callOrigin}
+            direction={callDir}
+            signalId={call.signalId}
+            onClose={() => setCall(null)}
+            onFirstCall={() => celebrate("第一通跨语言通话，完成了")}
+          />
+        ) : incoming ? (
+          <IncomingCallScreen
+            contact={incoming.contact}
+            kind={incoming.kind}
+            onAccept={acceptIncoming}
+            onDecline={declineIncoming}
+            onIgnore={ignoreIncoming}
+          />
+        ) : (
+          <>
+        {/* Offline banner — in-flow strip so it never covers page titles */}
+        {!online ? (
+          <div className="pt-safe relative shrink-0">
+            <p className="flex items-center justify-center gap-1.5 bg-[var(--red)]/10 px-4 py-2 text-center text-sm font-medium text-[var(--red)]">
+              {I.alert(15)} 当前离线，翻译与保存不可用
+            </p>
+          </div>
+        ) : null}
+
+        {/* Tab pages — keyed wrapper replays a directional slide/fade
+            on every tab switch. `relative` makes main the containing
+            block for in-tab overlays (subpages, sheets): they span
+            exactly the page area — over the floating tab bar, but
+            never sliding under the offline banner above main, whose
+            box would otherwise clip their headers. It carries no
+            z-index, so overlay stacking still resolves at the root. */}
+        <main className="relative min-h-0 flex-1 overflow-hidden">
+          <div
+            key={tab}
+            className={`h-full ${tabDir === 1 ? "vt-tab-from-right" : "vt-tab-from-left"}`}
+          >
+            {tab === "contacts" ? <ContactsPage nav={nav} /> : null}
+            {tab === "calls" ? <CallsPage nav={nav} /> : null}
+            {tab === "chats" ? <ChatsPage nav={nav} /> : null}
+            {tab === "settings" ? (
+              <SettingsPage
+                settings={settings.data?.settings}
+                loading={settings.isPending}
+                loadError={settings.isError}
+                onRetry={() => void settings.refetch()}
+                onOpenDesign={() => setPushView("design")}
+                onOpenAbout={() => setPushView("about")}
+                notify={notify}
+              />
+            ) : null}
+          </div>
+        </main>
+
+        {/* Floating tab bar — Glisse TabBar: one piece of its
+            glass with a selection lens that springs between tabs,
+            follows a drag and lifts while held, refracting the
+            marked backdrop beneath it. Placement (floating, 21px
+            margins, scroll-minimize) is the app's own, unchanged. */}
+        <nav
+          aria-label="主导航"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-[21px] pb-safe"
+        >
+          <div
+            className={`vt-tabbar pointer-events-auto mx-auto mb-[21px] flex max-w-[380px] justify-center ${
+              tabMini ? "vt-tabbar-mini" : ""
+            }`}
+          >
+            <TabBar
+              items={TABS.map((t) => ({
+                value: t.id,
+                label: t.label,
+                icon: t.icon(23),
+              }))}
+              value={tab}
+              onValueChange={(v) => switchTab(v as Tab)}
+            />
+          </div>
+        </nav>
+
+        {/* Push views */}
+        {pushView === "design" ? (
+          <DesignSystemPage onBack={() => setPushView(null)} />
+        ) : null}
+        {pushView === "about" ? <AboutPage onBack={() => setPushView(null)} /> : null}
+
+        {/* Full-screen tool: AI 助手 */}
+        {tool === "assistant" ? (
+          <AssistantPage onBack={() => setTool(null)} notify={notify} origin={toolOrigin} />
+        ) : null}
+
+        {/* Chat room */}
+        {chatConv ? (
+          <ChatRoom
+            conversation={chatConv}
+            settings={settings.data?.settings}
+            origin={chatOrigin}
+            onBack={() => setChatConv(null)}
+            onCall={(kind, origin) => {
+              setCallOrigin(origin ?? null);
+              setPendingCall({
+                contact: { id: chatConv.contact_id, name: chatConv.contact_name },
+                kind,
+              });
+            }}
+            notify={notify}
+            celebrate={celebrate}
+          />
+        ) : null}
+
+          </>
+        )}
+
+        {/* Pre-call self-check sheet: sits over whichever tab
+            started the outgoing call; confirming promotes the
+            pending call into the full call screen. */}
+        {pendingCall && !call ? (
+          <PreCallCheck
+            contactName={pendingCall.contact.name}
+            kind={pendingCall.kind}
+            onCancel={() => setPendingCall(null)}
+            onConfirm={() => {
+              const p = pendingCall;
+              setPendingCall(null);
+              setCallDir("out");
+              setCall({ contact: p.contact, kind: p.kind, signalId: null });
+            }}
+          />
+        ) : null}
+
+        {/* Call-waiting banner: a second call ringing while this
+            one is live. Sits above the call screen; 接听 switches
+            calls, 忽略 declines without touching the live call. */}
+        {waiting && call ? (
+          <div className="pt-safe absolute inset-x-0 top-0 z-50 flex justify-center px-4">
+            <Glass variant="regular" className="glisse-surface vt-pop mt-2 flex w-full max-w-[380px] items-center gap-3 rounded-full py-2 pr-2 pl-4">
+              <span className="vt-blink h-2 w-2 shrink-0 rounded-full bg-[var(--green)]" />
+              <p className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--text)]">
+                {waiting.contact.name} 来电 · {waiting.kind === "video" ? "视频" : "语音"}
+              </p>
+              <button
+                type="button"
+                onClick={declineWaiting}
+                className="lg-press flex min-h-[40px] shrink-0 items-center rounded-full bg-[var(--red)] px-4 text-sm font-medium text-white"
+              >
+                忽略
+              </button>
+              <button
+                type="button"
+                onClick={acceptWaiting}
+                className="lg-press flex min-h-[40px] shrink-0 items-center rounded-full bg-[var(--green)] px-4 text-sm font-medium text-white"
+              >
+                接听
+              </button>
+            </Glass>
+          </div>
+        ) : null}
+
+        {/* Toast — plain notices pop in small; a milestone (first
+            call / translation / contact, once ever) takes the
+            .vt-aha treatment instead: a slower rise, one halo ring
+            breathing out behind the pill, the sparkle settling in.
+            Same slot, same glass — never a modal, never stacked. */}
+        {toast ? (
+          <div key={toast.key} className="pointer-events-none absolute inset-x-0 bottom-28 z-[60] flex justify-center px-6">
+            {toast.milestone ? (
+              <div className="vt-aha-in relative">
+                <span
+                  aria-hidden="true"
+                  className="vt-aha-halo absolute inset-0 rounded-full border border-[var(--accent)]"
+                />
+                <Glass variant="regular" className="glisse-surface relative flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium text-[var(--text)]">
+                  <span className="vt-aha-twinkle text-[var(--accent)]">{I.sparkle(15)}</span>
+                  {toast.msg}
+                </Glass>
+              </div>
+            ) : (
+              <Glass variant="regular" className="glisse-surface vt-pop flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium text-[var(--text)]">
+                {toast.tone === "error" ? (
+                  <span className="text-[var(--red)]">{I.alert(15)}</span>
+                ) : (
+                  <span className="text-[var(--green)]">{I.check(15)}</span>
+                )}
+                {toast.msg}
+              </Glass>
+            )}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

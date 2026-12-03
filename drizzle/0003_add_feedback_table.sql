@@ -1,0 +1,6 @@
+CREATE TABLE feedback (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  content TEXT NOT NULL,
+  contact TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);

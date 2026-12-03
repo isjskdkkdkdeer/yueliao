@@ -1,0 +1,2898 @@
+// Actions for the 中越视频通话翻译 App.
+//
+// Data model: everything is a user-created record (contacts, conversations,
+// messages, call logs, translation history, settings). The app starts empty.
+// zh<->vi translation runs through one channel layer (task 05):
+// GLM-4-Flash primary, GPT second, with the platform inference
+// engine as the no-key-configured fallback.
+
+import { defineAction, z, type ActionsModule, type Ctx } from "./sdk.js";
+import { and, asc, desc, eq, gt, gte, sql } from "drizzle-orm";
+import { AccessToken } from "livekit-server-sdk";
+import { privileged } from "./privileged.contract.js";
+import * as schema from "./schema.js";
+
+const lang = z.enum(["zh", "vi"]);
+
+/* Built-in zh<->vi trade glossary (商贸词库）: the terms generic
+   translation most often gets wrong in cross-border business.
+   These ship as reference data the user asked for; the user's own
+   additions live in the glossary table and merge at read time.
+   Both are fed into every translation prompt so a glossary pair
+   wins over the model's generic rendering. */
+const BUILTIN_TERMS: { zh: string; vi: string }[] = [
+  { zh: "含税", vi: "đã bao gồm thuế" },
+  { zh: "不含税", vi: "chưa bao gồm thuế" },
+  { zh: "起订量", vi: "số lượng đặt hàng tối thiểu (MOQ)" },
+  { zh: "交期", vi: "thời gian giao hàng" },
+  { zh: "样品费", vi: "phí mẫu" },
+  { zh: "定金", vi: "tiền đặt cọc" },
+  { zh: "尾款", vi: "khoản thanh toán còn lại" },
+  { zh: "验货", vi: "kiểm hàng" },
+  { zh: "报关", vi: "khai báo hải quan" },
+  { zh: "清关", vi: "thông quan" },
+  { zh: "装箱单", vi: "phiếu đóng gói (packing list)" },
+  { zh: "离岸价（FOB）", vi: "giá FOB (giao hàng lên tàu)" },
+  { zh: "到岸价（CIF）", vi: "giá CIF (đã gồm cước và bảo hiểm)" },
+  { zh: "出厂价", vi: "giá xuất xưởng" },
+  { zh: "批发价", vi: "giá sỉ" },
+  { zh: "运费", vi: "cước vận chuyển" },
+  { zh: "质保", vi: "bảo hành" },
+  { zh: "退换货", vi: "đổi trả hàng" },
+];
+
+async function loadGlossaryPairs(
+  ctx: Ctx,
+): Promise<{ zh: string; vi: string }[]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.glossary)
+    .orderBy(asc(schema.glossary.id));
+  const userPairs = rows.map((r) => ({ zh: r.zh, vi: r.vi }));
+  return [...userPairs, ...BUILTIN_TERMS];
+}
+
+function glossaryHint(pairs: { zh: string; vi: string }[]): string {
+  if (pairs.length === 0) return "";
+  const lines = pairs
+    .slice(0, 60)
+    .map((p) => `${p.zh} = ${p.vi}`)
+    .join("; ");
+  return ` Glossary (use these exact renderings when a term appears): ${lines}.`;
+}
+
+/* ---------- Translation channel layer (voice chain task 05) ----------
+   Every zh<->vi translation in the app goes through ONE router,
+   translateViaChannels — chat sends, on-demand message
+   translation, live call captions (fast), translation history,
+   call notes. No call site talks to a provider directly.
+
+   Channel order: GLM-4-Flash primary (direct Zhipu when
+   ZHIPU_API_KEY is set, otherwise the GLM free model on the
+   existing OpenRouter route), then GPT (a free GPT-family model
+   on the same OpenRouter key — OpenAI's own API has no permanent
+   free tier). All keys live in the server environment behind the
+   privileged handlers; nothing reaches the client.
+
+   Failover mirrors the STT router (task 04): a failure moves the
+   router to the next channel for a 60s cooldown, every switch is
+   written to translation_switches with the failing channel's own
+   error as the reason, and the first call after the cooldown
+   retries the primary — a success there switches back and is
+   logged the same way. Successful calls write one
+   translation_usage row under the SERVING channel with the source
+   text's character count.
+
+   When NO external channel is configured the router serves from
+   the platform inference engine — the route every translation in
+   this app took before this layer existed — so an unconfigured
+   deployment behaves exactly as it did, and the status action
+   says plainly that the built-in engine is what is serving. The
+   fallback books its usage too, under the channel name
+   "inference", so every successful translation is accounted for;
+   those rows are for cross-checking only — the built-in engine
+   consumes no channel's free quota, and the per-channel quota
+   figures never include them. Usage writes are best-effort: a
+   failed insert is swallowed and never fails the translation. */
+
+type TranslateChannel = "glm" | "gpt";
+const TRANSLATE_CHANNEL_ORDER: TranslateChannel[] = ["glm", "gpt"];
+const TRANSLATE_CHANNEL_NAME: Record<TranslateChannel, string> = {
+  glm: "GLM-4-Flash",
+  gpt: "GPT",
+};
+const TRANSLATE_RETRY_AFTER_MS = 60_000;
+const translateFailover: { active: TranslateChannel; retryPrimaryAt: number } = {
+  active: "glm",
+  retryPrimaryAt: 0,
+};
+
+async function logTranslationSwitch(
+  ctx: Ctx,
+  from: TranslateChannel,
+  to: TranslateChannel,
+  reason: string,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.translationSwitches).values({
+    fromChannel: from,
+    toChannel: to,
+    reason,
+  });
+}
+
+/* Usage accounting accepts the built-in engine as a third
+   bookkeeping channel ("inference") alongside the two external
+   ones, so an unconfigured deployment's translations are counted
+   too. It is NOT a routing channel: it never appears in
+   TRANSLATE_CHANNEL_ORDER or the failover state. */
+type TranslateUsageChannel = TranslateChannel | "inference";
+
+async function recordTranslationUsage(
+  ctx: Ctx,
+  channel: TranslateUsageChannel,
+  chars: number,
+): Promise<void> {
+  // Best-effort by contract: usage accounting must never take a
+  // successful translation down with it, so a failed insert is
+  // swallowed here — the one place every call site funnels
+  // through — instead of propagating to the caller.
+  try {
+    const db = ctx.db<typeof schema>();
+    await db.insert(schema.translationUsage).values({ channel, chars });
+  } catch {
+    // Accounting only; the translation result stands.
+  }
+}
+
+/* The platform inference engine — the pre-task-05 route, kept as
+   the honest fallback for deployments with no channel key at all. */
+async function inferenceTranslate(
+  ctx: Ctx,
+  text: string,
+  from: "zh" | "vi",
+  to: "zh" | "vi",
+  fast: boolean,
+  hint: string,
+): Promise<string> {
+  const fromName = from === "zh" ? "Chinese" : "Vietnamese";
+  const toName = to === "zh" ? "Chinese" : "Vietnamese";
+  if (fast) {
+    const result = await ctx.inference.complete(
+      `${fromName} to ${toName}: ${text}`,
+      {
+        system:
+          "Translation engine. Output only the translation: faithful, natural, keep names and numbers. No notes." +
+          hint,
+        schema: z.object({ translation: z.string() }),
+        timeout_secs: 30,
+      },
+    );
+    return result.translation;
+  }
+  const result = await ctx.inference.complete(
+    `Translate from ${fromName} to ${toName}: ${text}`,
+    {
+      system:
+        "You are a translation engine between Chinese (zh) and Vietnamese (vi). Translate faithfully and naturally, preserving tone, names, numbers and formatting. Output only the translation in the requested field." +
+        hint,
+      schema: z.object({ translation: z.string() }),
+    },
+  );
+  return result.translation;
+}
+
+type TranslateChanResult = {
+  ok: boolean;
+  configured: boolean;
+  translation: string;
+  error: string;
+};
+
+async function translateViaChannels(
+  ctx: Ctx,
+  text: string,
+  from: "zh" | "vi",
+  to: "zh" | "vi",
+  fast: boolean,
+): Promise<string> {
+  const pairs = await loadGlossaryPairs(ctx);
+  const hint = glossaryHint(pairs);
+  const config = await ctx.executePrivileged(
+    privileged.translationConfig,
+    {},
+  );
+  const configured: TranslateChannel[] = TRANSLATE_CHANNEL_ORDER.filter(
+    (c) => (c === "glm" ? config.glm_configured : config.gpt_configured),
+  );
+  if (configured.length === 0) {
+    // Built-in engine serves — and books its usage under the
+    // "inference" channel like every other successful call, so
+    // the usage table reflects ALL translations, not only the
+    // ones an external channel happened to serve.
+    const translated = await inferenceTranslate(ctx, text, from, to, fast, hint);
+    await recordTranslationUsage(ctx, "inference", text.length);
+    return translated;
+  }
+  const runChannel = async (
+    channel: TranslateChannel,
+  ): Promise<TranslateChanResult> => {
+    if (channel === "glm") {
+      return ctx.executePrivileged(privileged.glmTranslate, {
+        text,
+        from,
+        to,
+        hint,
+        fast,
+      });
+    }
+    return ctx.executePrivileged(privileged.gptTranslate, {
+      text,
+      from,
+      to,
+      hint,
+      fast,
+    });
+  };
+
+  // Only one channel configured: it serves directly. Using the
+  // sole channel is not a failover, so no switch is logged.
+  const only = configured[0];
+  if (configured.length === 1 && only) {
+    const res = await runChannel(only);
+    if (!res.ok) throw new Error(res.error || "翻译失败，请稍后重试");
+    await recordTranslationUsage(ctx, only, text.length);
+    return res.translation;
+  }
+
+  // Failover router (same shape as the STT router in task 04).
+  // While a primary-outage cooldown runs, calls start from the
+  // channel the router sits on; the first call after the cooldown
+  // retries the primary first again.
+  const now = Date.now();
+  const sitting = translateFailover.active;
+  const order: TranslateChannel[] =
+    sitting !== "glm" &&
+    now < translateFailover.retryPrimaryAt &&
+    configured.includes(sitting)
+      ? [sitting, ...configured.filter((c) => c !== sitting)]
+      : [...configured];
+  // One switch record per call at most: from the channel the
+  // router was sitting on to the channel that actually served —
+  // or, when nothing served, to the router's new resting channel.
+  const errors = new Map<TranslateChannel, string>();
+  for (const channel of order) {
+    const res = await runChannel(channel);
+    if (res.ok) {
+      if (channel !== sitting) {
+        const sittingError = errors.get(sitting);
+        const reason = sittingError
+          ? sittingError
+          : TRANSLATE_CHANNEL_ORDER.indexOf(channel) <
+              TRANSLATE_CHANNEL_ORDER.indexOf(sitting)
+            ? `${TRANSLATE_CHANNEL_NAME[channel]} 已恢复，回主通道`
+            : ([...errors.values()].pop() ?? "");
+        translateFailover.active = channel;
+        translateFailover.retryPrimaryAt =
+          channel === "glm" ? 0 : Date.now() + TRANSLATE_RETRY_AFTER_MS;
+        await logTranslationSwitch(ctx, sitting, channel, reason);
+      } else if (channel === "glm") {
+        translateFailover.retryPrimaryAt = 0;
+      }
+      await recordTranslationUsage(ctx, channel, text.length);
+      return res.translation;
+    }
+    errors.set(
+      channel,
+      res.error || `${TRANSLATE_CHANNEL_NAME[channel]} 调用失败`,
+    );
+  }
+  // Every configured channel failed. If the sitting channel is
+  // among the failures, rest the router on the next channel and
+  // log that switch — the dead channel should not be paid for
+  // first on the next call either (same rule as the STT router).
+  const sittingError = errors.get(sitting);
+  if (sittingError) {
+    const next = configured.find(
+      (c) =>
+        TRANSLATE_CHANNEL_ORDER.indexOf(c) >
+        TRANSLATE_CHANNEL_ORDER.indexOf(sitting),
+    );
+    if (next) {
+      translateFailover.active = next;
+      translateFailover.retryPrimaryAt = Date.now() + TRANSLATE_RETRY_AFTER_MS;
+      await logTranslationSwitch(ctx, sitting, next, sittingError);
+    }
+  }
+  throw new Error(
+    [...errors.values()].join("；") || "翻译失败，请稍后重试",
+  );
+}
+
+async function aiTranslate(
+  ctx: Ctx,
+  text: string,
+  from: "zh" | "vi",
+  to: "zh" | "vi",
+): Promise<string> {
+  return translateViaChannels(ctx, text, from, to, false);
+}
+
+/* Fast path for live captions: the shortest possible prompt, a
+   single short sentence, no context — same channel layer, the
+   fast flag only shortens the LLM channels' prompts. Interim
+   (still-being-spoken) translations skip the history write
+   entirely; only the final sentence of an utterance is recorded. */
+async function aiTranslateFast(
+  ctx: Ctx,
+  text: string,
+  from: "zh" | "vi",
+  to: "zh" | "vi",
+): Promise<string> {
+  return translateViaChannels(ctx, text, from, to, true);
+}
+
+const sttStatusResponse = z.object({
+  deepgram_configured: z.boolean(),
+  deepgram_healthy: z.boolean(),
+  groq_configured: z.boolean(),
+  groq_healthy: z.boolean(),
+  // This month's real usage, split per channel (task 04): each
+  // figure is summed from stt_usage rows of that provider only.
+  deepgram_month_seconds: z.number(),
+  groq_month_seconds: z.number(),
+  month_audio_seconds: z.number(),
+  month_calls: z.number(),
+  // The channel the auto router would use right now, and the
+  // recent failover history (newest first, at most 5).
+  active_provider: z.enum(["deepgram", "groq", "none"]),
+  recent_switches: z.array(
+    z.object({
+      from_provider: z.string(),
+      to_provider: z.string(),
+      reason: z.string(),
+      at: z.string(),
+    }),
+  ),
+});
+
+const transcribeSpeechResponse = z.object({
+  configured: z.boolean(),
+  ok: z.boolean(),
+  transcript: z.string(),
+  duration_sec: z.number(),
+  // The serving channel's own confidence (0..1) for this
+  // transcript — Deepgram's alternative confidence, or Whisper's
+  // segment-score equivalent — so the call screen can drop
+  // low-confidence interim results (noise the recogniser barely
+  // believes). -1 when the channel reported none.
+  confidence: z.number(),
+  error: z.string(),
+  // Which channel actually produced this result ("none" when no
+  // channel is configured), and whether serving it involved an
+  // automatic failover switch on this very call.
+  provider: z.enum(["deepgram", "groq", "none"]),
+  switched: z.boolean(),
+});
+
+const translationStatusResponse = z.object({
+  glm_configured: z.boolean(),
+  // How the GLM channel would reach GLM-4-Flash: straight to
+  // Zhipu, via the OpenRouter route, or not at all.
+  glm_route: z.enum(["direct", "openrouter", "none"]),
+  glm_healthy: z.boolean(),
+  gpt_configured: z.boolean(),
+  gpt_healthy: z.boolean(),
+  // The channel the translation router would use right now.
+  // "inference" = no external channel is configured, so the
+  // platform's built-in engine serves (the pre-task-05 route).
+  active_channel: z.enum(["glm", "gpt", "inference"]),
+  // This month's real usage in source characters, split per
+  // channel — summed from translation_usage rows of that channel
+  // only, written only by successful calls. inference_month_chars
+  // counts the built-in engine's rows (booked for cross-checking;
+  // they consume no free quota). month_chars is the all-channels
+  // total INCLUDING the built-in engine, so it grows with every
+  // successful translation even when nothing external is
+  // configured.
+  glm_month_chars: z.number(),
+  gpt_month_chars: z.number(),
+  inference_month_chars: z.number(),
+  month_chars: z.number(),
+  recent_switches: z.array(
+    z.object({
+      from_channel: z.string(),
+      to_channel: z.string(),
+      reason: z.string(),
+      at: z.string(),
+    }),
+  ),
+});
+
+/* Unified service status (voice chain task 10): ONE aggregate
+   response for the failover overview page — STT, translation and
+   TTS in a single round trip. Every figure is summed live from
+   the same usage / switch tables the per-area status actions
+   read (stt_usage, translation_usage, stt_switches,
+   translation_switches), and the configured / healthy flags come
+   from the same read-only privileged probes, so the overview can
+   never disagree with the per-area pages. TTS carries no server
+   figure at all: translated voice is synthesized on each device
+   by the system speech engine (browser speechSynthesis), so
+   there is nothing to configure, probe or count server-side —
+   the block only states that fact for the page to render.
+   Per-channel STT call counts are included here because the
+   overview shows seconds AND call counts side by side. */
+const serviceStatusResponse = z.object({
+  stt: z.object({
+    deepgram_configured: z.boolean(),
+    deepgram_healthy: z.boolean(),
+    groq_configured: z.boolean(),
+    groq_healthy: z.boolean(),
+    active_provider: z.enum(["deepgram", "groq", "none"]),
+    deepgram_month_seconds: z.number(),
+    deepgram_month_calls: z.number(),
+    groq_month_seconds: z.number(),
+    groq_month_calls: z.number(),
+    month_audio_seconds: z.number(),
+    month_calls: z.number(),
+    recent_switches: z.array(
+      z.object({
+        from_provider: z.string(),
+        to_provider: z.string(),
+        reason: z.string(),
+        at: z.string(),
+      }),
+    ),
+  }),
+  translation: z.object({
+    glm_configured: z.boolean(),
+    glm_route: z.enum(["direct", "openrouter", "none"]),
+    glm_healthy: z.boolean(),
+    gpt_configured: z.boolean(),
+    gpt_healthy: z.boolean(),
+    active_channel: z.enum(["glm", "gpt", "inference"]),
+    glm_month_chars: z.number(),
+    gpt_month_chars: z.number(),
+    inference_month_chars: z.number(),
+    month_chars: z.number(),
+    recent_switches: z.array(
+      z.object({
+        from_channel: z.string(),
+        to_channel: z.string(),
+        reason: z.string(),
+        at: z.string(),
+      }),
+    ),
+  }),
+  tts: z.object({
+    // "system" = the device's own speech synthesis (browser
+    // speechSynthesis), synthesized locally on each side. No
+    // server channel, no key, no quota, no usage counting.
+    mode: z.literal("system"),
+  }),
+});
+
+const contactOut = z.object({
+  id: z.number(),
+  name: z.string(),
+  phone: z.string(),
+  note: z.string(),
+  created_at: z.string(),
+});
+
+const messageOut = z.object({
+  id: z.number(),
+  conversation_id: z.number(),
+  sender: z.enum(["me", "them"]),
+  original: z.string(),
+  translation: z.string(),
+  corrected: z.boolean(),
+  created_at: z.string(),
+});
+
+const settingsOut = z.object({
+  profile_name: z.string(),
+  gender: z.enum(["male", "female", "hidden"]),
+  region: z.string(),
+  email: z.string(),
+  account_id: z.string(),
+  signature: z.string(),
+  theme: z.enum(["system", "light", "dark", "night"]),
+  subtitle_size: z.enum(["small", "standard", "large"]),
+  auto_translate: z.boolean(),
+  notify_messages: z.boolean(),
+  notify_calls: z.boolean(),
+  show_online: z.boolean(),
+  read_receipts: z.boolean(),
+  two_factor: z.boolean(),
+  ui_language: z.enum(["zh", "vi"]),
+  default_from: lang,
+  default_to: lang,
+  // Language the user never wants auto-translated in chat
+  // ("none" = translate everything). Telegram-style exclusion.
+  no_translate_lang: z.enum(["none", "zh", "vi"]),
+  logged_out: z.boolean(),
+  // The signed-in account's email ("" when no account is bound).
+  // The account row itself lives in the accounts table and
+  // survives logout; this is only the session marker.
+  account_email: z.string(),
+  // LiveKit credentials never leave the server — not the secret,
+  // and not the API key or WS URL either. The client learns only
+  // whether the service is configured; the call token (which
+  // carries the WS URL for that one call) is minted per call by
+  // the livekitToken action.
+  livekit_api_secret_set: z.boolean(),
+  livekit_configured: z.boolean(),
+});
+
+type SettingsRow = z.infer<typeof settingsOut>;
+
+function generateAccountId(): string {
+  return `VT${Math.floor(100000000 + Math.random() * 900000000)}`;
+}
+
+async function readSettings(ctx: Ctx): Promise<SettingsRow> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.settings);
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  // ID is the unique, immutable account identifier. Generate and
+  // persist it once on first read so the QR code (whose content is
+  // exactly this ID) is stable across opens.
+  let accountId = map.get("account_id") ?? "";
+  if (!accountId) {
+    accountId = generateAccountId();
+    await db
+      .insert(schema.settings)
+      .values({ key: "account_id", value: accountId })
+      .onConflictDoNothing();
+    // Re-read in case a concurrent write won the race.
+    const fresh = await db.select().from(schema.settings);
+    const freshMap = new Map(fresh.map((r) => [r.key, r.value]));
+    accountId = freshMap.get("account_id") ?? accountId;
+  }
+  const theme = map.get("theme");
+  const subtitle = map.get("subtitle_size");
+  const from = map.get("default_from");
+  const to = map.get("default_to");
+  const defFrom = from === "vi" ? "vi" : "zh";
+  const genderRaw = map.get("gender");
+  return {
+    profile_name: map.get("profile_name") ?? "我",
+    gender: genderRaw === "male" || genderRaw === "female" ? genderRaw : "hidden",
+    region: map.get("region") ?? "",
+    email: map.get("email") ?? "",
+    account_id: accountId,
+    signature: map.get("signature") ?? "",
+    // Default appearance is 浅色 (pearl white-translucent) — the
+    // bright glass look; 夜色 stays selectable in 通用 → 外观.
+    theme:
+      theme === "dark" || theme === "night" || theme === "system"
+        ? theme
+        : "light",
+    subtitle_size:
+      subtitle === "small" || subtitle === "large" ? subtitle : "standard",
+    auto_translate: map.get("auto_translate") !== "0",
+    notify_messages: map.get("notify_messages") !== "0",
+    notify_calls: map.get("notify_calls") !== "0",
+    show_online: map.get("show_online") !== "0",
+    read_receipts: map.get("read_receipts") !== "0",
+    two_factor: map.get("two_factor") === "1",
+    ui_language: map.get("ui_language") === "vi" ? "vi" : "zh",
+    no_translate_lang:
+      map.get("no_translate_lang") === "zh"
+        ? "zh"
+        : map.get("no_translate_lang") === "vi"
+          ? "vi"
+          : "none",
+    default_from: defFrom,
+    default_to: to === "zh" || to === "vi" ? to : defFrom === "zh" ? "vi" : "zh",
+    logged_out: map.get("logged_out") === "1",
+    account_email: map.get("account_email") ?? "",
+    // The credentials themselves never leave the server; the client
+    // only learns whether they are stored.
+    livekit_api_secret_set: Boolean(map.get("livekit_api_secret")),
+    livekit_configured: Boolean(
+      map.get("livekit_ws_url") && map.get("livekit_api_key") && map.get("livekit_api_secret"),
+    ),
+  };
+}
+
+/* ---------- Email accounts (Resend verification codes) ----------
+   Registration, code login and email change are proven by a
+   6-digit code emailed through Resend. The API key lives in the
+   server environment (RESEND_API_KEY) and is only ever read by
+   the privileged mail functions (server/src/privileged.ts) —
+   action code checks configuration and sends through
+   ctx.executePrivileged. No key -> sendEmailCode reports
+   mail_configured=false and stores nothing, so the UI can say
+   邮件服务未配置 instead of pretending a code is on its way.
+   Passwords are PBKDF2-SHA256 hashes (WebCrypto); codes are
+   salted SHA-256 hashes — plaintext codes are never stored and
+   never returned. */
+
+const CODE_TTL_MS = 10 * 60 * 1000;
+const CODE_COOLDOWN_MS = 60 * 1000;
+const CODE_MAX_ATTEMPTS = 5;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PBKDF2_ITERATIONS = 100_000;
+
+type CodePurpose = "register" | "login" | "change";
+
+function normalizeEmail(raw: string): string {
+  const email = raw.trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) throw new Error("邮箱格式不正确");
+  return email;
+}
+
+function toHex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomHex(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
+  crypto.getRandomValues(bytes);
+  return toHex(bytes);
+}
+
+function randomCode(): string {
+  const n = new Uint32Array(1);
+  crypto.getRandomValues(n);
+  return String((n[0] ?? 0) % 1_000_000).padStart(6, "0");
+}
+
+/* Constant-time string compare for hash hex strings. */
+function hexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function hashCode(code: string, salt: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`${salt}:${code}`),
+  );
+  return toHex(new Uint8Array(digest));
+}
+
+async function pbkdf2Hex(
+  password: string,
+  salt: string,
+  iterations: number,
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: new TextEncoder().encode(salt),
+      iterations,
+      hash: "SHA-256",
+    },
+    key,
+    256,
+  );
+  return toHex(new Uint8Array(bits));
+}
+
+async function hashPassword(password: string): Promise<string> {
+  const salt = randomHex(16);
+  const digest = await pbkdf2Hex(password, salt, PBKDF2_ITERATIONS);
+  return `pbkdf2:${PBKDF2_ITERATIONS}:${salt}:${digest}`;
+}
+
+async function verifyPassword(
+  password: string,
+  stored: string,
+): Promise<boolean> {
+  const parts = stored.split(":");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const iterations = Number(parts[1]);
+  const salt = parts[2] ?? "";
+  const digest = parts[3] ?? "";
+  if (!Number.isFinite(iterations) || iterations <= 0 || !salt || !digest) {
+    return false;
+  }
+  const candidate = await pbkdf2Hex(password, salt, iterations);
+  return hexEqual(candidate, digest);
+}
+
+async function findAccount(ctx: Ctx, email: string) {
+  const db = ctx.db<typeof schema>();
+  const [row] = await db
+    .select()
+    .from(schema.accounts)
+    .where(eq(schema.accounts.email, email))
+    .limit(1);
+  return row ?? null;
+}
+
+/* The session is the settings pair (account_email, logged_out):
+   signing in binds the profile email to the account email and
+   clears the logged-out flag; the account row itself is never
+   touched by logout, so signing back in restores everything. */
+async function startSession(ctx: Ctx, email: string): Promise<SettingsRow> {
+  const db = ctx.db<typeof schema>();
+  const writes = [
+    { key: "account_email", value: email },
+    { key: "email", value: email },
+    { key: "logged_out", value: "0" },
+  ];
+  for (const w of writes) {
+    await db
+      .insert(schema.settings)
+      .values(w)
+      .onConflictDoUpdate({
+        target: schema.settings.key,
+        set: { value: w.value },
+      });
+  }
+  ctx.invalidateQueries();
+  return readSettings(ctx);
+}
+
+async function requireSessionEmail(ctx: Ctx): Promise<string> {
+  const settings = await readSettings(ctx);
+  if (!settings.account_email || settings.logged_out) {
+    throw new Error("请先登录");
+  }
+  return settings.account_email;
+}
+
+/* Verifies (and consumes) the freshest outstanding code for an
+   email + purpose. Throws a user-facing Error on every failure
+   path; a wrong guess burns one of the code's 5 attempts. */
+async function verifyEmailCode(
+  ctx: Ctx,
+  email: string,
+  purpose: CodePurpose,
+  code: string,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const [row] = await db
+    .select()
+    .from(schema.emailCodes)
+    .where(
+      and(
+        eq(schema.emailCodes.email, email),
+        eq(schema.emailCodes.purpose, purpose),
+        eq(schema.emailCodes.consumed, 0),
+      ),
+    )
+    .orderBy(desc(schema.emailCodes.id))
+    .limit(1);
+  if (!row) throw new Error("请先获取验证码");
+  const consume = () =>
+    db
+      .update(schema.emailCodes)
+      .set({ consumed: 1 })
+      .where(eq(schema.emailCodes.id, row.id));
+  if (row.expiresAt.getTime() <= Date.now()) {
+    await consume();
+    throw new Error("验证码已过期，请重新获取");
+  }
+  if (row.attempts >= CODE_MAX_ATTEMPTS) {
+    await consume();
+    throw new Error("验证码错误次数过多，请重新获取");
+  }
+  if (!hexEqual(await hashCode(code, row.salt), row.codeHash)) {
+    await db
+      .update(schema.emailCodes)
+      .set({ attempts: row.attempts + 1 })
+      .where(eq(schema.emailCodes.id, row.id));
+    throw new Error("验证码不正确");
+  }
+  await consume();
+}
+
+/* STT failover state (voice chain task 04). Deepgram is the
+   primary channel; Groq Whisper is the backup (it replaced the
+   Azure Speech backup — Azure's free tier gates signup behind
+   card verification, so the user dropped it). The state lives in
+   this module because the action runtime is a single long-lived
+   process per artifact: after a Deepgram failure the router stays
+   on Groq for a cooldown instead of paying a doomed Deepgram
+   call for every 2.5s chunk, then retries Deepgram — a success
+   there switches back and is logged like any other switch. Every
+   switch (both directions) is also written to the stt_switches
+   table with the failing channel's own error as the reason. */
+type SttProvider = "deepgram" | "groq";
+const STT_RETRY_AFTER_MS = 60_000;
+const sttFailover: { active: SttProvider; retryDeepgramAt: number } = {
+  active: "deepgram",
+  retryDeepgramAt: 0,
+};
+
+async function logSttSwitch(
+  ctx: Ctx,
+  from: SttProvider,
+  to: SttProvider,
+  reason: string,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.sttSwitches).values({
+    fromProvider: from,
+    toProvider: to,
+    reason,
+  });
+}
+
+async function readLiveKitCreds(ctx: Ctx): Promise<{ wsUrl: string; apiKey: string; apiSecret: string }> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.settings);
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return {
+    wsUrl: map.get("livekit_ws_url") ?? "",
+    apiKey: map.get("livekit_api_key") ?? "",
+    apiSecret: map.get("livekit_api_secret") ?? "",
+  };
+}
+
+/* The Deepgram API key stored server-side in the settings table
+   (written through updateSettings, same pattern as the LiveKit
+   credentials above; getSettings never returns it and the client
+   never sees it). The STT actions pass it to the privileged
+   Deepgram handlers, which prefer it and fall back to the
+   DEEPGRAM_API_KEY server environment variable when nothing is
+   stored. "" when unset. */
+async function readDeepgramKey(ctx: Ctx): Promise<string> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.settings);
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return map.get("deepgram_api_key") ?? "";
+}
+
+/* The Groq API key stored server-side in the settings table
+   (written through updateSettings, same pattern as the Deepgram
+   key above; getSettings never returns it and the client never
+   sees it). The STT actions pass it to the privileged Groq
+   handlers, which prefer it and fall back to the GROQ_API_KEY
+   server environment variable when nothing is stored.
+   "" when unset. */
+async function readGroqKey(ctx: Ctx): Promise<string> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.settings);
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return map.get("groq_api_key") ?? "";
+}
+
+export const Actions = {
+  // ---------- Contacts ----------
+  listContacts: defineAction({
+    description: "Lists all contacts, in creation order.",
+    request: z.object({}),
+    response: z.object({ contacts: z.array(contactOut) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.contacts)
+        .orderBy(asc(schema.contacts.id));
+      return {
+        contacts: rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          phone: r.phone,
+          note: r.note,
+          created_at: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  addContact: defineAction({
+    description: "Adds a contact with a name and optional phone and note.",
+    request: z.object({
+      name: z.string().trim().min(1).max(40),
+      phone: z.string().trim().max(30).default(""),
+      note: z.string().trim().max(80).default(""),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .insert(schema.contacts)
+        .values({ name: args.name, phone: args.phone, note: args.note })
+        .returning({ id: schema.contacts.id });
+      if (!row) throw new Error("addContact: insert returned no rows");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  updateContact: defineAction({
+    description: "Updates a contact's name, phone and note.",
+    request: z.object({
+      id: z.number().int().positive(),
+      name: z.string().trim().min(1).max(40),
+      phone: z.string().trim().max(30).default(""),
+      note: z.string().trim().max(80).default(""),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.contacts)
+        .set({ name: args.name, phone: args.phone, note: args.note })
+        .where(eq(schema.contacts.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  deleteContact: defineAction({
+    description:
+      "Deletes a contact together with its conversations and messages; call logs keep the name snapshot.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      const convs = await db
+        .select({ id: schema.conversations.id })
+        .from(schema.conversations)
+        .where(eq(schema.conversations.contactId, args.id));
+      for (const c of convs) {
+        await db
+          .delete(schema.messages)
+          .where(eq(schema.messages.conversationId, c.id));
+      }
+      await db
+        .delete(schema.conversations)
+        .where(eq(schema.conversations.contactId, args.id));
+      await db
+        .update(schema.calls)
+        .set({ contactId: null })
+        .where(eq(schema.calls.contactId, args.id));
+      await db.delete(schema.contacts).where(eq(schema.contacts.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---------- Conversations & messages ----------
+  listConversations: defineAction({
+    description:
+      "Lists conversations with their contact and last message, most recent activity first.",
+    request: z.object({}),
+    response: z.object({
+      conversations: z.array(
+        z.object({
+          id: z.number(),
+          contact_id: z.number(),
+          contact_name: z.string(),
+          contact_note: z.string(),
+          last_original: z.string(),
+          last_translation: z.string(),
+          last_sender: z.enum(["me", "them"]).nullable(),
+          last_at: z.string().nullable(),
+          message_count: z.number(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const convs = await db
+        .select()
+        .from(schema.conversations)
+        .orderBy(asc(schema.conversations.id));
+      const out = [];
+      for (const conv of convs) {
+        const [contact] = await db
+          .select()
+          .from(schema.contacts)
+          .where(eq(schema.contacts.id, conv.contactId));
+        const msgs = await db
+          .select()
+          .from(schema.messages)
+          .where(eq(schema.messages.conversationId, conv.id))
+          .orderBy(desc(schema.messages.id));
+        const last = msgs[0];
+        out.push({
+          id: conv.id,
+          contact_id: conv.contactId,
+          contact_name: contact?.name ?? "已删除的联系人",
+          contact_note: contact?.note ?? "",
+          last_original: last?.original ?? "",
+          last_translation: last?.translation ?? "",
+          last_sender: last ? last.sender : null,
+          last_at: last ? last.createdAt.toISOString() : null,
+          message_count: msgs.length,
+          sort_at: last ? last.createdAt.getTime() : conv.createdAt.getTime(),
+        });
+      }
+      out.sort((a, b) => b.sort_at - a.sort_at);
+      return {
+        conversations: out.map(({ sort_at: _sort, ...rest }) => rest),
+      };
+    },
+  }),
+
+  getOrCreateConversation: defineAction({
+    description: "Returns the conversation with a contact, creating it if needed.",
+    request: z.object({ contact_id: z.number().int().positive() }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select({ id: schema.conversations.id })
+        .from(schema.conversations)
+        .where(eq(schema.conversations.contactId, args.contact_id))
+        .limit(1);
+      if (existing[0]) return { id: existing[0].id };
+      const [row] = await db
+        .insert(schema.conversations)
+        .values({ contactId: args.contact_id })
+        .returning({ id: schema.conversations.id });
+      if (!row) throw new Error("getOrCreateConversation: insert failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  listMessages: defineAction({
+    description: "Lists a conversation's messages, oldest first.",
+    request: z.object({ conversation_id: z.number().int().positive() }),
+    response: z.object({ messages: z.array(messageOut) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.conversationId, args.conversation_id))
+        .orderBy(asc(schema.messages.id));
+      return {
+        messages: rows.map((r) => ({
+          id: r.id,
+          conversation_id: r.conversationId,
+          sender: r.sender,
+          original: r.original,
+          translation: r.translation,
+          corrected: r.corrected === 1,
+          created_at: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  sendMessage: defineAction({
+    description:
+      "Saves a chat message and, when auto-translate is on, attaches a real AI translation (my messages zh->vi, the contact's vi->zh).",
+    request: z.object({
+      conversation_id: z.number().int().positive(),
+      sender: z.enum(["me", "them"]),
+      text: z.string().trim().min(1).max(1000),
+      // 发送前翻译预览： the user previewed (and could check) this
+      // exact translation before sending, so it is stored as-is
+      // instead of re-translating behind their back.
+      translation_override: z.string().trim().max(1000).optional(),
+    }),
+    response: z.object({ message: messageOut }),
+    privileged: [
+      privileged.translationConfig,
+      privileged.glmTranslate,
+      privileged.gptTranslate,
+    ],
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const settings = await readSettings(ctx);
+      const srcLang = args.sender === "me" ? "zh" : "vi";
+      let translation = "";
+      if (args.translation_override) {
+        translation = args.translation_override;
+      } else if (
+        settings.auto_translate &&
+        settings.no_translate_lang !== srcLang
+      ) {
+        translation =
+          args.sender === "me"
+            ? await aiTranslate(ctx, args.text, "zh", "vi")
+            : await aiTranslate(ctx, args.text, "vi", "zh");
+      }
+      const [row] = await db
+        .insert(schema.messages)
+        .values({
+          conversationId: args.conversation_id,
+          sender: args.sender,
+          original: args.text,
+          translation,
+        })
+        .returning();
+      if (!row) throw new Error("sendMessage: insert returned no rows");
+      ctx.invalidateQueries();
+      return {
+        message: {
+          id: row.id,
+          conversation_id: row.conversationId,
+          sender: row.sender,
+          original: row.original,
+          translation: row.translation,
+          corrected: row.corrected === 1,
+          created_at: row.createdAt.toISOString(),
+        },
+      };
+    },
+  }),
+
+  translateMessage: defineAction({
+    description: "Translates one stored message on demand and saves the translation.",
+    request: z.object({ message_id: z.number().int().positive() }),
+    response: z.object({ translation: z.string() }),
+    privileged: [
+      privileged.translationConfig,
+      privileged.glmTranslate,
+      privileged.gptTranslate,
+    ],
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [msg] = await db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.id, args.message_id));
+      if (!msg) throw new Error("消息不存在");
+      const translation =
+        msg.sender === "me"
+          ? await aiTranslate(ctx, msg.original, "zh", "vi")
+          : await aiTranslate(ctx, msg.original, "vi", "zh");
+      await db
+        .update(schema.messages)
+        .set({ translation })
+        .where(eq(schema.messages.id, args.message_id));
+      ctx.invalidateQueries();
+      return { translation };
+    },
+  }),
+
+  correctMessage: defineAction({
+    description:
+      "Saves a user-corrected translation for one chat message and flags it corrected, so the bubble shows 已更正. The correction pair also joins the personal glossary (handled client-side via addGlossaryTerm).",
+    request: z.object({
+      message_id: z.number().int().positive(),
+      translation: z.string().trim().min(1).max(1000),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.messages)
+        .set({ translation: args.translation, corrected: 1 })
+        .where(eq(schema.messages.id, args.message_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  deleteConversation: defineAction({
+    description: "Deletes a conversation and all of its messages.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.messages)
+        .where(eq(schema.messages.conversationId, args.id));
+      await db
+        .delete(schema.conversations)
+        .where(eq(schema.conversations.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---------- Calls ----------
+  listCalls: defineAction({
+    description: "Lists the call log, newest first.",
+    request: z.object({}),
+    response: z.object({
+      calls: z.array(
+        z.object({
+          id: z.number(),
+          contact_id: z.number().nullable(),
+          contact_name: z.string(),
+          kind: z.enum(["video", "voice"]),
+          direction: z.enum(["out", "in", "missed"]),
+          duration_sec: z.number(),
+          // True only when a remote participant really joined
+          // (see the calls.connected column note in schema.ts).
+          connected: z.boolean(),
+          created_at: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.calls)
+        .orderBy(desc(schema.calls.id))
+        .limit(200);
+      return {
+        calls: rows.map((r) => ({
+          id: r.id,
+          contact_id: r.contactId,
+          contact_name: r.contactName,
+          kind: r.kind,
+          direction: r.direction,
+          duration_sec: r.durationSec,
+          connected: r.connected === 1,
+          created_at: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  logCall: defineAction({
+    description: "Records a finished call in the call log.",
+    request: z.object({
+      contact_id: z.number().int().positive().nullable(),
+      contact_name: z.string().max(40),
+      kind: z.enum(["video", "voice"]),
+      direction: z.enum(["out", "in", "missed"]),
+      duration_sec: z.number().int().min(0).max(86400),
+      // Whether a remote participant actually joined this call.
+      // Optional so the missed-call log writes (App's decline /
+      // ignore paths) keep working unchanged — they never
+      // connected by definition. The call screen always passes it.
+      connected: z.boolean().optional(),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .insert(schema.calls)
+        .values({
+          contactId: args.contact_id,
+          contactName: args.contact_name,
+          kind: args.kind,
+          direction: args.direction,
+          durationSec: args.duration_sec,
+          connected: args.connected ? 1 : 0,
+        })
+        .returning({ id: schema.calls.id });
+      if (!row) throw new Error("logCall: insert returned no rows");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  deleteCall: defineAction({
+    description: "Deletes one call log entry.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.calls).where(eq(schema.calls.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  clearCalls: defineAction({
+    description: "Clears the whole call log.",
+    request: z.object({}),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.calls);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---------- Call signalling (in-app incoming calls) ----------
+  // The caller writes a ringing signal when the call screen opens;
+  // an open app polls for it and shows the full-screen incoming
+  // screen; answering flips it to accepted and both sides join the
+  // same deterministic LiveKit room. Reaching a closed app needs a
+  // push service on a server — not connected, and the UI says so.
+  signalCall: defineAction({
+    description:
+      "Creates a ringing call signal for an outgoing call so an open callee app can show the incoming-call screen.",
+    request: z.object({
+      contact_id: z.number().int().positive().nullable(),
+      contact_name: z.string().max(40),
+      kind: z.enum(["video", "voice"]),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .insert(schema.callSignals)
+        .values({
+          contactId: args.contact_id,
+          contactName: args.contact_name,
+          kind: args.kind,
+          status: "ringing",
+        })
+        .returning({ id: schema.callSignals.id });
+      if (!row) throw new Error("signalCall: insert returned no rows");
+      return { id: row.id };
+    },
+  }),
+
+  pollIncomingCall: defineAction({
+    description:
+      "Returns the freshest still-ringing incoming call signal (60s ring window), lazily marking stale ringing signals as missed; null when nobody is calling.",
+    request: z.object({}),
+    response: z.object({
+      call: z
+        .object({
+          id: z.number(),
+          contact_id: z.number().nullable(),
+          contact_name: z.string(),
+          kind: z.enum(["video", "voice"]),
+          created_at: z.string(),
+        })
+        .nullable(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.callSignals)
+        .where(eq(schema.callSignals.status, "ringing"))
+        .orderBy(desc(schema.callSignals.id))
+        .limit(5);
+      const now = Date.now();
+      for (const r of rows) {
+        if (now - r.createdAt.getTime() > 60_000) {
+          await db
+            .update(schema.callSignals)
+            .set({ status: "missed", updatedAt: new Date() })
+            .where(eq(schema.callSignals.id, r.id));
+          continue;
+        }
+        return {
+          call: {
+            id: r.id,
+            contact_id: r.contactId,
+            contact_name: r.contactName,
+            kind: r.kind,
+            created_at: r.createdAt.toISOString(),
+          },
+        };
+      }
+      return { call: null };
+    },
+  }),
+
+  respondCall: defineAction({
+    description:
+      "Answers a ringing call signal from the incoming-call screen: accepted joins the same room, declined tells the caller the call was refused.",
+    request: z.object({
+      id: z.number().int().positive(),
+      response: z.enum(["accepted", "declined"]),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.callSignals)
+        .set({ status: args.response, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.callSignals.id, args.id),
+            eq(schema.callSignals.status, "ringing"),
+          ),
+        );
+      return { ok: true };
+    },
+  }),
+
+  cancelSignal: defineAction({
+    description:
+      "Cancels a still-ringing outgoing call signal when the caller hangs up before pickup, so the callee's incoming screen dismisses.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.callSignals)
+        .set({ status: "cancelled", updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.callSignals.id, args.id),
+            eq(schema.callSignals.status, "ringing"),
+          ),
+        );
+      return { ok: true };
+    },
+  }),
+
+  getSignal: defineAction({
+    description:
+      "Returns one call signal's current status (ringing / accepted / declined / cancelled / missed), or null when it does not exist.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({
+      status: z
+        .enum(["ringing", "accepted", "declined", "cancelled", "missed"])
+        .nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select({ status: schema.callSignals.status })
+        .from(schema.callSignals)
+        .where(eq(schema.callSignals.id, args.id))
+        .limit(1);
+      return { status: row ? row.status : null };
+    },
+  }),
+
+  // ---------- Translation (used inside chat & call) ----------
+  translateText: defineAction({
+    description:
+      "Translates free text between Chinese and Vietnamese with the AI engine and records it in translation history.",
+    request: z.object({
+      text: z.string().trim().min(1).max(1000),
+      from: lang,
+      to: lang,
+    }),
+    response: z.object({ translation: z.string() }),
+    privileged: [
+      privileged.translationConfig,
+      privileged.glmTranslate,
+      privileged.gptTranslate,
+    ],
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const translation = await aiTranslate(ctx, args.text, args.from, args.to);
+      await db.insert(schema.translations).values({
+        sourceText: args.text,
+        translatedText: translation,
+        fromLang: args.from,
+        toLang: args.to,
+      });
+      ctx.invalidateQueries();
+      return { translation };
+    },
+  }),
+
+  translateFast: defineAction({
+    description:
+      "Fast short-sentence zh<->vi translation for live call captions and voice translation: minimal prompt, translates only the given sentence. Interim results pass record=false so partial sentences never pollute history; the final sentence passes record=true and is written to translation history.",
+    request: z.object({
+      text: z.string().trim().min(1).max(300),
+      from: lang,
+      to: lang,
+      record: z.boolean().default(false),
+    }),
+    response: z.object({ translation: z.string() }),
+    privileged: [
+      privileged.translationConfig,
+      privileged.glmTranslate,
+      privileged.gptTranslate,
+    ],
+    async handler(ctx, args) {
+      const translation = await aiTranslateFast(ctx, args.text, args.from, args.to);
+      if (args.record) {
+        const db = ctx.db<typeof schema>();
+        await db.insert(schema.translations).values({
+          sourceText: args.text,
+          translatedText: translation,
+          fromLang: args.from,
+          toLang: args.to,
+        });
+        ctx.invalidateQueries();
+      }
+      return { translation };
+    },
+  }),
+
+  saveTranslation: defineAction({
+    description:
+      "Records an already-translated original/translation pair in translation history without re-translating (call subtitles received from the peer, canned phrase captions).",
+    request: z.object({
+      source_text: z.string().trim().min(1).max(1000),
+      translated_text: z.string().trim().min(1).max(1000),
+      from: lang,
+      to: lang,
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db.insert(schema.translations).values({
+        sourceText: args.source_text,
+        translatedText: args.translated_text,
+        fromLang: args.from,
+        toLang: args.to,
+      });
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---------- Call caption server sync (voice chain task 06) ----------
+  // The platform action runtime has no WebSocket server endpoint,
+  // so the "server caption channel" is honestly this: final
+  // captions persist server-side with a per-call sequence number,
+  // and each call screen POLLS by sequence to catch up — after a
+  // LiveKit reconnect, or when a data-channel packet never arrived.
+  // It complements the LiveKit data channel; the caption `uid`
+  // (minted by the speaker, carried on both paths) is the dedupe
+  // key, unique per room. Interim captions are never written here.
+  appendCallCaption: defineAction({
+    description:
+      "Persists one FINAL call caption under the call's session key with the next per-call sequence number (idempotent by caption uid — a retry or a correction with the same uid updates the stored translation instead of duplicating). Returns the assigned sequence number.",
+    request: z.object({
+      room: z.string().trim().min(1).max(80),
+      uid: z.string().trim().min(1).max(80),
+      who: z.enum(["me", "them"]),
+      speaker_name: z.string().max(40).default(""),
+      original: z.string().trim().min(1).max(1000),
+      translation: z.string().trim().min(1).max(1000),
+      from: lang,
+      at_sec: z.number().int().min(0).max(86400).default(0),
+    }),
+    response: z.object({ seq: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      // One statement: the sequence is MAX(seq)+1 for the room,
+      // computed inside the insert itself so two near-simultaneous
+      // appends from the two ends can never take the same number;
+      // the WHERE NOT EXISTS makes a retry with the same uid a
+      // no-op instead of a duplicate row.
+      await db.run(sql`
+        INSERT INTO call_captions (room, uid, seq, who, speaker_name, original, translation, from_lang, at_sec, created_at)
+        SELECT ${args.room}, ${args.uid},
+          COALESCE((SELECT MAX(seq) FROM call_captions WHERE room = ${args.room}), 0) + 1,
+          ${args.who}, ${args.speaker_name}, ${args.original}, ${args.translation}, ${args.from}, ${args.at_sec}, ${Date.now()}
+        WHERE NOT EXISTS (SELECT 1 FROM call_captions WHERE room = ${args.room} AND uid = ${args.uid})
+      `);
+      const [row] = await db
+        .select({
+          seq: schema.callCaptions.seq,
+          translation: schema.callCaptions.translation,
+        })
+        .from(schema.callCaptions)
+        .where(
+          and(
+            eq(schema.callCaptions.room, args.room),
+            eq(schema.callCaptions.uid, args.uid),
+          ),
+        )
+        .limit(1);
+      if (!row) throw new Error("appendCallCaption: row missing after insert");
+      // Same uid, different translation = the speaker corrected
+      // this caption: the stored record follows the correction, so
+      // a peer who catches up later still gets the corrected text.
+      if (row.translation !== args.translation) {
+        await db
+          .update(schema.callCaptions)
+          .set({ translation: args.translation })
+          .where(
+            and(
+              eq(schema.callCaptions.room, args.room),
+              eq(schema.callCaptions.uid, args.uid),
+            ),
+          );
+      }
+      return { seq: row.seq };
+    },
+  }),
+
+  listCallCaptions: defineAction({
+    description:
+      "Returns one call's persisted final captions with sequence numbers greater than after_seq, in sequence order — the catch-up read behind the caption sync poll (reconnect backfill and data-channel fallback). Rows are author-relative: the speaker's own captions read who='me' in their record.",
+    request: z.object({
+      room: z.string().trim().min(1).max(80),
+      after_seq: z.number().int().min(0).default(0),
+      limit: z.number().int().positive().max(200).default(100),
+    }),
+    response: z.object({
+      captions: z.array(
+        z.object({
+          seq: z.number(),
+          uid: z.string(),
+          who: z.enum(["me", "them"]),
+          speaker_name: z.string(),
+          original: z.string(),
+          translation: z.string(),
+          from_lang: lang,
+          at_sec: z.number(),
+          created_at: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.callCaptions)
+        .where(
+          and(
+            eq(schema.callCaptions.room, args.room),
+            gt(schema.callCaptions.seq, args.after_seq),
+          ),
+        )
+        .orderBy(asc(schema.callCaptions.seq))
+        .limit(args.limit);
+      return {
+        captions: rows.map((r) => ({
+          seq: r.seq,
+          uid: r.uid,
+          who: r.who,
+          speaker_name: r.speakerName,
+          original: r.original,
+          translation: r.translation,
+          from_lang: r.fromLang,
+          at_sec: r.atSec,
+          created_at: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  askAssistant: defineAction({
+    description:
+      "Asks the built-in AI assistant about Chinese–Vietnamese cross-border communication and returns its reply. Conversation history is passed in by the client and not stored server-side.",
+    request: z.object({
+      message: z.string().trim().min(1).max(1000),
+      history: z
+        .array(
+          z.object({
+            role: z.enum(["user", "assistant"]),
+            content: z.string().max(1000),
+          }),
+        )
+        .max(10)
+        .default([]),
+    }),
+    response: z.object({ reply: z.string() }),
+    async handler(ctx, args) {
+      const convo = args.history
+        .map((h) => `${h.role === "user" ? "用户" : "助手"}：${h.content}`)
+        .join("\n");
+      const prompt = convo
+        ? `对话历史：\n${convo}\n\n用户新问题：${args.message}`
+        : args.message;
+      const result = await ctx.inference.complete(prompt, {
+        system:
+          "你是「越聊」的 AI 助手，服务在中国与越南之间做生意、设厂、务工的中文使用者。回答关于中越沟通、越南语表达与翻译、跨境贸易日常协调的问题：准确、简洁、实用；涉及越南语时给出越南语原文并附中文说明。不要编造实时信息（汇率、政策、航班等），不确定时明确说不确定。用中文回答，语气自然友好。",
+        schema: z.object({ reply: z.string() }),
+      });
+      return { reply: result.reply };
+    },
+  }),
+
+  listTranslations: defineAction({
+    description: "Lists recent translation history, newest first.",
+    request: z.object({ limit: z.number().int().positive().max(100).default(30) }),
+    response: z.object({
+      translations: z.array(
+        z.object({
+          id: z.number(),
+          source_text: z.string(),
+          translated_text: z.string(),
+          from_lang: lang,
+          to_lang: lang,
+          created_at: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.translations)
+        .orderBy(desc(schema.translations.id))
+        .limit(args.limit);
+      return {
+        translations: rows.map((r) => ({
+          id: r.id,
+          source_text: r.sourceText,
+          translated_text: r.translatedText,
+          from_lang: r.fromLang,
+          to_lang: r.toLang,
+          created_at: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  clearTranslations: defineAction({
+    description: "Clears the translation history.",
+    request: z.object({}),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.translations);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---------- LiveKit (real calls via LiveKit Cloud) ----------
+  livekitToken: defineAction({
+    description:
+      "Issues a short-lived LiveKit join token signed server-side with the user's stored LiveKit Cloud credentials. Returns configured=false when no credentials are stored; the API secret never leaves the server.",
+    request: z.object({
+      contact_id: z.number().int().positive().nullable().default(null),
+      contact_name: z.string().max(40).default(""),
+      kind: z.enum(["video", "voice"]).default("video"),
+    }),
+    response: z.object({
+      configured: z.boolean(),
+      token: z.string(),
+      ws_url: z.string(),
+      room_name: z.string(),
+      identity: z.string(),
+      message: z.string(),
+    }),
+    async handler(ctx, args) {
+      const creds = await readLiveKitCreds(ctx);
+      if (!creds.wsUrl || !creds.apiKey || !creds.apiSecret) {
+        return {
+          configured: false,
+          token: "",
+          ws_url: "",
+          room_name: "",
+          identity: "",
+          message: "通话服务未就绪，请联系管理员配置",
+        };
+      }
+      if (!/^wss:\/\//i.test(creds.wsUrl)) {
+        return {
+          configured: false,
+          token: "",
+          ws_url: creds.wsUrl,
+          room_name: "",
+          identity: "",
+          message: "通话服务未就绪，请联系管理员配置",
+        };
+      }
+      const settings = await readSettings(ctx);
+      const roomName = args.contact_id
+        ? `yueliao-contact-${args.contact_id}`
+        : "yueliao-general";
+      const suffix = Math.random().toString(36).slice(2, 8);
+      const identity = `${settings.account_id || "yueliao-user"}-${suffix}`;
+      const at = new AccessToken(creds.apiKey, creds.apiSecret, {
+        identity,
+        name: settings.profile_name || "越聊用户",
+        ttl: "2h",
+      });
+      at.addGrant({
+        roomJoin: true,
+        room: roomName,
+        canPublish: true,
+        canSubscribe: true,
+        canPublishData: true,
+      });
+      const token = await at.toJwt();
+      return {
+        configured: true,
+        token,
+        ws_url: creds.wsUrl,
+        room_name: roomName,
+        identity,
+        message: "",
+      };
+    },
+  }),
+
+  livekitStatus: defineAction({
+    description: "Reports whether LiveKit Cloud credentials are stored, without exposing the secret.",
+    request: z.object({}),
+    response: z.object({
+      configured: z.boolean(),
+      api_secret_set: z.boolean(),
+    }),
+    async handler(ctx) {
+      const creds = await readLiveKitCreds(ctx);
+      return {
+        configured: Boolean(creds.wsUrl && creds.apiKey && creds.apiSecret),
+        api_secret_set: Boolean(creds.apiSecret),
+      };
+    },
+  }),
+
+  // ---------- Speech-to-text (Deepgram primary + Groq backup, voice chain 03/04) ----------
+  getSttStatus: defineAction({
+    description:
+      "Reports both speech-to-text channels — Deepgram (primary) and Groq Whisper (backup): each one's configured state (key presence only — both keys are read from the server-side settings store first, then the server environment; keys never leave the server) and live health from a read-only probe, this month's real per-channel transcribed-audio usage from the usage table, the currently active channel, and recent failover switch records.",
+    request: z.object({}),
+    response: sttStatusResponse,
+    privileged: [privileged.deepgramStatus, privileged.groqStatus],
+    handler: async (ctx): Promise<z.infer<typeof sttStatusResponse>> => {
+      const dgKey = await readDeepgramKey(ctx);
+      const gqKey = await readGroqKey(ctx);
+      const [dg, gq] = await Promise.all([
+        ctx.executePrivileged(privileged.deepgramStatus, { api_key: dgKey }),
+        ctx.executePrivileged(privileged.groqStatus, { api_key: gqKey }),
+      ]);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      const rows = await db
+        .select()
+        .from(schema.sttUsage)
+        .where(gte(schema.sttUsage.createdAt, monthStart));
+      let dgSeconds = 0;
+      let gqSeconds = 0;
+      for (const r of rows) {
+        if (r.provider === "groq") gqSeconds += r.audioSeconds;
+        else if (r.provider === "deepgram") dgSeconds += r.audioSeconds;
+      }
+      const switchRows = await db
+        .select()
+        .from(schema.sttSwitches)
+        .orderBy(desc(schema.sttSwitches.id))
+        .limit(5);
+      // The router's active channel only counts when that channel
+      // is actually configured; with neither key set there is no
+      // active channel at all.
+      const active: "deepgram" | "groq" | "none" =
+        sttFailover.active === "groq"
+          ? gq.configured
+            ? "groq"
+            : dg.configured
+              ? "deepgram"
+              : "none"
+          : dg.configured
+            ? "deepgram"
+            : gq.configured
+              ? "groq"
+              : "none";
+      const round1 = (n: number) => Math.round(n * 10) / 10;
+      return {
+        deepgram_configured: dg.configured,
+        deepgram_healthy: dg.healthy,
+        groq_configured: gq.configured,
+        groq_healthy: gq.healthy,
+        deepgram_month_seconds: round1(dgSeconds),
+        groq_month_seconds: round1(gqSeconds),
+        month_audio_seconds: round1(dgSeconds + gqSeconds),
+        month_calls: rows.length,
+        active_provider: active,
+        recent_switches: switchRows.map((r) => ({
+          from_provider: r.fromProvider,
+          to_provider: r.toProvider,
+          reason: r.reason,
+          at: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  transcribeSpeech: defineAction({
+    description:
+      "Transcribes one audio chunk or sample through the server-side STT relay (both keys live server-side only — the settings store first, the server environment as fallback). Channel 'auto' (call captions) routes to Deepgram Nova-3 and fails over automatically to Groq Whisper on any Deepgram failure — and back when Deepgram recovers — logging each switch; an explicit channel ('deepgram'/'groq', used by the accent test) runs that channel only, with no failover and no switch record. Returns configured=false when the serving channel has no key so callers fall back honestly. Every successful transcription writes one usage row under the serving provider, carrying the audio duration that provider itself reported.",
+    request: z.object({
+      // Base64 audio: ~2.5s WAV chunks from calls, up to ~60s
+      // recorded/uploaded samples from the accent test.
+      audio_base64: z.string().min(1).max(12_000_000),
+      content_type: z.string().trim().min(1).max(80).default("audio/wav"),
+      language: lang,
+      purpose: z.enum(["call", "accent_test"]),
+      channel: z.enum(["auto", "deepgram", "groq"]).default("auto"),
+    }),
+    response: transcribeSpeechResponse,
+    privileged: [
+      privileged.deepgramTranscribe,
+      privileged.groqTranscribe,
+      privileged.deepgramStatus,
+      privileged.groqStatus,
+    ],
+    handler: async (ctx, args): Promise<z.infer<typeof transcribeSpeechResponse>> => {
+      const dgKey = await readDeepgramKey(ctx);
+      const gqKey = await readGroqKey(ctx);
+      const payload = {
+        audio_base64: args.audio_base64,
+        content_type: args.content_type,
+        language: args.language,
+      };
+      type ChanResult = {
+        ok: boolean;
+        configured: boolean;
+        transcript: string;
+        duration_sec: number;
+        confidence: number;
+        error: string;
+      };
+      const runChannel = async (
+        provider: SttProvider,
+      ): Promise<ChanResult> =>
+        provider === "deepgram"
+          ? await ctx.executePrivileged(privileged.deepgramTranscribe, {
+              ...payload,
+              api_key: dgKey,
+            })
+          : await ctx.executePrivileged(privileged.groqTranscribe, {
+              ...payload,
+              api_key: gqKey,
+            });
+      const finish = async (
+        provider: SttProvider | "none",
+        res: ChanResult,
+        switched: boolean,
+      ): Promise<z.infer<typeof transcribeSpeechResponse>> => {
+        if (res.ok && provider !== "none") {
+          const db = ctx.db<typeof schema>();
+          await db.insert(schema.sttUsage).values({
+            provider,
+            purpose: args.purpose,
+            lang: args.language,
+            audioSeconds: res.duration_sec,
+          });
+          ctx.invalidateQueries();
+        }
+        return {
+          configured: res.configured,
+          ok: res.ok,
+          transcript: res.transcript,
+          duration_sec: res.duration_sec,
+          confidence: res.confidence,
+          error: res.error,
+          provider,
+          switched,
+        };
+      };
+
+      // Explicit channel (accent test comparison): that channel
+      // only — no failover, no switch record, so the two results
+      // on the test page are each channel's own work.
+      if (args.channel !== "auto") {
+        const res = await runChannel(args.channel);
+        return finish(args.channel, res, false);
+      }
+
+      const [dgStatus, gqStatus] = await Promise.all([
+        ctx.executePrivileged(privileged.deepgramStatus, { api_key: dgKey }),
+        ctx.executePrivileged(privileged.groqStatus, { api_key: gqKey }),
+      ]);
+      if (!dgStatus.configured && !gqStatus.configured) {
+        return {
+          configured: false,
+          ok: false,
+          transcript: "",
+          duration_sec: 0,
+          confidence: -1,
+          error: "语音识别通道未配置",
+          provider: "none",
+          switched: false,
+        };
+      }
+
+      // Only one channel configured: it serves directly. Using the
+      // sole channel is not a failover, so no switch is logged.
+      if (!dgStatus.configured) {
+        return finish("groq", await runChannel("groq"), false);
+      }
+      if (!gqStatus.configured) {
+        const res = await runChannel("deepgram");
+        if (res.ok && sttFailover.active === "groq") {
+          // Deepgram is back and Groq is gone: return to primary.
+          sttFailover.active = "deepgram";
+          sttFailover.retryDeepgramAt = 0;
+          await logSttSwitch(ctx, "groq", "deepgram", "Deepgram 已恢复，回主通道");
+        }
+        return finish("deepgram", res, false);
+      }
+
+      // Both configured: the failover router. While a Deepgram
+      // outage cooldown runs, chunks go straight to Groq; the
+      // first chunk after the cooldown retries Deepgram.
+      const now = Date.now();
+      if (sttFailover.active === "groq" && now < sttFailover.retryDeepgramAt) {
+        const res = await runChannel("groq");
+        if (res.ok) return finish("groq", res, false);
+        // Groq failed too — fall through and try Deepgram now
+        // rather than failing the chunk outright.
+      }
+      const dgRes = await runChannel("deepgram");
+      if (dgRes.ok) {
+        let switchedBack = false;
+        if (sttFailover.active === "groq") {
+          sttFailover.active = "deepgram";
+          sttFailover.retryDeepgramAt = 0;
+          await logSttSwitch(ctx, "groq", "deepgram", "Deepgram 已恢复，回主通道");
+          switchedBack = true;
+        }
+        return finish("deepgram", dgRes, switchedBack);
+      }
+      // Deepgram failed (network / auth / quota / service error):
+      // switch to Groq and stay there for the cooldown.
+      const reason = dgRes.error || "Deepgram 调用失败";
+      const wasActive = sttFailover.active;
+      sttFailover.active = "groq";
+      sttFailover.retryDeepgramAt = Date.now() + STT_RETRY_AFTER_MS;
+      if (wasActive === "deepgram") {
+        await logSttSwitch(ctx, "deepgram", "groq", reason);
+      }
+      const gqRes = await runChannel("groq");
+      if (gqRes.ok) return finish("groq", gqRes, wasActive === "deepgram");
+      return finish("groq", {
+        ...gqRes,
+        error: `Deepgram 失败（${reason}）；Groq 也失败（${gqRes.error || "未知错误"}）`,
+      }, wasActive === "deepgram");
+    },
+  }),
+
+  // ---------- Translation channels (GLM primary / GPT second, voice chain 05) ----------
+  getTranslationStatus: defineAction({
+    description:
+      "Reports the two zh<->vi translation channels — GLM-4-Flash (primary; direct Zhipu or the OpenRouter GLM route) and GPT (free model on the OpenRouter route): each one's configured state (server env key presence only, keys never leave the server) and live health from a read-only probe, the channel the router would use now ('inference' when no external channel is configured and the platform's built-in engine serves), this month's real per-channel usage in source characters from the usage table — including the built-in engine's own 'inference' rows and an all-channels month total — and recent failover switch records.",
+    request: z.object({}),
+    response: translationStatusResponse,
+    privileged: [privileged.translationChannelsStatus],
+    handler: async (
+      ctx,
+    ): Promise<z.infer<typeof translationStatusResponse>> => {
+      const status = await ctx.executePrivileged(
+        privileged.translationChannelsStatus,
+        {},
+      );
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      const rows = await db
+        .select()
+        .from(schema.translationUsage)
+        .where(gte(schema.translationUsage.createdAt, monthStart));
+      let glmChars = 0;
+      let gptChars = 0;
+      let inferenceChars = 0;
+      for (const r of rows) {
+        if (r.channel === "glm") glmChars += r.chars;
+        else if (r.channel === "gpt") gptChars += r.chars;
+        else if (r.channel === "inference") inferenceChars += r.chars;
+      }
+      const switchRows = await db
+        .select()
+        .from(schema.translationSwitches)
+        .orderBy(desc(schema.translationSwitches.id))
+        .limit(5);
+      const configuredOf = (c: TranslateChannel): boolean =>
+        c === "glm" ? status.glm_configured : status.gpt_configured;
+      // The router's sitting channel only counts when it is
+      // actually configured; otherwise the first configured
+      // channel in order serves, and with none configured the
+      // built-in inference engine does.
+      const active: z.infer<typeof translationStatusResponse>["active_channel"] =
+        configuredOf(translateFailover.active)
+          ? translateFailover.active
+          : (TRANSLATE_CHANNEL_ORDER.find((c) => configuredOf(c)) ??
+            "inference");
+      return {
+        glm_configured: status.glm_configured,
+        glm_route: status.glm_route,
+        glm_healthy: status.glm_healthy,
+        gpt_configured: status.gpt_configured,
+        gpt_healthy: status.gpt_healthy,
+        active_channel: active,
+        glm_month_chars: glmChars,
+        gpt_month_chars: gptChars,
+        inference_month_chars: inferenceChars,
+        month_chars: glmChars + gptChars + inferenceChars,
+        recent_switches: switchRows.map((r) => ({
+          from_channel: r.fromChannel,
+          to_channel: r.toChannel,
+          reason: r.reason,
+          at: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  // ---------- Unified service status (voice chain task 10) ----------
+  getServiceStatus: defineAction({
+    description:
+      "Unified failover overview (voice chain task 10): in ONE response, every channel of the realtime voice chain — STT (Deepgram primary / Groq Whisper backup) and text translation (GLM-4-Flash primary / GPT second / built-in inference fallback) — plus the TTS note: translated voice is synthesized on each device by the system speech engine (browser speechSynthesis), so it reports mode='system' with nothing to configure, probe or count. Each server channel reports configured (server-side key presence only; keys never leave the server) and healthy (the same read-only probes the per-area status actions use), the channel each router would use right now, the most recent failover switches, and this month's real usage summed from the usage tables — STT in provider-reported audio seconds plus call counts per channel, translation in characters per channel. Nothing is estimated or hard-coded: unconfigured channels report configured=false and zero usage.",
+    request: z.object({}),
+    response: serviceStatusResponse,
+    privileged: [
+      privileged.deepgramStatus,
+      privileged.groqStatus,
+      privileged.translationChannelsStatus,
+    ],
+    handler: async (ctx): Promise<z.infer<typeof serviceStatusResponse>> => {
+      const dgKey = await readDeepgramKey(ctx);
+      const gqKey = await readGroqKey(ctx);
+      // The same read-only probes the per-area status actions
+      // run — the Groq probe serves the STT backup channel.
+      const [dg, gq, trStatus] = await Promise.all([
+        ctx.executePrivileged(privileged.deepgramStatus, { api_key: dgKey }),
+        ctx.executePrivileged(privileged.groqStatus, { api_key: gqKey }),
+        ctx.executePrivileged(privileged.translationChannelsStatus, {}),
+      ]);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+      // ---- STT usage: seconds AND call counts, per provider ----
+      const sttRows = await db
+        .select()
+        .from(schema.sttUsage)
+        .where(gte(schema.sttUsage.createdAt, monthStart));
+      let dgSeconds = 0;
+      let dgCalls = 0;
+      let gqSeconds = 0;
+      let gqCalls = 0;
+      for (const r of sttRows) {
+        if (r.provider === "groq") {
+          gqSeconds += r.audioSeconds;
+          gqCalls += 1;
+        } else if (r.provider === "deepgram") {
+          dgSeconds += r.audioSeconds;
+          dgCalls += 1;
+        }
+      }
+      const sttSwitchRows = await db
+        .select()
+        .from(schema.sttSwitches)
+        .orderBy(desc(schema.sttSwitches.id))
+        .limit(5);
+      // Same active-channel rule as getSttStatus: the router's
+      // sitting channel only counts when it is configured.
+      const sttActive: "deepgram" | "groq" | "none" =
+        sttFailover.active === "groq"
+          ? gq.configured
+            ? "groq"
+            : dg.configured
+              ? "deepgram"
+              : "none"
+          : dg.configured
+            ? "deepgram"
+            : gq.configured
+              ? "groq"
+              : "none";
+
+      // ---- Translation usage: characters per channel ----
+      const trRows = await db
+        .select()
+        .from(schema.translationUsage)
+        .where(gte(schema.translationUsage.createdAt, monthStart));
+      let glmChars = 0;
+      let gptChars = 0;
+      let inferenceChars = 0;
+      for (const r of trRows) {
+        if (r.channel === "glm") glmChars += r.chars;
+        else if (r.channel === "gpt") gptChars += r.chars;
+        else if (r.channel === "inference") inferenceChars += r.chars;
+      }
+      const trSwitchRows = await db
+        .select()
+        .from(schema.translationSwitches)
+        .orderBy(desc(schema.translationSwitches.id))
+        .limit(5);
+      const trConfiguredOf = (c: TranslateChannel): boolean =>
+        c === "glm" ? trStatus.glm_configured : trStatus.gpt_configured;
+      // Same active-channel rule as getTranslationStatus.
+      const trActive: z.infer<typeof serviceStatusResponse>["translation"]["active_channel"] =
+        trConfiguredOf(translateFailover.active)
+          ? translateFailover.active
+          : (TRANSLATE_CHANNEL_ORDER.find((c) => trConfiguredOf(c)) ??
+            "inference");
+
+      const round1 = (n: number) => Math.round(n * 10) / 10;
+      return {
+        stt: {
+          deepgram_configured: dg.configured,
+          deepgram_healthy: dg.healthy,
+          groq_configured: gq.configured,
+          groq_healthy: gq.healthy,
+          active_provider: sttActive,
+          deepgram_month_seconds: round1(dgSeconds),
+          deepgram_month_calls: dgCalls,
+          groq_month_seconds: round1(gqSeconds),
+          groq_month_calls: gqCalls,
+          month_audio_seconds: round1(dgSeconds + gqSeconds),
+          month_calls: sttRows.length,
+          recent_switches: sttSwitchRows.map((r) => ({
+            from_provider: r.fromProvider,
+            to_provider: r.toProvider,
+            reason: r.reason,
+            at: r.createdAt.toISOString(),
+          })),
+        },
+        translation: {
+          glm_configured: trStatus.glm_configured,
+          glm_route: trStatus.glm_route,
+          glm_healthy: trStatus.glm_healthy,
+          gpt_configured: trStatus.gpt_configured,
+          gpt_healthy: trStatus.gpt_healthy,
+          active_channel: trActive,
+          glm_month_chars: glmChars,
+          gpt_month_chars: gptChars,
+          inference_month_chars: inferenceChars,
+          month_chars: glmChars + gptChars + inferenceChars,
+          recent_switches: trSwitchRows.map((r) => ({
+            from_channel: r.fromChannel,
+            to_channel: r.toChannel,
+            reason: r.reason,
+            at: r.createdAt.toISOString(),
+          })),
+        },
+        // TTS is the device's own system speech synthesis —
+        // local, free, unconfigured by design; nothing counted.
+        tts: { mode: "system" },
+      };
+    },
+  }),
+
+  // ---------- Personal trade glossary （我的词库） ----------
+  listGlossary: defineAction({
+    description:
+      "Lists the trade glossary: built-in zh<->vi business terms (builtin=true, negative ids, not deletable) merged with the user's own terms.",
+    request: z.object({}),
+    response: z.object({
+      terms: z.array(
+        z.object({
+          id: z.number(),
+          zh: z.string(),
+          vi: z.string(),
+          builtin: z.boolean(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.glossary)
+        .orderBy(asc(schema.glossary.id));
+      return {
+        terms: [
+          ...BUILTIN_TERMS.map((t, i) => ({
+            id: -(i + 1),
+            zh: t.zh,
+            vi: t.vi,
+            builtin: true,
+          })),
+          ...rows.map((r) => ({ id: r.id, zh: r.zh, vi: r.vi, builtin: false })),
+        ],
+      };
+    },
+  }),
+
+  addGlossaryTerm: defineAction({
+    description:
+      "Adds one user term pair to the personal glossary (or returns the existing row when the same Chinese term is already there). Future translations prefer these renderings.",
+    request: z.object({
+      zh: z.string().trim().min(1).max(60),
+      vi: z.string().trim().min(1).max(120),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db
+        .select({ id: schema.glossary.id })
+        .from(schema.glossary)
+        .where(eq(schema.glossary.zh, args.zh))
+        .limit(1);
+      if (existing) {
+        await db
+          .update(schema.glossary)
+          .set({ vi: args.vi })
+          .where(eq(schema.glossary.id, existing.id));
+        ctx.invalidateQueries();
+        return { id: existing.id };
+      }
+      const [row] = await db
+        .insert(schema.glossary)
+        .values({ zh: args.zh, vi: args.vi })
+        .returning({ id: schema.glossary.id });
+      if (!row) throw new Error("addGlossaryTerm: insert returned no rows");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  deleteGlossaryTerm: defineAction({
+    description: "Deletes one user glossary term (built-in terms are not stored and cannot be deleted).",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.glossary).where(eq(schema.glossary.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---------- Call notes & in-call AI (grounded in real captions) ----------
+  generateCallNote: defineAction({
+    description:
+      "Builds an AI call note (summary, decisions, next actions, key numbers) strictly from this call's real caption records, translates it, and stores it as a bilingual message in the chat with that contact. With no caption records it returns has_captions=false and stores nothing — it never invents call content.",
+    request: z.object({
+      contact_id: z.number().int().positive().nullable(),
+      contact_name: z.string().max(40),
+      captions: z
+        .array(
+          z.object({
+            who: z.enum(["me", "them"]),
+            original: z.string().max(1000),
+            translation: z.string().max(1000),
+          }),
+        )
+        .max(200),
+    }),
+    response: z.object({
+      has_captions: z.boolean(),
+      summary: z.string(),
+      decisions: z.array(z.string()),
+      actions: z.array(z.string()),
+      numbers: z.array(z.string()),
+      saved_to_chat: z.boolean(),
+    }),
+    privileged: [
+      privileged.translationConfig,
+      privileged.glmTranslate,
+      privileged.gptTranslate,
+    ],
+    async handler(ctx, args) {
+      const usable = args.captions.filter(
+        (c) => c.original.trim() && c.translation.trim(),
+      );
+      if (usable.length === 0) {
+        return {
+          has_captions: false,
+          summary: "",
+          decisions: [],
+          actions: [],
+          numbers: [],
+          saved_to_chat: false,
+        };
+      }
+      const transcript = usable
+        .map(
+          (c) =>
+            `${c.who === "me" ? "我" : args.contact_name || "对方"}：${c.original}（译：${c.translation}）`,
+        )
+        .join("\n");
+      const note = await ctx.inference.complete(
+        `以下是本次通话的双语字幕记录：\n${transcript}`,
+        {
+          system:
+            "你是通话笔记助手。只根据给定的字幕记录整理笔记，绝不补充记录里没有的事实、数字或承诺。摘要用中文 1-3 句；决定事项只写记录里明确达成的共识，没有就给空数组；下一步行动只写记录里明确提到的待办，没有就给空数组；关键数字逐字摘录记录里出现的价格、数量、日期、金额等数字信息，没有就给空数组。",
+          schema: z.object({
+            summary: z.string(),
+            decisions: z.array(z.string()).max(10),
+            actions: z.array(z.string()).max(10),
+            numbers: z.array(z.string()).max(20),
+          }),
+        },
+      );
+      const lines: string[] = [`【通话笔记】与${args.contact_name || "对方"}的通话`];
+      lines.push(`摘要：${note.summary}`);
+      if (note.decisions.length)
+        lines.push(`决定事项：\n${note.decisions.map((d) => `· ${d}`).join("\n")}`);
+      if (note.actions.length)
+        lines.push(`下一步：\n${note.actions.map((d) => `· ${d}`).join("\n")}`);
+      if (note.numbers.length)
+        lines.push(`关键数字：${note.numbers.join("；")}`);
+      const zhText = lines.join("\n");
+      let saved = false;
+      if (args.contact_id) {
+        const db = ctx.db<typeof schema>();
+        let [conv] = await db
+          .select({ id: schema.conversations.id })
+          .from(schema.conversations)
+          .where(eq(schema.conversations.contactId, args.contact_id))
+          .limit(1);
+        if (!conv) {
+          const [created] = await db
+            .insert(schema.conversations)
+            .values({ contactId: args.contact_id })
+            .returning({ id: schema.conversations.id });
+          conv = created;
+        }
+        if (conv) {
+          const viText = await aiTranslate(ctx, zhText, "zh", "vi");
+          await db.insert(schema.messages).values({
+            conversationId: conv.id,
+            sender: "me",
+            original: zhText,
+            translation: viText,
+          });
+          saved = true;
+        }
+      }
+      ctx.invalidateQueries();
+      return {
+        has_captions: true,
+        summary: note.summary,
+        decisions: note.decisions,
+        actions: note.actions,
+        numbers: note.numbers,
+        saved_to_chat: saved,
+      };
+    },
+  }),
+
+  askCallAssistant: defineAction({
+    description:
+      "Answers a question about the CURRENT call using only this call's real caption records. With no captions it says so plainly instead of guessing. The answer is private to the caller and stored nowhere.",
+    request: z.object({
+      question: z.string().trim().min(1).max(500),
+      contact_name: z.string().max(40).default(""),
+      captions: z
+        .array(
+          z.object({
+            who: z.enum(["me", "them"]),
+            original: z.string().max(1000),
+            translation: z.string().max(1000),
+          }),
+        )
+        .max(80),
+    }),
+    response: z.object({ reply: z.string(), has_captions: z.boolean() }),
+    async handler(ctx, args) {
+      const usable = args.captions.filter(
+        (c) => c.original.trim() && c.translation.trim(),
+      );
+      if (usable.length === 0) {
+        return {
+          reply:
+            "本次通话目前还没有字幕记录，我没法根据记录回答。等实时翻译产生字幕后再问我。",
+          has_captions: false,
+        };
+      }
+      const transcript = usable
+        .map(
+          (c) =>
+            `${c.who === "me" ? "我" : args.contact_name || "对方"}：${c.original}（译：${c.translation}）`,
+        )
+        .join("\n");
+      const result = await ctx.inference.complete(
+        `通话字幕记录：\n${transcript}\n\n我的问题：${args.question}`,
+        {
+          system:
+            "你是通话中的私人助手。只根据给定的本次通话字幕记录回答问题，答案仅提问者可见。用中文简洁回答；记录里没有的信息必须明确说「字幕记录里没有提到」，绝不猜测或编造价格、数量、决定等事实。",
+          schema: z.object({ reply: z.string() }),
+        },
+      );
+      return { reply: result.reply, has_captions: true };
+    },
+  }),
+
+  livekitDiagInfo: defineAction({
+    description:
+      "Returns the configured LiveKit host for the network diagnostics page (the WS URL is not a secret — the call token flow already hands it to the client per call; the API key and secret never leave the server).",
+    request: z.object({}),
+    response: z.object({ configured: z.boolean(), ws_url: z.string() }),
+    async handler(ctx) {
+      const creds = await readLiveKitCreds(ctx);
+      const configured = Boolean(creds.wsUrl && creds.apiKey && creds.apiSecret);
+      return { configured, ws_url: configured ? creds.wsUrl : "" };
+    },
+  }),
+
+  // ---------- Settings ----------
+  getSettings: defineAction({
+    description: "Returns the user's profile and app preferences.",
+    request: z.object({}),
+    response: z.object({ settings: settingsOut }),
+    async handler(ctx) {
+      return { settings: await readSettings(ctx) };
+    },
+  }),
+
+  updateSettings: defineAction({
+    description: "Updates profile name, theme, subtitle size or auto-translate.",
+    request: z.object({
+      profile_name: z.string().trim().min(1).max(20).optional(),
+      gender: z.enum(["male", "female", "hidden"]).optional(),
+      region: z.string().trim().max(40).optional(),
+      email: z.string().trim().max(60).optional(),
+      signature: z.string().trim().max(80).optional(),
+      theme: z.enum(["system", "light", "dark", "night"]).optional(),
+      subtitle_size: z.enum(["small", "standard", "large"]).optional(),
+      auto_translate: z.boolean().optional(),
+      notify_messages: z.boolean().optional(),
+      notify_calls: z.boolean().optional(),
+      show_online: z.boolean().optional(),
+      read_receipts: z.boolean().optional(),
+      two_factor: z.boolean().optional(),
+      ui_language: z.enum(["zh", "vi"]).optional(),
+      default_from: lang.optional(),
+      default_to: lang.optional(),
+      no_translate_lang: z.enum(["none", "zh", "vi"]).optional(),
+      logged_out: z.boolean().optional(),
+      livekit_ws_url: z.string().trim().max(300).optional(),
+      livekit_api_key: z.string().trim().max(120).optional(),
+      livekit_api_secret: z.string().trim().max(300).optional(),
+      // Server-side only, same pattern as the LiveKit credentials:
+      // written to the settings table, never returned by
+      // getSettings and never shown in the settings UI.
+      deepgram_api_key: z.string().trim().max(300).optional(),
+      // Same server-side-only rule: the Groq key serving the STT
+      // backup channel (Groq Whisper). Written to the settings
+      // table, never returned by getSettings, never shown in the
+      // settings UI.
+      groq_api_key: z.string().trim().max(300).optional(),
+    }),
+    response: z.object({ settings: settingsOut }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      // A bound account's email is the login credential: it may
+      // only change through the verified change-email flow in
+      // 账号安全, never through a plain profile edit.
+      if (args.email !== undefined) {
+        const current = await readSettings(ctx);
+        if (
+          current.account_email &&
+          args.email.trim().toLowerCase() !== current.account_email
+        ) {
+          throw new Error("邮箱是登录账号，请在「账号安全」里通过验证码修改");
+        }
+      }
+      const writes: { key: string; value: string }[] = [];
+      if (args.profile_name !== undefined)
+        writes.push({ key: "profile_name", value: args.profile_name });
+      if (args.gender !== undefined)
+        writes.push({ key: "gender", value: args.gender });
+      if (args.region !== undefined)
+        writes.push({ key: "region", value: args.region });
+      if (args.email !== undefined)
+        writes.push({ key: "email", value: args.email });
+      if (args.signature !== undefined)
+        writes.push({ key: "signature", value: args.signature });
+      if (args.theme !== undefined)
+        writes.push({ key: "theme", value: args.theme });
+      if (args.subtitle_size !== undefined)
+        writes.push({ key: "subtitle_size", value: args.subtitle_size });
+      if (args.auto_translate !== undefined)
+        writes.push({
+          key: "auto_translate",
+          value: args.auto_translate ? "1" : "0",
+        });
+      if (args.notify_messages !== undefined)
+        writes.push({
+          key: "notify_messages",
+          value: args.notify_messages ? "1" : "0",
+        });
+      if (args.notify_calls !== undefined)
+        writes.push({
+          key: "notify_calls",
+          value: args.notify_calls ? "1" : "0",
+        });
+      if (args.show_online !== undefined)
+        writes.push({ key: "show_online", value: args.show_online ? "1" : "0" });
+      if (args.read_receipts !== undefined)
+        writes.push({
+          key: "read_receipts",
+          value: args.read_receipts ? "1" : "0",
+        });
+      if (args.two_factor !== undefined)
+        writes.push({ key: "two_factor", value: args.two_factor ? "1" : "0" });
+      if (args.ui_language !== undefined)
+        writes.push({ key: "ui_language", value: args.ui_language });
+      if (args.default_from !== undefined)
+        writes.push({ key: "default_from", value: args.default_from });
+      if (args.default_to !== undefined)
+        writes.push({ key: "default_to", value: args.default_to });
+      if (args.no_translate_lang !== undefined)
+        writes.push({ key: "no_translate_lang", value: args.no_translate_lang });
+      if (args.logged_out !== undefined)
+        writes.push({ key: "logged_out", value: args.logged_out ? "1" : "0" });
+      if (args.livekit_ws_url !== undefined)
+        writes.push({ key: "livekit_ws_url", value: args.livekit_ws_url });
+      if (args.livekit_api_key !== undefined)
+        writes.push({ key: "livekit_api_key", value: args.livekit_api_key });
+      if (args.livekit_api_secret !== undefined)
+        writes.push({ key: "livekit_api_secret", value: args.livekit_api_secret });
+      if (args.deepgram_api_key !== undefined)
+        writes.push({ key: "deepgram_api_key", value: args.deepgram_api_key });
+      if (args.groq_api_key !== undefined)
+        writes.push({ key: "groq_api_key", value: args.groq_api_key });
+      for (const w of writes) {
+        await db
+          .insert(schema.settings)
+          .values(w)
+          .onConflictDoUpdate({
+            target: schema.settings.key,
+            set: { value: w.value },
+          });
+      }
+      ctx.invalidateQueries();
+      return { settings: await readSettings(ctx) };
+    },
+  }),
+
+  clearAllData: defineAction({
+    description:
+      "Deletes all contacts, conversations, messages, call logs, translation history and feedback.",
+    request: z.object({}),
+    response: z.object({ ok: z.literal(true) }),
+    handler: async (ctx): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.messages);
+      await db.delete(schema.conversations);
+      await db.delete(schema.calls);
+      await db.delete(schema.translations);
+      await db.delete(schema.feedback);
+      await db.delete(schema.sttUsage);
+      await db.delete(schema.sttSwitches);
+      await db.delete(schema.translationUsage);
+      await db.delete(schema.translationSwitches);
+      await db.delete(schema.ttsUsage);
+      await db.delete(schema.contacts);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---------- Feedback (stored locally, no support backend yet) ----------
+  submitFeedback: defineAction({
+    description:
+      "Saves one piece of user feedback locally; there is no support backend, so it stays in this app.",
+    request: z.object({
+      content: z.string().trim().min(1).max(500),
+      contact: z.string().trim().max(60).default(""),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .insert(schema.feedback)
+        .values({ content: args.content, contact: args.contact })
+        .returning({ id: schema.feedback.id });
+      if (!row) throw new Error("submitFeedback: insert returned no rows");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  listFeedback: defineAction({
+    description: "Lists locally saved feedback, newest first.",
+    request: z.object({}),
+    response: z.object({
+      feedback: z.array(
+        z.object({
+          id: z.number(),
+          content: z.string(),
+          contact: z.string(),
+          created_at: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.feedback)
+        .orderBy(desc(schema.feedback.id))
+        .limit(50);
+      return {
+        feedback: rows.map((r) => ({
+          id: r.id,
+          content: r.content,
+          contact: r.contact,
+          created_at: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  // ---------- Accounts (email + Resend verification code) ----------
+  getMailStatus: defineAction({
+    description:
+      "Reports whether the server can send verification mail (a Resend API key is configured in the server environment). Presence only — the key never leaves the server.",
+    request: z.object({}),
+    response: z.object({ configured: z.boolean() }),
+    privileged: [privileged.mailStatus],
+    async handler(ctx) {
+      return ctx.executePrivileged(privileged.mailStatus, {});
+    },
+  }),
+
+  sendEmailCode: defineAction({
+    description:
+      "Sends a real 6-digit verification code by email through Resend for registration, code login or an email change. Returns mail_configured=false (and stores nothing) when the server has no RESEND_API_KEY, so the UI can say so honestly instead of pretending a code was sent.",
+    request: z.object({
+      email: z.string().trim().min(3).max(60),
+      purpose: z.enum(["register", "login", "change"]),
+    }),
+    response: z.object({
+      sent: z.boolean(),
+      mail_configured: z.boolean(),
+    }),
+    privileged: [privileged.mailStatus, privileged.sendMail],
+    async handler(ctx, args) {
+      const email = normalizeEmail(args.email);
+      const account = await findAccount(ctx, email);
+      if (args.purpose === "register" && account) {
+        throw new Error("该邮箱已注册，请直接登录");
+      }
+      if (args.purpose === "login" && !account) {
+        throw new Error("该邮箱尚未注册，请先注册");
+      }
+      if (args.purpose === "change") {
+        const current = await requireSessionEmail(ctx);
+        if (email === current) throw new Error("新邮箱与当前邮箱相同");
+        if (account) throw new Error("该邮箱已被其他账号注册");
+      }
+      const mail = await ctx.executePrivileged(privileged.mailStatus, {});
+      if (!mail.configured) {
+        return { sent: false, mail_configured: false };
+      }
+      const db = ctx.db<typeof schema>();
+      const [latest] = await db
+        .select()
+        .from(schema.emailCodes)
+        .where(
+          and(
+            eq(schema.emailCodes.email, email),
+            eq(schema.emailCodes.purpose, args.purpose),
+          ),
+        )
+        .orderBy(desc(schema.emailCodes.id))
+        .limit(1);
+      if (latest) {
+        const waitMs = CODE_COOLDOWN_MS - (Date.now() - latest.createdAt.getTime());
+        if (waitMs > 0) {
+          throw new Error(
+            `验证码发送太频繁，请 ${Math.ceil(waitMs / 1000)} 秒后再试`,
+          );
+        }
+      }
+      const code = randomCode();
+      const salt = randomHex(8);
+      // A fresh code supersedes every older outstanding one.
+      await db
+        .update(schema.emailCodes)
+        .set({ consumed: 1 })
+        .where(
+          and(
+            eq(schema.emailCodes.email, email),
+            eq(schema.emailCodes.purpose, args.purpose),
+            eq(schema.emailCodes.consumed, 0),
+          ),
+        );
+      const [row] = await db
+        .insert(schema.emailCodes)
+        .values({
+          email,
+          purpose: args.purpose,
+          codeHash: await hashCode(code, salt),
+          salt,
+          expiresAt: new Date(Date.now() + CODE_TTL_MS),
+        })
+        .returning({ id: schema.emailCodes.id });
+      const actionText =
+        args.purpose === "register"
+          ? "注册越聊账号"
+          : args.purpose === "login"
+            ? "登录越聊"
+            : "修改越聊登录邮箱";
+      const result = await ctx.executePrivileged(privileged.sendMail, {
+        to: email,
+        subject: `【越聊】验证码 ${code}`,
+        text: `你正在${actionText}。\n\n验证码：${code}\n\n10 分钟内有效，请勿告诉他人。若不是你本人操作，请忽略这封邮件。`,
+      });
+      if (!result.sent) {
+        // Never leave a live code behind for mail that did not go
+        // out — the user could not have received it.
+        if (row) {
+          await db
+            .update(schema.emailCodes)
+            .set({ consumed: 1 })
+            .where(eq(schema.emailCodes.id, row.id));
+        }
+        throw new Error("验证码发送失败，请稍后重试");
+      }
+      return { sent: true, mail_configured: true };
+    },
+  }),
+
+  registerAccount: defineAction({
+    description:
+      "Creates a real account after verifying the emailed registration code, stores a PBKDF2 password hash, and signs the new account in.",
+    request: z.object({
+      email: z.string().trim().min(3).max(60),
+      code: z.string().trim().regex(/^\d{6}$/, "验证码是 6 位数字"),
+      password: z.string().min(6).max(64),
+    }),
+    response: z.object({ settings: settingsOut }),
+    async handler(ctx, args) {
+      const email = normalizeEmail(args.email);
+      if (await findAccount(ctx, email)) {
+        throw new Error("该邮箱已注册，请直接登录");
+      }
+      await verifyEmailCode(ctx, email, "register", args.code);
+      const db = ctx.db<typeof schema>();
+      await db.insert(schema.accounts).values({
+        email,
+        passwordHash: await hashPassword(args.password),
+      });
+      return { settings: await startSession(ctx, email) };
+    },
+  }),
+
+  loginWithPassword: defineAction({
+    description:
+      "Signs in with email + password (the password set at registration), verified against the stored PBKDF2 hash.",
+    request: z.object({
+      email: z.string().trim().min(3).max(60),
+      password: z.string().min(1).max(64),
+    }),
+    response: z.object({ settings: settingsOut }),
+    async handler(ctx, args) {
+      const email = normalizeEmail(args.email);
+      const account = await findAccount(ctx, email);
+      if (!account || !(await verifyPassword(args.password, account.passwordHash))) {
+        throw new Error("邮箱或密码不正确");
+      }
+      return { settings: await startSession(ctx, email) };
+    },
+  }),
+
+  loginWithCode: defineAction({
+    description:
+      "Signs in with email + the 6-digit code sent by sendEmailCode (purpose login). The account must already exist.",
+    request: z.object({
+      email: z.string().trim().min(3).max(60),
+      code: z.string().trim().regex(/^\d{6}$/, "验证码是 6 位数字"),
+    }),
+    response: z.object({ settings: settingsOut }),
+    async handler(ctx, args) {
+      const email = normalizeEmail(args.email);
+      if (!(await findAccount(ctx, email))) {
+        throw new Error("该邮箱尚未注册，请先注册");
+      }
+      await verifyEmailCode(ctx, email, "login", args.code);
+      return { settings: await startSession(ctx, email) };
+    },
+  }),
+
+  changeAccountEmail: defineAction({
+    description:
+      "Changes the signed-in account's email after verifying the code sent to the NEW address (purpose change). The account row, the session marker and the profile email all move together; nothing changes when verification fails.",
+    request: z.object({
+      new_email: z.string().trim().min(3).max(60),
+      code: z.string().trim().regex(/^\d{6}$/, "验证码是 6 位数字"),
+    }),
+    response: z.object({ settings: settingsOut }),
+    async handler(ctx, args) {
+      const current = await requireSessionEmail(ctx);
+      const email = normalizeEmail(args.new_email);
+      if (email === current) throw new Error("新邮箱与当前邮箱相同");
+      if (await findAccount(ctx, email)) {
+        throw new Error("该邮箱已被其他账号注册");
+      }
+      await verifyEmailCode(ctx, email, "change", args.code);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.accounts)
+        .set({ email })
+        .where(eq(schema.accounts.email, current));
+      return { settings: await startSession(ctx, email) };
+    },
+  }),
+
+  changePassword: defineAction({
+    description:
+      "Changes the signed-in account's password after verifying the current one; the new password is stored as a PBKDF2 hash.",
+    request: z.object({
+      current_password: z.string().min(1).max(64),
+      new_password: z.string().min(6).max(64),
+    }),
+    response: z.object({ settings: settingsOut }),
+    async handler(ctx, args) {
+      const current = await requireSessionEmail(ctx);
+      const account = await findAccount(ctx, current);
+      if (!account || !(await verifyPassword(args.current_password, account.passwordHash))) {
+        throw new Error("当前密码不正确");
+      }
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.accounts)
+        .set({ passwordHash: await hashPassword(args.new_password) })
+        .where(eq(schema.accounts.email, current));
+      return { settings: await readSettings(ctx) };
+    },
+  }),
+} satisfies ActionsModule;
+
+const okResponse = z.object({ ok: z.literal(true) });

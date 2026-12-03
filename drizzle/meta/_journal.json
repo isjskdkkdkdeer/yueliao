@@ -1,0 +1,97 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796154504808,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796154504808,
+      "tag": "0002_app_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796159602192,
+      "tag": "0003_add_feedback_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796212898770,
+      "tag": "0004_add_call_signals_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796217386992,
+      "tag": "0005_add_accounts_and_email_codes_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796265646039,
+      "tag": "0006_add_glossary_and_message_corrected_flag",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796267357409,
+      "tag": "0007_call_connected_flag_and_profile_phone_cleanup",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796269139283,
+      "tag": "0008_add_stt_usage_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796269562606,
+      "tag": "0009_add_stt_switches_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796269968060,
+      "tag": "0010_add_translation_usage_and_switches_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796270546438,
+      "tag": "0011_add_call_captions_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796271787990,
+      "tag": "0012_add_tts_usage_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796273738091,
+      "tag": "0013_remove_azure_speech_settings_rows",
+      "breakpoints": true
+    }
+  ]
+}

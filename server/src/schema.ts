@@ -1,0 +1,301 @@
+import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+
+export const contacts = sqliteTable("contacts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  phone: text("phone").notNull().default(""),
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const conversations = sqliteTable("conversations", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  contactId: integer("contact_id")
+    .notNull()
+    .references(() => contacts.id),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const messages = sqliteTable("messages", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  conversationId: integer("conversation_id")
+    .notNull()
+    .references(() => conversations.id),
+  // "me" = the user speaking Chinese; "them" = the contact speaking Vietnamese.
+  sender: text("sender", { enum: ["me", "them"] }).notNull(),
+  original: text("original").notNull(),
+  // AI translation of `original` (zh->vi for "me", vi->zh for "them").
+  // Empty string when auto-translate is off and not yet translated on demand.
+  translation: text("translation").notNull().default(""),
+  // 1 when the user hand-corrected this translation (tap-to-edit on
+  // the bubble); the bubble then carries a 已更正 marker.
+  corrected: integer("corrected").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const calls = sqliteTable("calls", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  contactId: integer("contact_id"),
+  contactName: text("contact_name").notNull().default(""),
+  kind: text("kind", { enum: ["video", "voice"] }).notNull(),
+  direction: text("direction", { enum: ["out", "in", "missed"] }).notNull(),
+  durationSec: integer("duration_sec").notNull().default(0),
+  // 1 only when a remote participant actually joined this call
+  // (LiveKit peer presence). Demo-mode calls and calls nobody
+  // joined stay 0 even if the screen was open for a while — the
+  // first-call milestone counts only rows with connected = 1.
+  // Rows logged before this column existed default to 0, so a
+  // demo call from before the fix can never masquerade as the
+  // first real call.
+  connected: integer("connected").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const translations = sqliteTable("translations", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  sourceText: text("source_text").notNull(),
+  translatedText: text("translated_text").notNull(),
+  fromLang: text("from_lang", { enum: ["zh", "vi"] }).notNull(),
+  toLang: text("to_lang", { enum: ["zh", "vi"] }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/* In-app call signalling: one row per outgoing call. The caller
+   creates it (ringing); the callee's app polls for it while open and
+   answers accepted / declined; the caller can cancel before pickup
+   and polls the status to tell 拒绝 from 没进房. A ringing row older
+   than the ring window is lazily marked missed by the poll action.
+   This is the in-app channel only — reaching a device whose app is
+   closed needs a push service on a server, which is not connected. */
+export const callSignals = sqliteTable("call_signals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  contactId: integer("contact_id"),
+  contactName: text("contact_name").notNull().default(""),
+  kind: text("kind", { enum: ["video", "voice"] }).notNull(),
+  status: text("status", {
+    enum: ["ringing", "accepted", "declined", "cancelled", "missed"],
+  })
+    .notNull()
+    .default("ringing"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/* Real email accounts. Registration / login / email change all go
+   through a 6-digit code emailed by Resend; the password is an
+   additional login method set at registration. Only hashes are
+   ever stored — scrypt for passwords, salted SHA-256 for codes —
+   and a code is single-use, expires after 10 minutes and locks
+   after 5 wrong attempts. The signed-in account's email is kept
+   in the settings table (`account_email`) as the session marker;
+   this table is the durable account record that survives logout. */
+export const accounts = sqliteTable("accounts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const emailCodes = sqliteTable("email_codes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  email: text("email").notNull(),
+  purpose: text("purpose", { enum: ["register", "login", "change"] }).notNull(),
+  codeHash: text("code_hash").notNull(),
+  salt: text("salt").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  consumed: integer("consumed").notNull().default(0),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/* Personal trade glossary: user-added zh<->vi term pairs. The
+   built-in trade terms live in server code (actions.ts BUILTIN_TERMS)
+   and are merged at read time; this table holds only the user's own
+   additions plus pairs saved from caption/message corrections.
+   Translation prompts include these pairs so they win over the
+   model's generic rendering. */
+export const glossary = sqliteTable("glossary", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  zh: text("zh").notNull(),
+  vi: text("vi").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const feedback = sqliteTable("feedback", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  content: text("content").notNull(),
+  contact: text("contact").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/* Speech-to-text usage accounting (realtime voice chain task 03):
+   one row per COMPLETED Deepgram transcription — a call audio
+   chunk or an accent-test sample. `audio_seconds` is the duration
+   Deepgram itself reported in its response metadata for that
+   audio, never an estimate and never written for a call that did
+   not happen (unconfigured / failed requests write nothing). The
+   failover page of chain task 10 sums these rows per month to show
+   how much of the free quota is used. */
+export const sttUsage = sqliteTable("stt_usage", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Which STT provider transcribed the audio: "deepgram" (primary,
+  // chain task 03) or "groq" (Groq Whisper backup channel, which
+  // replaced the Azure Speech backup). Rows are counted per
+  // provider, never merged.
+  provider: text("provider").notNull().default("deepgram"),
+  // "call" = a chunk of the call's shared mic track;
+  // "accent_test" = a recorded / uploaded sample from 设置 → 翻译.
+  purpose: text("purpose", { enum: ["call", "accent_test"] }).notNull(),
+  lang: text("lang", { enum: ["zh", "vi"] }).notNull(),
+  audioSeconds: real("audio_seconds").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/* STT channel failover log (realtime voice chain task 04/10):
+   one row per automatic switch between the Deepgram primary and
+   the Groq Whisper backup — in either direction, including the
+   switch back when Deepgram recovers. `reason` is the failing
+   channel's own error wording (network / auth / quota / service),
+   never invented. Rows are written only when a switch actually
+   happens; with neither channel configured the table stays empty. */
+export const sttSwitches = sqliteTable("stt_switches", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  fromProvider: text("from_provider").notNull(),
+  toProvider: text("to_provider").notNull(),
+  reason: text("reason").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/* Translation channel usage accounting (realtime voice chain
+   task 05): one row per SUCCESSFUL translation, booked under the
+   channel that actually served it — "glm" (GLM-4-Flash, direct
+   Zhipu or the OpenRouter GLM route), "gpt" (OpenRouter free
+   model), or "inference" for the platform's built-in engine when
+   no external channel is configured. (Rows booked "azure" by the
+   removed Azure Translator backup may still exist from before
+   its removal; no new ones are written and the status actions no
+   longer count them.) `chars` is the source text's character
+   count for that call — the consistent per-channel measure for
+   the LLM channels. "inference" rows are
+   bookkeeping for cross-checking only: the built-in engine
+   consumes no channel's free quota, so the task-10 quota display
+   never counts them against one. Failed calls write nothing, and
+   a failed usage write never fails the translation itself. The
+   failover page of chain task 10 sums these rows per month and
+   channel. */
+export const translationUsage = sqliteTable("translation_usage", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  channel: text("channel").notNull(),
+  chars: integer("chars").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/* Translation channel failover log (voice chain task 05): one row
+   per automatic switch between the GLM primary and the GPT
+   channel — in either direction, including the switch back when
+   the primary recovers. `reason` is the failing channel's own
+   error wording, never invented. Rows are written only when a
+   switch actually happens; with no external channel configured
+   the table stays empty. */
+export const translationSwitches = sqliteTable("translation_switches", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  fromChannel: text("from_channel").notNull(),
+  toChannel: text("to_channel").notNull(),
+  reason: text("reason").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/* Server-side call caption records (realtime voice chain task 06):
+   one row per FINAL caption of a call — interim captions are never
+   written. `room` is the call's session key, `yueliao-signal-<id>`
+   of the call signal that opened the call, so both ends of one
+   call address the same record set and a later call never mixes
+   in. `uid` is the caption's client-minted unique id (the same id
+   rides the LiveKit data channel), unique per room, so the two
+   delivery paths dedupe against each other. `seq` is the per-room
+   sequence number assigned by the server at insert time; clients
+   poll `seq > last seen` to catch up after a disconnect, in the
+   call's original order. `who` is stored AUTHOR-relative: the
+   speaker's own captions are "me" in their record, and a receiving
+   client flips it. This is the durable record behind the caption
+   history drawer, the transcript export and the AI call note —
+   those read the same rows' client-side copies made from it. */
+export const callCaptions = sqliteTable(
+  "call_captions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    room: text("room").notNull(),
+    uid: text("uid").notNull(),
+    seq: integer("seq").notNull(),
+    who: text("who", { enum: ["me", "them"] }).notNull(),
+    speakerName: text("speaker_name").notNull().default(""),
+    original: text("original").notNull(),
+    translation: text("translation").notNull(),
+    fromLang: text("from_lang", { enum: ["zh", "vi"] }).notNull(),
+    atSec: integer("at_sec").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("call_captions_room_uid").on(t.room, t.uid),
+    index("call_captions_room_seq").on(t.room, t.seq),
+  ],
+);
+
+/* Text-to-speech usage accounting (realtime voice chain task 07):
+   legacy table from the retired server-side TTS — one row per
+   successful synthesis of a call caption's translation, `chars`
+   the synthesized text's character count. Since 2026-12-03 the
+   translated voice is synthesized locally by the system
+   speechSynthesis on each device, so nothing writes new rows and
+   the service status reports TTS as mode "system" with no usage
+   meter. The table is kept (and still cleared by clearAllData)
+   only so pre-existing rows are not silently dropped. */
+export const ttsUsage = sqliteTable("tts_usage", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // The language the translation was synthesized IN (the listener's
+  // language): "zh" = the peer's Vietnamese rendered as spoken
+  // Chinese for me, "vi" = my Chinese rendered as spoken Vietnamese
+  // for the peer.
+  lang: text("lang", { enum: ["zh", "vi"] }).notNull(),
+  chars: integer("chars").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const settings = sqliteTable("settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});

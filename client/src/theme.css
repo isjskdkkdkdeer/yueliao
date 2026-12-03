@@ -1,0 +1,2730 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+/* Design System — 中越通话翻译
+   Telegram palette for content: one brand blue family (#0088FF accent,
+   #3390EC own bubbles, #0088CC brand), flat solid content surfaces —
+   pure white cards in light mode, #232E3C panels on #17212B in dark
+   mode. Behind the content sits the ambient layer from the user's
+   reference image: a soft pastel gradient with a fine dot grid, plus a
+   black glossy primary button. Glass stays on chrome only (floating
+   tab bar, sheets, toasts, call controls, profile cards) and stays
+   properly translucent there, so the pastel ambient refracts through
+   it — glass and pastel coexist by design. Colors are CSS variables so
+   the in-app 外观 setting (跟随系统 / 浅色 / 深色) can switch them live
+   via [data-theme] on the app root.
+
+   Taste + Tactile pass (2026-12-02): Taste dials for this app are
+   DESIGN_VARIANCE 7 / MOTION_INTENSITY 5 / VISUAL_DENSITY 4 (premium
+   consumer — the dealt character is the pastel ambient, the glass
+   chrome, the black gloss primary and the WeChat profile flight; no
+   template decoration, no violet gradients). Tactile rules applied
+   throughout: hierarchy by contrast steps (ink steps, not bold or
+   size jumps); every surface takes its fill, edge and drop from its
+   parent (ground / raised card / well field / overlay); shadows are
+   crisp — a 1px ring plus a 1px drop and at most one short drop,
+   never a big soft blur or a coloured glow; one black gloss primary
+   per surface, Telegram blue reserved for selected-state emphasis;
+   press is scale(.97) over 150ms; motion is transform + opacity on
+   cubic-bezier(.23,1,.32,1) for 150–300ms with a reduced-motion
+   path; 44pt hit areas, 16px fields, sheets are bottom drawers with
+   a tactile grab handle and drag-to-close. Both themes are derived
+   from the same tokens. */
+
+@theme {
+  /* Type scale — four UI steps only (12 / 13 / 17 / 22), one weight
+     pair (medium / semibold), line heights carried by the tokens.
+     28 survives solely as the call-subtitle "large" display size, a
+     user-chosen accessibility setting, not a UI step.
+     Reading pass (06): line heights loosened for Chinese — body
+     17/27 (≈1.59), secondary 13/20 (≈1.54), titles 22/30, display
+     28/36; captions stay 12/16 (single-line meta). Hierarchy comes
+     from these line heights, ink steps and whitespace, not from
+     divider lines. Long-form prose additionally takes .vt-read
+     (1.78) — see the final block of this file. */
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 17px;
+  --text-base--line-height: 27px;
+  --text-lg: 22px;
+  --text-lg--line-height: 30px;
+  --text-xl: 22px;
+  --text-xl--line-height: 30px;
+  --text-2xl: 28px;
+  --text-2xl--line-height: 36px;
+  --text-3xl: 28px;
+  --text-3xl--line-height: 36px;
+  /* One font stack for the whole app: Latin faces first, CJK faces
+     after, sans-serif as the final fallback. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC",
+    "Microsoft YaHei", sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #efeff4;
+  --surface: #ffffff;
+  --surface-2: #efeff4;
+  --surface-3: #e4e4ea;
+  --text: #141416;
+  --dim: #6e6e76;
+  --faint: #9a9aa1;
+  --border: #e3e3e8;
+  --hairline: rgba(60, 60, 67, 0.12);
+  --accent: #0088ff;
+  --accent-pressed: #0070d6;
+  --accent-soft: rgba(0, 136, 255, 0.1);
+  --green: #34c759;
+  --red: #ff3b30;
+  --orange: #ff9500;
+  /* Chat bubbles (iMessage restyle, 2026-12-02): own messages stay
+     solid Telegram blue #3390EC; the other side is iMessage grey,
+     separated by a fine border, a crisp shadow and the tail. */
+  --bubble-me: #3390ec;
+  /* iMessage grey for the other side (2026-12-02 restyle). */
+  --bubble-them: #e9e9eb;
+  --bubble-border: rgba(60, 60, 67, 0.16);
+  /* Tactile drops: one crisp 1px fall, nothing soft or glowing. */
+  --bubble-shadow: 0 1px 2px rgba(23, 33, 43, 0.12);
+  --bubble-me-shadow: 0 1px 2px rgba(0, 90, 170, 0.22);
+  /* Elevation ladder for content: cards and dialogs lift off the
+     pastel ambient with a hairline border + two-stop shadow, so the
+     page reads in layers (ambient < grouped field < card < dialog)
+     instead of one flat plane. Dialogs (sheets) fill with the grouped
+     page background colour itself, not a solid white block. */
+  --card-border: rgba(60, 60, 67, 0.09);
+  --card-shadow:
+    0 1px 2px rgba(23, 33, 43, 0.12),
+    0 3px 4px -2px rgba(23, 33, 43, 0.08);
+  --dialog-bg: #efeff4;
+  --dialog-shadow:
+    0 -1px 0 rgba(60, 60, 67, 0.08),
+    0 -6px 8px -4px rgba(23, 33, 43, 0.18),
+    0 -16px 32px -16px rgba(23, 33, 43, 0.16);
+  /* Fields are wells: sunk one step into their ground, no border;
+     focus deepens the fill and adds the ring. */
+  --well: #e9e9ee;
+  --well-focus: #dfdfe6;
+  /* Segmented control: the sliding pill sits one step above its
+     track in both themes. */
+  --seg-pill: #ffffff;
+  /* iMessage-style chat field (2026-12-02 restyle): plain white
+     field, no wallpaper; the day separator is quiet centred grey
+     text, not a chip. */
+  --chat-bg: #ffffff;
+  --date-pill: rgba(74, 94, 113, 0.55);
+  --tabbar: rgba(255, 255, 255, 0.55);
+  --navbar: rgba(255, 255, 255, 0.72);
+  /* Liquid glass for chrome (tab bar, sheets, call controls): the tab
+     bar is clearly translucent — low-alpha white over a strong blur +
+     saturation lift, so page content visibly refracts through it.
+     Sheets use the stronger variant so text stays readable. Content
+     surfaces themselves never get glass. */
+  --glass-bg: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.48),
+    rgba(255, 255, 255, 0.3) 55%,
+    rgba(255, 255, 255, 0.4)
+  );
+  --glass-bg-strong: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.86),
+    rgba(250, 250, 252, 0.78)
+  );
+  --glass-rim: rgba(255, 255, 255, 0.55);
+  --glass-highlight: rgba(255, 255, 255, 0.6);
+  --glass-shadow: 0 1px 2px rgba(23, 33, 43, 0.1),
+    0 4px 8px -4px rgba(23, 33, 43, 0.14);
+  /* Ambient backdrop from the user's reference image: a soft pastel
+     gradient (pale pink-peach on the left, mint in the middle, pale
+     blue-lavender on the right) under a fine dot grid. It lives behind
+     the content — lists and chat stay solid for readability — and it
+     shows through the translucent glass chrome (tab bar, sheets,
+     profile card), which is the point of pairing the two. */
+  --ambient:
+    radial-gradient(rgba(94, 84, 74, 0.13) 1px, transparent 1.4px) 0 0 / 15px 15px,
+    linear-gradient(118deg, #fbe7df 0%, #fdeee6 24%, #e7f5ec 52%, #e6effa 80%, #e8e7f8 100%);
+  /* Secondary text tone from the reference: a warm mid-grey. */
+  --pastel-ink-dim: #6f6a63;
+  --sheet-shadow: 0 -6px 8px -4px rgba(23, 33, 43, 0.16);
+  /* The one motion curve for anything the user caused (Tactile). */
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --radius: 12px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  /* Telegram dark: deep blue-grey, not pure black. */
+  --bg: #17212b;
+  --surface: #232e3c;
+  --surface-2: #1d2936;
+  --surface-3: #2b3a4c;
+  --text: #e9edf1;
+  --dim: #828d99;
+  --faint: #5d6d7e;
+  --border: #232e3c;
+  --hairline: rgba(130, 141, 153, 0.24);
+  --accent: #0088ff;
+  --accent-pressed: #3390ec;
+  --accent-soft: rgba(0, 136, 255, 0.18);
+  --bubble-me: #3390ec;
+  /* iMessage dark grey for the other side on the black chat field. */
+  --bubble-them: #26262a;
+  --bubble-border: rgba(130, 141, 153, 0.3);
+  /* Dark drops are always black and darker than the parent —
+     elevation also reads from the outline, never from a glow. */
+  --bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --bubble-me-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --card-border: rgba(130, 141, 153, 0.14);
+  --card-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.5),
+    0 3px 4px -2px rgba(0, 0, 0, 0.4);
+  --dialog-bg: #17212b;
+  --dialog-shadow:
+    0 -1px 0 rgba(130, 141, 153, 0.18),
+    0 -6px 8px -4px rgba(0, 0, 0, 0.5),
+    0 -16px 32px -16px rgba(0, 0, 0, 0.5);
+  --well: #101820;
+  --well-focus: #0b1119;
+  --seg-pill: #39485c;
+  /* iMessage dark chat field is true black. */
+  --chat-bg: #000000;
+  --date-pill: rgba(35, 46, 60, 0.88);
+  --tabbar: rgba(23, 33, 43, 0.55);
+  --navbar: rgba(23, 33, 43, 0.72);
+  --glass-bg: linear-gradient(
+    165deg,
+    rgba(35, 46, 60, 0.44),
+    rgba(23, 33, 43, 0.3) 55%,
+    rgba(35, 46, 60, 0.38)
+  );
+  --glass-bg-strong: linear-gradient(
+    165deg,
+    rgba(35, 46, 60, 0.88),
+    rgba(27, 38, 51, 0.82)
+  );
+  --glass-rim: rgba(255, 255, 255, 0.14);
+  --glass-highlight: rgba(255, 255, 255, 0.16);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 4px 8px -4px rgba(0, 0, 0, 0.5);
+  /* Dark mode keeps the same pastel idea, deepened: dusky rose, deep
+     mint, deep blue-lavender, with a faint light dot grid. */
+  --ambient:
+    radial-gradient(rgba(233, 237, 241, 0.07) 1px, transparent 1.4px) 0 0 / 15px 15px,
+    linear-gradient(118deg, #2b2126 0%, #26302a 26%, #1e2a30 52%, #1d2735 80%, #232233 100%);
+  --pastel-ink-dim: #a49e97;
+  --sheet-shadow: 0 -6px 8px -4px rgba(0, 0, 0, 0.55);
+}
+
+@layer base {
+  button,
+  [role="button"],
+  select,
+  summary,
+  input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+  body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Motion: short, native-feeling. All disabled under reduced-motion. */
+@keyframes vt-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes vt-sheet-up {
+  from { transform: translateY(56px); }
+  to { transform: translateY(0); }
+}
+@keyframes vt-push-in {
+  from { transform: translateX(56px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes vt-pop {
+  0% { transform: scale(0.92); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+/* The connecting / ringing pulse: a ring pseudo-element that
+   scales out and fades — transform + opacity only. It used to
+   animate box-shadow spread, which repaints the element (and,
+   over the call stage's marked backdrop, the Glisse scene) on
+   every frame. Scale 1.27 ≈ the old 14px spread on the 104px
+   avatar it wraps, so the ring reaches the same edge. */
+@keyframes vt-pulse-ring {
+  0% { transform: scale(1); opacity: 1; }
+  70% { transform: scale(1.27); opacity: 0; }
+  100% { transform: scale(1.27); opacity: 0; }
+}
+@keyframes vt-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+/* Skeleton breathing: opacity only. The old shimmer slid a
+   gradient via background-position — a repaint on every frame
+   for every skeleton block on the page. */
+@keyframes vt-skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+/* Tab page transitions: the incoming page slides in from the side the
+   user is travelling towards, with a fade — like a native tab switch. */
+@keyframes vt-tab-from-right {
+  from { opacity: 0; transform: translateX(18px) scale(0.995); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes vt-tab-from-left {
+  from { opacity: 0; transform: translateX(-18px) scale(0.995); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes vt-tab-icon {
+  0% { transform: scale(0.8); }
+  55% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+/* A freshly mounted chat row rises 8px and fades in — keyed <li>s only
+   mount once, so history never replays it on refetch. */
+@keyframes vt-msg-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+/* AI assistant typing dots. */
+@keyframes vt-dot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}
+
+.vt-fade-in { animation: vt-fade-in 0.18s var(--ease) both; }
+.vt-sheet-up { animation: vt-sheet-up 0.32s var(--ease) both; }
+.vt-push-in { animation: vt-push-in 0.24s var(--ease) both; }
+.vt-pop { animation: vt-pop 0.16s var(--ease) both; }
+.vt-pulse-ring { position: relative; }
+.vt-pulse-ring::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid rgba(52, 199, 89, 0.45);
+  animation: vt-pulse-ring 1.8s ease-out infinite;
+  pointer-events: none;
+}
+.vt-blink { animation: vt-blink 1.2s ease-in-out infinite; }
+/* Fill is `backwards`, never `both`: a forwards fill would keep the
+   final keyframe's transform applied forever, and any non-none
+   transform makes this wrapper a stacking context — every sheet,
+   dialog and push page inside the tab would then be trapped below
+   the app-level tab bar (z-20) no matter how high its own z-index
+   is. With `backwards` the end state is the element's natural style
+   (no transform), so in-tab overlays join the root stacking context
+   and z-30/z-50 layers paint over the tab bar as intended. The `to`
+   keyframe is the identity transform, so nothing snaps when the
+   fill releases. */
+.vt-tab-from-right { animation: vt-tab-from-right 0.3s var(--ease) backwards; }
+.vt-tab-from-left { animation: vt-tab-from-left 0.3s var(--ease) backwards; }
+.vt-msg-in { animation: vt-msg-in 0.28s var(--ease) both; }
+.vt-dot { animation: vt-dot 1.1s ease-in-out infinite; }
+.vt-tab-icon-active { animation: vt-tab-icon 0.35s var(--ease) both; }
+/* The sliding selection pill inside the tab bar: one element that glides
+   between tabs instead of each tab fading its own background in place.
+   Spring kept gentle (bounce .12 over .4s) so the overshoot stays
+   inside the bar's inset. */
+.vt-tab-indicator {
+  transition: transform 0.4s cubic-bezier(0.34, 1.12, 0.4, 1);
+  will-change: transform;
+}
+/* Same spring for the segmented control's sliding pill. */
+.vt-seg-indicator {
+  transition: transform 0.4s cubic-bezier(0.34, 1.12, 0.4, 1);
+  will-change: transform;
+}
+/* Switch knob: springs along its track, overshoot inside the inset. */
+.vt-toggle-knob {
+  transition: transform 0.45s cubic-bezier(0.3, 1.3, 0.4, 1);
+}
+
+/* Contact profile (WeChat-style): the scrim fades in while the card
+   slides up from the bottom with a soft spring; closing reverses both.
+   The avatar's flight from its list position is a FLIP transform set
+   inline by the component, using the same spring curve. */
+@keyframes vt-profile-card-in {
+  from { transform: translateY(64px) scale(0.94); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+@keyframes vt-profile-card-out {
+  from { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(76px); opacity: 0; }
+}
+@keyframes vt-scrim-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes vt-scrim-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.vt-profile-card-in { animation: vt-profile-card-in 0.52s cubic-bezier(0.32, 1.24, 0.36, 1) both; }
+.vt-profile-card-out { animation: vt-profile-card-out 0.3s cubic-bezier(0.5, 0, 0.8, 0.4) both; }
+.vt-scrim-in { animation: vt-scrim-in 0.3s ease-out both; }
+.vt-scrim-out { animation: vt-scrim-out 0.3s ease-in both; }
+
+/* Pastel panel: the reference image's gradient + dot texture as a
+   surface for empty states, so the pastel shows up as a designed
+   moment without sitting behind readable list content. */
+.vt-pastel-panel {
+  background: var(--ambient);
+  border: 1px solid var(--hairline);
+}
+
+/* ---- Elevation ladder ----------------------------------------------------
+   One place owns the layering so every page steps the same way:
+   cards sit one step above the page field, dialogs one step above
+   cards, and the other side's chat bubbles share the chat field's
+   fill, separated only by border + shadow + tail. */
+.vt-card {
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+}
+.vt-bubble-them {
+  background: var(--bubble-them);
+  border: 1px solid var(--bubble-border);
+  box-shadow: var(--bubble-shadow);
+}
+.vt-bubble-me {
+  background: var(--bubble-me);
+  box-shadow: var(--bubble-me-shadow);
+}
+.vt-dialog {
+  background: var(--dialog-bg);
+  border: 1px solid var(--card-border);
+  border-bottom: none;
+  box-shadow: var(--dialog-shadow);
+}
+
+/* ---- Tactile primitives --------------------------------------------------
+   Surfaces take their treatment from the parent they sit on. */
+/* A field is a well: sunk into its ground, no border; focus deepens
+   the fill one step and draws the 2px ring. */
+.vt-well {
+  background: var(--well);
+  border: 1px solid transparent;
+  box-shadow: inset 0 1px 2px rgba(23, 33, 43, 0.05);
+  transition: background-color 150ms var(--ease), box-shadow 150ms var(--ease);
+}
+.vt-well:focus {
+  background: var(--well-focus);
+  box-shadow: 0 0 0 2px var(--accent);
+  outline: none;
+}
+[data-theme="dark"] .vt-well {
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+[data-theme="dark"] .vt-well:focus {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+/* Structural lines are a true 0.5px hairline, not a 1px border. */
+.vt-hairline {
+  height: 0.5px;
+  background: var(--hairline);
+}
+/* The sheet's grab handle is a small raised tactile pill: raised fill
+   from its ground, its ring and its 1px drop. */
+.vt-grab {
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px var(--card-border),
+    0 1px 2px rgba(23, 33, 43, 0.14);
+}
+[data-theme="dark"] .vt-grab {
+  background: var(--surface-3);
+  box-shadow:
+    0 0 0 0.5px var(--hairline),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+}
+/* Small visuals keep their look and gain an invisible 44pt hit area. */
+.vt-hit {
+  position: relative;
+}
+.vt-hit::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  transform: translate(-50%, -50%);
+}
+
+/* Black glossy primary button, from the reference image: near-black
+   face, a lit top edge, a soft drop shadow, white label. */
+.btn-gloss {
+  background: linear-gradient(180deg, #45454d 0%, #232329 48%, #121215 100%);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+    0 10px 24px rgba(20, 18, 24, 0.26),
+    0 2px 6px rgba(20, 18, 24, 0.16);
+}
+.btn-gloss:disabled {
+  opacity: 0.45;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.vt-skeleton {
+  background: var(--surface-3);
+  animation: vt-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vt-fade-in, .vt-sheet-up, .vt-push-in, .vt-pop,
+  .vt-pulse-ring, .vt-blink, .vt-skeleton,
+  .vt-tab-from-right, .vt-tab-from-left, .vt-tab-icon-active,
+  .vt-profile-card-in, .vt-profile-card-out,
+  .vt-scrim-in, .vt-scrim-out, .vt-msg-in,
+  .vt-dot {
+    animation: none;
+  }
+  /* The pulse ring's motion lives on its ::after now: stop it
+     too, leaving the calm static ring. */
+  .vt-pulse-ring::after { animation: none; }
+  .vt-tab-indicator, .vt-seg-indicator, .vt-toggle-knob { transition: none; }
+}
+
+/* ---- Liquid glass material ----------------------------------------------
+   Reserved for chrome: the floating tab bar, sheets, toasts and call
+   controls. Content surfaces stay solid. The base material is genuinely
+   translucent — low-alpha tint over a deep blur and a real saturation
+   lift, so whatever scrolls underneath visibly shows through, tinted
+   and refracted. The strong variant keeps sheets and toasts readable. */
+.lg-glass {
+  position: relative;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    var(--glass-shadow);
+}
+.lg-glass-strong {
+  position: relative;
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: blur(30px) saturate(165%);
+  backdrop-filter: blur(30px) saturate(165%);
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    var(--glass-shadow);
+}
+/* A whisper of light along the top edge, nothing more. */
+.lg-sheen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    168deg,
+    rgba(255, 255, 255, 0.14),
+    rgba(255, 255, 255, 0.02) 42%,
+    transparent 62%
+  );
+}
+[data-theme="dark"] .lg-sheen::before {
+  background: linear-gradient(
+    168deg,
+    rgba(255, 255, 255, 0.06),
+    rgba(255, 255, 255, 0.01) 42%,
+    transparent 62%
+  );
+}
+/* The one press recipe: squeeze to .97 over 150ms on the tactile
+   curve. Smaller targets squeeze further via their own classes. */
+.lg-press {
+  transition: transform 150ms var(--ease), filter 150ms var(--ease);
+}
+.lg-press:active {
+  transform: scale(0.97);
+  filter: brightness(1.05);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lg-press { transition: none; }
+  .lg-press:active { transform: none; }
+}
+
+/* ---- Pearl glass visual refresh (2026-12-02) ----------------------------
+   The user-supplied YueLiao-Glass-UI.zip carried exactly one change over
+   the source package it was built from: an appended "YueLiao — pearl
+   glass visual refresh; CSS only" block in styles.css. That block is
+   applied here, mapped onto this app's token names (--dim = the zip's
+   --muted, --glass-bg / --glass-rim = --glass / --glass-border,
+   --card-shadow = --shadow-card, --ambient = the .app backdrop, the
+   zip's .card / .row / .profile-hero = .vt-card and the settings hero).
+   Visual only: no markup, logic, action or data changes, and every
+   override sits in this one block so it can be lifted out cleanly. */
+:root {
+  --bg: #f5f3ef;
+  --surface-2: #edf0f1;
+  --surface-3: #e1e6e8;
+  --text: #242428;
+  --dim: #62666b;
+  --faint: #9a9da1;
+  --border: #e4e6e3;
+  --accent: #2865a9;
+  --accent-pressed: #1e4f85;
+  /* The zip's nav-indicator tint doubles as the soft accent fill. */
+  --accent-soft: rgba(70, 100, 130, 0.13);
+  --bubble-me: #2865a9;
+  --bubble-them: #edf0f1;
+  --bubble-me-shadow: 0 1px 2px rgba(40, 101, 169, 0.25);
+  --card-border: rgba(255, 255, 255, 0.9);
+  --card-shadow:
+    0 2px 8px rgba(40, 45, 55, 0.06),
+    0 8px 24px rgba(40, 45, 55, 0.05);
+  --dialog-bg: #f5f3ef;
+  --well: #edf0f1;
+  --well-focus: #e1e7e9;
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg-strong: rgba(255, 255, 255, 0.88);
+  --glass-rim: rgba(255, 255, 255, 0.92);
+  --glass-highlight: rgba(255, 255, 255, 0.65);
+  --glass-shadow: 0 6px 20px rgba(35, 40, 50, 0.12);
+  /* Pearl backdrop: pink -> warm white -> mint -> blue, dot grid at
+     12px with the dots at .22 strength (the token bakes the alpha). */
+  --ambient:
+    radial-gradient(rgba(94, 84, 74, 0.22) 1px, transparent 1.4px) 0 0 / 12px 12px,
+    linear-gradient(135deg, #f5ebe9 0%, #f5f3ef 32%, #e8f1ee 62%, #e8edf5 100%);
+}
+[data-theme="dark"] {
+  --accent: #8bbdff;
+  --accent-pressed: #a9cfff;
+  --accent-soft: rgba(139, 189, 255, 0.18);
+  --bubble-me: #285b96;
+  --dim: #aab5c2;
+  --glass-bg: rgba(35, 46, 60, 0.82);
+  --glass-bg-strong: rgba(35, 46, 60, 0.92);
+  --glass-rim: rgba(255, 255, 255, 0.18);
+  --glass-highlight: rgba(255, 255, 255, 0.18);
+  --glass-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  --ambient:
+    radial-gradient(rgba(233, 237, 241, 0.07) 1px, transparent 1.4px) 0 0 / 12px 12px,
+    linear-gradient(118deg, #2b2126 0%, #26302a 26%, #1e2a30 52%, #1d2735 80%, #232233 100%);
+}
+/* Glass material, pearl cut: blur 20px / saturate 125%, one inner
+   highlight plus one outer drop. */
+.lg-glass,
+.lg-glass-strong {
+  -webkit-backdrop-filter: blur(20px) saturate(125%);
+  backdrop-filter: blur(20px) saturate(125%);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.65),
+    0 6px 20px rgba(35, 40, 50, 0.12);
+}
+[data-theme="dark"] .lg-glass,
+[data-theme="dark"] .lg-glass-strong {
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.18),
+    0 6px 20px rgba(0, 0, 0, 0.35);
+}
+/* Light cards go translucent pearl over the ambient; their rows stay
+   transparent (they already are) and press to the zip's ink tint. The
+   settings/profile heroes are .lg-glass, so the glass tokens above
+   give them the same pearl fill and white rim. */
+[data-theme="light"] .vt-card {
+  background: rgba(255, 255, 255, 0.76);
+  border-color: rgba(255, 255, 255, 0.9);
+}
+[data-theme="light"] .vt-card button:active {
+  background-color: rgba(40, 65, 85, 0.06);
+}
+/* Profile heroes (the zip's .profile-hero): a touch denser than the
+   generic glass — .78 fill, full white rim. The attribute hook is the
+   heroes' own 24px radius class — CSS only, no markup change. */
+[data-theme="light"] .lg-glass[class*="rounded-[24px]"] {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: #ffffff;
+}
+/* Black gloss primary, pearl cut: 155deg face, lit inner edge, one drop. */
+.btn-gloss {
+  background: linear-gradient(155deg, #45454e 0%, #29292f 48%, #202026 100%);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.32),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 4px 12px rgba(25, 25, 35, 0.18);
+}
+/* Call-screen glass (the zip's .call-controls .glass): dark pearl over
+   the stage in both themes. The attribute hook is the call screen's
+   own stage class — CSS only, no markup change. */
+div[class*="0b0b10"] .lg-glass,
+div[class*="0b0b10"] .lg-glass-strong {
+  background: rgba(45, 48, 57, 0.76);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Pearl motion: same moves, tightened to the zip's timings. The
+   reduced-motion block above still cancels every animation. */
+@keyframes yl-page-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes yl-msg-in {
+  from { opacity: 0.5; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes yl-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vt-tab-from-right,
+  .vt-tab-from-left {
+    animation: yl-page-in 0.24s var(--ease) backwards;
+  }
+  .lg-press {
+    transition:
+      transform 0.18s var(--ease),
+      filter 0.22s var(--ease);
+  }
+  .vt-tab-icon-active { animation-duration: 0.25s; }
+  .vt-msg-in { animation: yl-msg-in 0.18s var(--ease) both; }
+  /* The toast is the only .vt-pop inside the bottom-28 wrapper. */
+  div[class*="bottom-28"] .vt-pop {
+    animation: yl-fade-in 0.18s var(--ease) both;
+  }
+}
+
+/* ---- Seven-colour low-saturation palette (2026-12-02) -------------------
+   The user's colour board names seven low-saturation colours as the
+   app's main visual palette. Structure, layout, motion, text, strokes,
+   shadows, the #2865a9 accent / own bubble (dark #8bbdff / #285b96),
+   the #edf0f1 other bubble and the blur(20px) saturate(125%) glass all
+   stay exactly as the pearl pass left them — only colour tokens move.
+   The first four colours carry the ambient gradient (already the pearl
+   pass's stops; restated here as named tokens). The last three are
+   small-area accents only, applied through the .tint-* classes below
+   to icon tiles, the tool entries, the AI assistant and empty states —
+   never large fills, never a violet gradient. Dark mode uses the same
+   seven hues pressed down to equal dark values, never the raw light
+   hexes. */
+:root {
+  --c-pearl: #f5f3ef;
+  --c-pink: #f5ebe9;
+  --c-teal: #e8f1ee;
+  --c-glacier: #e8edf5;
+  --c-lavender: #ede9f6;
+  --c-sand: #f6ead9;
+  --c-apricot: #fbece4;
+  /* Translucent glass tints of the three accent colours (+ mist pink
+     for the AI suggestion chips), over the same glass material. */
+  --tint-lavender: rgba(237, 233, 246, 0.78);
+  --tint-sand: rgba(246, 234, 217, 0.82);
+  --tint-apricot: rgba(251, 236, 228, 0.82);
+  --tint-pink: rgba(245, 235, 233, 0.8);
+}
+[data-theme="dark"] {
+  /* The same seven hues at equal dark value. */
+  --c-pearl: #2c2a33;
+  --c-pink: #33262b;
+  --c-teal: #22302a;
+  --c-glacier: #232c3d;
+  --c-lavender: #2e2a3d;
+  --c-sand: #332b21;
+  --c-apricot: #34271f;
+  --tint-lavender: rgba(62, 57, 82, 0.85);
+  --tint-sand: rgba(84, 72, 54, 0.85);
+  --tint-apricot: rgba(88, 66, 54, 0.85);
+  --tint-pink: rgba(80, 62, 62, 0.85);
+  /* Dark ambient rebuilt from the darkened first four colours, same
+     order and dot grid as light. */
+  --ambient:
+    radial-gradient(rgba(233, 237, 241, 0.07) 1px, transparent 1.4px) 0 0 / 12px 12px,
+    linear-gradient(135deg, #33262b 0%, #2c2a33 32%, #22302a 62%, #232c3d 100%);
+}
+/* Pearl white is the card face: light cards take a pearl-tinted glass
+   fill instead of plain white glass (same alpha family as before). */
+[data-theme="light"] .vt-card {
+  background: rgba(245, 243, 239, 0.8);
+}
+/* Small-area accent tints. The [data-theme] prefix keeps them above
+   the .vt-card / .lg-glass-strong fills they sit on; the glass blur
+   itself is untouched, so these read as tinted glass, not flat paint. */
+[data-theme="light"] .tint-lavender,
+[data-theme="dark"] .tint-lavender { background: var(--tint-lavender); }
+[data-theme="light"] .tint-sand,
+[data-theme="dark"] .tint-sand { background: var(--tint-sand); }
+[data-theme="light"] .tint-apricot,
+[data-theme="dark"] .tint-apricot { background: var(--tint-apricot); }
+[data-theme="light"] .tint-pink,
+[data-theme="dark"] .tint-pink { background: var(--tint-pink); }
+
+/* ---- HEAVY Liquid Glass —一眼可见 (2026-12-02, user feedback) ----------
+   Previous pass only recoloured: .vt-card and .vt-dialog had NO
+   backdrop-filter at all and sat at .76–.88 alpha, so they read as
+   solid white and the pastel ambient never showed through. This block
+   is the single source of truth for every glass surface and sits last
+   so it wins over the pearl / seven-colour blocks above:
+   light fill rgba(255,255,255,.55–.68), blur(24px) saturate(160%),
+   1px rim rgba(255,255,255,.85), top inner highlight
+   inset 0 1px 0 rgba(255,255,255,.9) + bottom inner light
+   inset 0 -1px 0 rgba(255,255,255,.25), outer shadow
+   0 8px 24px rgba(40,45,55,.10). Dark: rgba(35,46,60,.68) fill, rim
+   and highlight weakened (.28 / .22) at the same blur/saturate.
+   Applied to: tab bar + sheets + toasts + call chrome (.lg-glass /
+   .lg-glass-strong), every grouped/entry/profile card (.vt-card),
+   bottom drawers (.vt-dialog), composer + tool bars (.glass-bar),
+   quick-call / icon chips (.glass-chip), form wells (.vt-well) and
+   the pastel tints. Chat bubbles stay solid (#2865a9 / #edf0f1) —
+   they do not use any of these classes. No purple gradient. */
+:root {
+  --glass-bg: rgba(255, 255, 255, 0.6);
+  --glass-bg-strong: rgba(255, 255, 255, 0.66);
+  --glass-card-bg: rgba(255, 255, 255, 0.58);
+  --glass-rim: rgba(255, 255, 255, 0.85);
+  --glass-highlight: rgba(255, 255, 255, 0.9);
+  --glass-shadow: 0 8px 24px rgba(40, 45, 55, 0.1);
+  --card-border: rgba(255, 255, 255, 0.85);
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    0 8px 24px rgba(40, 45, 55, 0.1);
+  --dialog-bg: rgba(255, 255, 255, 0.66);
+  --navbar: rgba(255, 255, 255, 0.6);
+  --tint-lavender: rgba(237, 233, 246, 0.55);
+  --tint-sand: rgba(246, 234, 217, 0.58);
+  --tint-apricot: rgba(251, 236, 228, 0.58);
+  --tint-pink: rgba(245, 235, 233, 0.55);
+}
+[data-theme="dark"] {
+  --glass-bg: rgba(35, 46, 60, 0.68);
+  --glass-bg-strong: rgba(35, 46, 60, 0.68);
+  --glass-card-bg: rgba(35, 46, 60, 0.68);
+  --glass-rim: rgba(255, 255, 255, 0.28);
+  --glass-highlight: rgba(255, 255, 255, 0.22);
+  --glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  --card-border: rgba(255, 255, 255, 0.28);
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 8px 24px rgba(0, 0, 0, 0.32);
+  --dialog-bg: rgba(35, 46, 60, 0.68);
+  --navbar: rgba(35, 46, 60, 0.62);
+  --tint-lavender: rgba(62, 57, 82, 0.6);
+  --tint-sand: rgba(84, 72, 54, 0.6);
+  --tint-apricot: rgba(88, 66, 54, 0.6);
+  --tint-pink: rgba(80, 62, 62, 0.6);
+}
+/* Chrome glass: tab bar, sheets' glass heroes, toasts, call chrome. */
+.lg-glass {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    var(--glass-shadow);
+}
+.lg-glass-strong {
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    var(--glass-shadow);
+}
+[data-theme="dark"] .lg-glass,
+[data-theme="dark"] .lg-glass-strong {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 8px 24px rgba(0, 0, 0, 0.32);
+}
+/* Profile heroes keep the generic strong glass — no denser override. */
+[data-theme="light"] .lg-glass[class*="rounded-[24px]"],
+[data-theme="dark"] .lg-glass[class*="rounded-[24px]"] {
+  background: var(--glass-bg-strong);
+  border-color: var(--glass-rim);
+}
+/* Every card is glass now: grouped lists, settings groups, entry
+   cards, search bars, translation rows — the pastel ambient and the
+   dot grid blur through them, tinted by the saturation lift. */
+[data-theme="light"] .vt-card,
+[data-theme="dark"] .vt-card {
+  background: var(--glass-card-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--card-shadow);
+}
+/* Bottom drawers / sheets: glass over the dimmed page behind them. */
+.vt-dialog {
+  background: var(--dialog-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid var(--glass-rim);
+  border-bottom: none;
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    0 -8px 24px rgba(40, 45, 55, 0.12);
+}
+[data-theme="dark"] .vt-dialog {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 -8px 24px rgba(0, 0, 0, 0.4);
+}
+/* Glass bar: chat composer, AI composer, push-page headers — a
+   translucent strip the content behind blurs through. */
+.glass-bar {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+/* Glass chip: quick voice/video call buttons beside avatars, header
+   icon buttons, profile action tiles. Small, round, unmistakably
+   glass: translucent fill, white rim, lit top edge, soft drop. */
+.glass-chip {
+  background: rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    0 4px 12px rgba(40, 45, 55, 0.1);
+}
+[data-theme="dark"] .glass-chip {
+  background: rgba(35, 46, 60, 0.6);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 4px 12px rgba(0, 0, 0, 0.3);
+}
+/* Form wells sit inside glass sheets: translucent themselves so the
+   sheet's glass reads as one layered material, focus ring unchanged. */
+.vt-well {
+  background: rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+[data-theme="dark"] .vt-well {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.vt-well:focus {
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+[data-theme="dark"] .vt-well:focus {
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+/* Segmented track goes translucent glass; its sliding pill stays
+   solid so the selected state keeps its contrast. */
+.glass-track {
+  background: rgba(255, 255, 255, 0.42);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+[data-theme="dark"] .glass-track {
+  background: rgba(35, 46, 60, 0.55);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+/* Pastel tints become tinted glass: lower alpha + the same blur, so
+   the entry tiles and suggestion chips refract what's behind them. */
+[data-theme="light"] .tint-lavender,
+[data-theme="dark"] .tint-lavender,
+[data-theme="light"] .tint-sand,
+[data-theme="dark"] .tint-sand,
+[data-theme="light"] .tint-apricot,
+[data-theme="dark"] .tint-apricot,
+[data-theme="light"] .tint-pink,
+[data-theme="dark"] .tint-pink {
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+[data-theme="dark"] .tint-lavender,
+[data-theme="dark"] .tint-sand,
+[data-theme="dark"] .tint-apricot,
+[data-theme="dark"] .tint-pink {
+  border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+/* Sheen: a clearly visible sweep of light across the top of the
+   tab bar and profile heroes — part of why the eye reads glass. */
+.lg-sheen::before {
+  background: linear-gradient(
+    168deg,
+    rgba(255, 255, 255, 0.5),
+    rgba(255, 255, 255, 0.12) 42%,
+    transparent 65%
+  );
+}
+[data-theme="dark"] .lg-sheen::before {
+  background: linear-gradient(
+    168deg,
+    rgba(255, 255, 255, 0.16),
+    rgba(255, 255, 255, 0.04) 42%,
+    transparent 65%
+  );
+}
+/* Call-screen glass over the dark stage: same heavy recipe, dark
+   fill at .68 so the stage glow refracts through controls, subtitle
+   card, phrase chips, PiP frame and top pills. */
+div[class*="0b0b10"] .lg-glass,
+div[class*="0b0b10"] .lg-glass-strong {
+  background: rgba(35, 38, 48, 0.62);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border-color: rgba(255, 255, 255, 0.32);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.1),
+    0 8px 24px rgba(0, 0, 0, 0.32);
+}
+
+/* ---- HIG layering correction (2026-12-02, Apple Design / iOS 26) -------
+   The heavy pass above broke the core Liquid Glass rule: glass belongs
+   to the FUNCTIONAL layer only — the surfaces that float above content
+   and carry navigation or transient controls: the floating tab bar,
+   toolbars / nav bars, the call control rail, bottom sheets and the
+   long-press menu, toasts, the chat scroll-to-bottom button. The
+   CONTENT layer — lists, grouped cards, profile heroes, search fields,
+   form wells, quick-action tiles, bubbles, text — uses standard
+   materials and solid fills, never glass, and glass never stacks on
+   glass: controls sitting on a glass surface take solid fills with
+   solid / vibrant ink. This block is the single source of truth and
+   sits last so it wins over every block above.
+   Defaults: the Regular glass variant (adaptive, most legible) for
+   chrome; Clear is reserved for controls floating over photo / video
+   (the call stage, whose controls already carry a ≥35% dark backing
+   fill). The seven-colour palette is unchanged — content cards are
+   solid pearl white #F5F3EF family, bubbles stay solid #2865a9 /
+   #edf0f1. Reduced transparency falls back to standard solid material
+   (block at the end). */
+:root {
+  /* Content cards: solid pearl, hairline edge, crisp tactile drop. */
+  --card-bg: #f5f3ef;
+  --card-border: rgba(60, 60, 67, 0.09);
+  --card-shadow:
+    0 1px 2px rgba(23, 33, 43, 0.12),
+    0 3px 4px -2px rgba(23, 33, 43, 0.08);
+  /* Functional glass, Regular variant: translucent enough to refract
+     what scrolls beneath, dense enough to stay legible. */
+  --glass-bg: rgba(255, 255, 255, 0.62);
+  --glass-bg-strong: rgba(255, 255, 255, 0.74);
+  --glass-rim: rgba(255, 255, 255, 0.65);
+  --glass-highlight: rgba(255, 255, 255, 0.55);
+  --glass-shadow: 0 8px 24px rgba(40, 45, 55, 0.12);
+  /* Sheets stay glass (functional layer) at the strong density. */
+  --dialog-bg: rgba(255, 255, 255, 0.74);
+  /* Toolbars / nav bars are functional layer: translucent Regular. */
+  --navbar: rgba(255, 255, 255, 0.68);
+  /* Pastel tints are content fills again: solid, no refraction. */
+  --tint-lavender: #ede9f6;
+  --tint-sand: #f6ead9;
+  --tint-apricot: #fbece4;
+  --tint-pink: #f5ebe9;
+}
+[data-theme="dark"] {
+  --card-bg: #232e3c;
+  --card-border: rgba(130, 141, 153, 0.16);
+  --card-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.5),
+    0 3px 4px -2px rgba(0, 0, 0, 0.4);
+  --glass-bg: rgba(35, 46, 60, 0.66);
+  --glass-bg-strong: rgba(35, 46, 60, 0.78);
+  --glass-rim: rgba(255, 255, 255, 0.24);
+  --glass-highlight: rgba(255, 255, 255, 0.2);
+  --glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
+  --dialog-bg: rgba(35, 46, 60, 0.78);
+  --navbar: rgba(23, 33, 43, 0.68);
+  --tint-lavender: #38334d;
+  --tint-sand: #453a2a;
+  --tint-apricot: #47352a;
+  --tint-pink: #42333a;
+}
+/* Functional glass (tab bar, toast, scroll-to-bottom, call chrome):
+   one layer only, Regular recipe, and it reacts to touch — the
+   specular sheen brightens while pressed (the .lg-press scale on the
+   controls themselves is unchanged). */
+.lg-glass,
+.lg-glass-strong {
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.2),
+    var(--glass-shadow);
+  transition: filter 180ms var(--ease);
+}
+.lg-glass { background: var(--glass-bg); }
+.lg-glass-strong { background: var(--glass-bg-strong); }
+[data-theme="dark"] .lg-glass,
+[data-theme="dark"] .lg-glass-strong {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    var(--glass-shadow);
+}
+.lg-glass:active,
+.lg-glass-strong:active { filter: brightness(1.06); }
+/* Sheen returns to a whisper — one specular sweep, not a frost coat. */
+.lg-sheen::before {
+  background: linear-gradient(
+    168deg,
+    rgba(255, 255, 255, 0.16),
+    rgba(255, 255, 255, 0.03) 42%,
+    transparent 62%
+  );
+}
+[data-theme="dark"] .lg-sheen::before {
+  background: linear-gradient(
+    168deg,
+    rgba(255, 255, 255, 0.07),
+    rgba(255, 255, 255, 0.01) 42%,
+    transparent 62%
+  );
+}
+/* CONTENT cards are solid again: contact cards, settings groups, chat
+   list cards, translation rows, entry cards, the profile overlay card,
+   header icon buttons. No backdrop filter, nothing refracts — the
+   pearl fill, hairline and crisp drop carry the layering. */
+[data-theme] .vt-card {
+  background: var(--card-bg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+}
+/* Bottom sheets stay glass — they are transient functional surfaces
+   floating over a dimmed page — at the Regular strong density, with
+   solid content inside them (wells and rows below). */
+.vt-dialog {
+  background: var(--dialog-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid var(--glass-rim);
+  border-bottom: none;
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 -8px 24px rgba(40, 45, 55, 0.14);
+}
+[data-theme="dark"] .vt-dialog {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 -8px 24px rgba(0, 0, 0, 0.42);
+}
+/* Form wells are content: the standard sunk well again — solid fill,
+   no blur, even inside a glass sheet (no glass on glass). */
+.vt-well {
+  background: var(--well);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid transparent;
+  box-shadow: inset 0 1px 2px rgba(23, 33, 43, 0.05);
+}
+[data-theme="dark"] .vt-well {
+  background: var(--well);
+  border-color: transparent;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+.vt-well:focus {
+  background: var(--well-focus);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+[data-theme="dark"] .vt-well:focus {
+  background: var(--well-focus);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+/* Chips are content-layer controls (quick-call buttons beside avatars,
+   profile action tiles, tool entry icons): standard material — solid
+   surface fill, hairline edge, one crisp drop, solid ink. */
+.glass-chip {
+  background: var(--surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--card-border);
+  box-shadow: 0 1px 2px rgba(23, 33, 43, 0.1);
+}
+[data-theme="dark"] .glass-chip {
+  background: var(--surface-3);
+  border-color: var(--card-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+/* Segmented track is content chrome inside cards: solid well fill;
+   the sliding pill was always solid and stays solid. */
+.glass-track {
+  background: var(--surface-2);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid transparent;
+  box-shadow: inset 0 1px 2px rgba(23, 33, 43, 0.05);
+}
+[data-theme="dark"] .glass-track {
+  background: var(--surface-2);
+  border-color: transparent;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+/* Pastel tints: solid small-area fills (icon tiles, AI suggestion
+   chips, tool entries) — colour only, no glass treatment at all. */
+[data-theme] .tint-lavender { background: var(--tint-lavender); }
+[data-theme] .tint-sand { background: var(--tint-sand); }
+[data-theme] .tint-apricot { background: var(--tint-apricot); }
+[data-theme] .tint-pink { background: var(--tint-pink); }
+[data-theme] .tint-lavender,
+[data-theme] .tint-sand,
+[data-theme] .tint-apricot,
+[data-theme] .tint-pink {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  /* Neutralises the heavy pass's glass rim/highlight on tints; when a
+     tint is combined with .vt-card / .glass-chip the tile simply reads
+     as one flat pastel fill, which is the intent. */
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+/* Composer bars (chat / AI) are toolbars — functional layer — so the
+   glass stays, at the Regular recipe over the content behind them. */
+.glass-bar {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+/* Call stage keeps its Clear-over-video treatment: the .62 dark fill
+   is the ≥35% dark backing HIG requires under Clear controls on
+   bright content. Restated here so this block stays the truth. */
+div[class*="0b0b10"] .lg-glass,
+div[class*="0b0b10"] .lg-glass-strong {
+  background: rgba(35, 38, 48, 0.62);
+  border-color: rgba(255, 255, 255, 0.32);
+}
+/* Tab bar collapse on scroll (iOS 26 minimize): App toggles
+   .vt-tabbar-mini on the nav while the user scrolls down; the capsule
+   shrinks to an icon rail and returns on scroll up or at rest. */
+.vt-tabbar {
+  transition:
+    transform 0.32s var(--ease),
+    opacity 0.32s var(--ease);
+}
+.vt-tabbar-mini {
+  transform: translateY(10px) scale(0.82);
+  opacity: 0.55;
+}
+.vt-tabbar-mini .vt-tab-label {
+  opacity: 0;
+}
+.vt-tab-label {
+  transition: opacity 0.2s var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vt-tabbar { transition: none; }
+  .vt-tabbar-mini { transform: none; opacity: 1; }
+}
+/* Reduced transparency: every glass surface falls back to the
+   standard solid material, exactly as HIG prescribes. The three
+   inline-styled toolbars carry .vt-navbar so they fall back too. */
+@media (prefers-reduced-transparency: reduce) {
+  .lg-glass,
+  .lg-glass-strong,
+  .vt-dialog,
+  .glass-bar,
+  .vt-navbar {
+    background: var(--surface) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  div[class*="0b0b10"] .lg-glass,
+  div[class*="0b0b10"] .lg-glass-strong {
+    background: rgba(35, 38, 48, 0.96) !important;
+  }
+}
+
+/* ---- Detail polish: the cheapness pass (2026-12-02) ---------------------
+   A taste pass over the details that make vibe-coded UI read cheap,
+   following the rules the user collected from working designers.
+   Structure, features, data, the seven-colour palette and the HIG
+   glass layering above are untouched; only detail values move.
+   1. One neutral ramp (Radix-style): every grey in the interface —
+      text, secondary text, wells, borders — is a step of a single
+      12-step neutral scale per theme, defined here and remapped onto
+      the existing tokens. Colour lives only in content and meaning:
+      the #2865a9 accent / own bubble, avatar identity colours, status
+      colours, the pastel ambient and its small tints.
+   2. Every border is a true 0.5px hairline — no 1px strokes anywhere,
+      including the Tailwind border utilities used inline.
+   3. Continuous corners: large containers take the iOS superellipse
+      corner shape where the engine supports it (progressive
+      enhancement — unsupported engines keep the plain radius).
+      Corner-nested pairs were audited to the concentric rule
+      (inner radius = outer radius − gap) in the markup: settings
+      tiles 9→8 inside their 20px cards, the tab capsule and segmented
+      pill are concentric by construction (full-round, inset 6 / 4),
+      the call PiP's video is clipped by its own 22px frame.
+   4. Chinese body text carries letter-spacing 0 (the tracked-wide
+      group-title kickers are gone from the markup). */
+:root {
+  --n-1: #faf9f6;
+  --n-2: #f5f3ef;
+  --n-3: #edece8;
+  --n-4: #e4e2dc;
+  --n-5: #d9d6d0;
+  --n-6: #cfcbc4;
+  --n-7: #bdb9b1;
+  --n-8: #a8a49b;
+  --n-9: #97938b;
+  --n-10: #82807a;
+  --n-11: #63615c;
+  --n-12: #242428;
+  --bg: var(--n-2);
+  --surface-2: var(--n-3);
+  --surface-3: var(--n-4);
+  --border: var(--n-4);
+  --well: var(--n-3);
+  --well-focus: var(--n-4);
+  --dim: var(--n-11);
+  --faint: var(--n-9);
+  --text: var(--n-12);
+  --pastel-ink-dim: var(--n-11);
+}
+[data-theme="dark"] {
+  --n-1: #0d141c;
+  --n-2: #17212b;
+  --n-3: #1d2936;
+  --n-4: #232e3c;
+  --n-5: #2b3a4c;
+  --n-6: #33465c;
+  --n-7: #39485c;
+  --n-8: #5d6d7e;
+  --n-9: #71808f;
+  --n-10: #828d99;
+  --n-11: #aab5c2;
+  --n-12: #e9edf1;
+  --bg: var(--n-2);
+  --surface: var(--n-4);
+  --surface-2: var(--n-3);
+  --surface-3: var(--n-5);
+  --border: var(--n-4);
+  --well: var(--n-1);
+  --dim: var(--n-11);
+  --faint: var(--n-8);
+  --text: var(--n-12);
+  --seg-pill: var(--n-7);
+}
+/* 0.5px hairlines everywhere: component classes first, then the
+   Tailwind border utilities the markup uses inline (composer top
+   rules, sheet cancel buttons, the desktop frame). Unlayered rules
+   win over the utilities layer, so this is the single stroke truth. */
+.vt-bubble-them,
+.vt-dialog,
+.lg-glass,
+.lg-glass-strong,
+.glass-chip,
+.vt-pastel-panel,
+.btn-gloss,
+.vt-well,
+.glass-track,
+[data-theme] .vt-card,
+[data-theme] .tint-lavender,
+[data-theme] .tint-sand,
+[data-theme] .tint-apricot,
+[data-theme] .tint-pink {
+  border-width: 0.5px;
+}
+.border { border-width: 0.5px; }
+.border-t { border-top-width: 0.5px; }
+.border-b { border-bottom-width: 0.5px; }
+.border-x {
+  border-left-width: 0.5px;
+  border-right-width: 0.5px;
+  border-inline-start-width: 0.5px;
+  border-inline-end-width: 0.5px;
+}
+/* The grab handle's ring is a stroke too — 0.5px like the dark one. */
+.vt-grab {
+  box-shadow:
+    0 0 0 0.5px var(--card-border),
+    0 1px 2px rgba(23, 33, 43, 0.14);
+}
+/* Continuous (superellipse) corners on the large containers, so big
+   radii read as iOS continuous corners instead of circular arcs. */
+@supports (corner-shape: squircle) {
+  .vt-card,
+  .vt-dialog,
+  .lg-glass,
+  .lg-glass-strong,
+  .vt-pastel-panel,
+  .btn-gloss,
+  .rounded-3xl,
+  .rounded-2xl,
+  .rounded-xl,
+  [class*="rounded-[28px]"],
+  [class*="rounded-t-[28px]"],
+  [class*="rounded-[24px]"],
+  [class*="rounded-[22px]"],
+  [class*="rounded-[20px]"] {
+    corner-shape: squircle;
+  }
+}
+/* Chinese text is never letterspaced. */
+body {
+  letter-spacing: 0;
+}
+
+/* ---- 夜色 Night theme (2026-12-02, user's “留白事务所” reference) --------
+   A third appearance next to 浅色 (pearl seven-colour) and 深色, and
+   the default: readSettings falls back to "night" when no appearance
+   is stored, and 设置 → 通用 → 外观 offers 跟随系统 / 浅色 / 深色 / 夜色.
+   Cool grey-blue silk, never pure black, no purple: the ambient is a
+   deep blue-grey silk-wave field (#1E2A33 → #26343F) built from large
+   soft radial folds over a diagonal base — no hard colour blocks, no
+   dot grid. The HIG layering is unchanged: content cards are SOLID
+   cool grey (#26343F family), glass stays on the functional layer
+   only (floating tab capsule, toolbars, sheets, long-press menu,
+   toast, call chrome) as translucent cold-grey glass —
+   rgba(230,238,244,.10–.16) fill, rgba(255,255,255,.14) rim, top
+   inner highlight, blur(24px) saturate(160%). Text #E8EEF2 primary /
+   #A9B8C2 secondary; #10181E is the deep ink kept for light chips.
+   Accent #8BBDFF; own bubble #285B96, other bubble #2E3D47; status
+   colours pressed to low saturation. This block sits last so it is
+   the single source of truth for [data-theme="night"]. */
+[data-theme="night"] {
+  color-scheme: dark;
+  /* The same 12-step neutral ramp, cooled to the silk grey-blue. */
+  --n-1: #131d25;
+  --n-2: #1b2833;
+  --n-3: #1e2a33;
+  --n-4: #26343f;
+  --n-5: #2b3d4b;
+  --n-6: #33485c;
+  --n-7: #3d556e;
+  --n-8: #61798c;
+  --n-9: #7e93a3;
+  --n-10: #93a8b8;
+  --n-11: #a9b8c2;
+  --n-12: #e8eef2;
+  --bg: #1e2a33;
+  --surface: #26343f;
+  --surface-2: #22303b;
+  --surface-3: #2e3f4e;
+  --text: #e8eef2;
+  --dim: #a9b8c2;
+  --faint: #7e93a3;
+  --pastel-ink-dim: #a9b8c2;
+  --ink-deep: #10181e;
+  --border: #26343f;
+  --hairline: rgba(169, 184, 194, 0.16);
+  --accent: #8bbdff;
+  --accent-pressed: #a9cfff;
+  --accent-soft: rgba(139, 189, 255, 0.16);
+  /* Status colours at low saturation for the night field. */
+  --green: #7cb98b;
+  --red: #ce7e79;
+  --orange: #d2a468;
+  --bubble-me: #285b96;
+  --bubble-them: #2e3d47;
+  --bubble-border: rgba(255, 255, 255, 0.1);
+  --bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --bubble-me-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  /* Content cards: solid cold grey, fine white edge, black drops. */
+  --card-bg: #26343f;
+  --card-border: rgba(255, 255, 255, 0.12);
+  --card-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.45),
+    0 3px 4px -2px rgba(0, 0, 0, 0.35);
+  /* Functional glass: translucent cold grey over the silk. */
+  --glass-bg: rgba(230, 238, 244, 0.12);
+  --glass-bg-strong: rgba(230, 238, 244, 0.16);
+  --glass-rim: rgba(255, 255, 255, 0.14);
+  --glass-highlight: rgba(255, 255, 255, 0.2);
+  --glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --dialog-bg: rgba(230, 238, 244, 0.14);
+  --navbar: rgba(230, 238, 244, 0.12);
+  --tabbar: rgba(230, 238, 244, 0.12);
+  --well: #18242e;
+  --well-focus: #131e27;
+  --seg-pill: #3d556e;
+  --chat-bg: #1e2a33;
+  --date-pill: rgba(38, 52, 63, 0.88);
+  --sheet-shadow: 0 -6px 8px -4px rgba(0, 0, 0, 0.5);
+  /* Small-area tints cooled to the night neutrals (solid fills). */
+  --tint-lavender: #2c3947;
+  --tint-sand: #33362e;
+  --tint-apricot: #362f2b;
+  --tint-pink: #322e35;
+  --c-pearl: #26343f;
+  --c-pink: #2e3238;
+  --c-teal: #24333b;
+  --c-glacier: #26343f;
+  --c-lavender: #2c3540;
+  --c-sand: #33322b;
+  --c-apricot: #342c28;
+  /* Silk waves: five large, soft radial folds drifting over the
+     #26343F → #1E2A33 diagonal base. Every stop fades to transparent
+     well before its edge, so the field flows with no hard block and
+     no purple anywhere. */
+  --ambient:
+    radial-gradient(130% 55% at 12% -6%, rgba(148, 178, 198, 0.2) 0%, transparent 55%),
+    radial-gradient(90% 50% at 88% 16%, rgba(110, 140, 160, 0.15) 0%, transparent 55%),
+    radial-gradient(150% 65% at 50% 72%, rgba(160, 190, 208, 0.1) 0%, transparent 60%),
+    radial-gradient(110% 55% at 95% 104%, rgba(80, 105, 125, 0.18) 0%, transparent 55%),
+    radial-gradient(100% 45% at 0% 108%, rgba(96, 125, 148, 0.12) 0%, transparent 55%),
+    linear-gradient(158deg, #26343f 0%, #222f3b 42%, #1e2a33 78%, #1b2833 100%);
+}
+/* Night component shadows: black drops and weakened white insets,
+   mirroring the dark theme's rules in the HIG block above. */
+[data-theme="night"] .lg-glass,
+[data-theme="night"] .lg-glass-strong {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    var(--glass-shadow);
+}
+[data-theme="night"] .lg-sheen::before {
+  background: linear-gradient(
+    168deg,
+    rgba(255, 255, 255, 0.07),
+    rgba(255, 255, 255, 0.01) 42%,
+    transparent 62%
+  );
+}
+[data-theme="night"] .vt-dialog {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 -8px 24px rgba(0, 0, 0, 0.42);
+}
+[data-theme="night"] .vt-well {
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+[data-theme="night"] .vt-well:focus {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+[data-theme="night"] .glass-chip {
+  background: var(--surface-3);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+[data-theme="night"] .glass-track {
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+[data-theme="night"] .vt-grab {
+  background: var(--surface-3);
+  box-shadow:
+    0 0 0 0.5px var(--hairline),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+/* ---- 白透 White-translucent light (2026-12-02, user feedback) ----------
+   The user rejected the night default and the HIG correction's solid
+   content cards in light mode: “不白不透光，一点透明感都没有”. Default
+   appearance is 浅色 again (readSettings falls back to "light"; 夜色
+   and 深色 stay selectable in 设置 → 通用 → 外观, tokens untouched).
+   In light mode EVERY surface is translucent white glass over the
+   pearl ambient (珍珠白 #F5F3EF + 雾粉/雾青/冰川蓝 pastel gradient +
+   12px dot grid, unchanged from the pearl pass): cards, groups,
+   profile cards, lists, drawers, the tab capsule, input bars and
+   toolbars — fill rgba(255,255,255,.55–.68),
+   backdrop-filter blur(24px) saturate(160%), white rim
+   rgba(255,255,255,.85) at the standing 0.5px stroke width, top
+   inner highlight inset 0 1px 0 rgba(255,255,255,.9), outer shadow
+   0 8px 24px rgba(40,45,55,.08), radii 20–24px as marked up. No solid
+   white card and no dark solid plane may block the ambient. Text
+   stays #242428 / #62666B for contrast; chat bubbles stay SOLID
+   (#2865A9 own / #EDF0F1 other) and the chat canvas stays solid —
+   bubbles never join the glass. The concentric-radius and 0.5px
+   rules from the detail pass are untouched. This block sits last so
+   it is the single source of truth for [data-theme="light"]. */
+[data-theme="light"] {
+  /* --surface itself goes translucent: every bg-[var(--surface)]
+     utility (standalone sheet buttons, chips, the grab handle)
+     joins the glass instead of painting a solid white block. The
+     segmented pill keeps its own solid --seg-pill token. */
+  --surface: rgba(255, 255, 255, 0.66);
+  --card-bg: rgba(255, 255, 255, 0.58);
+  --card-border: rgba(255, 255, 255, 0.85);
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    0 8px 24px rgba(40, 45, 55, 0.08);
+  --glass-bg: rgba(255, 255, 255, 0.6);
+  --glass-bg-strong: rgba(255, 255, 255, 0.68);
+  --glass-rim: rgba(255, 255, 255, 0.85);
+  --glass-highlight: rgba(255, 255, 255, 0.9);
+  --glass-shadow: 0 8px 24px rgba(40, 45, 55, 0.08);
+  --dialog-bg: rgba(255, 255, 255, 0.66);
+  --navbar: rgba(255, 255, 255, 0.6);
+  /* Pastel tints return to tinted glass at the same recipe. */
+  --tint-lavender: rgba(237, 233, 246, 0.55);
+  --tint-sand: rgba(246, 234, 217, 0.58);
+  --tint-apricot: rgba(251, 236, 228, 0.58);
+  --tint-pink: rgba(245, 235, 233, 0.55);
+}
+/* Cards, groups, profile cards, list cards, entry cards: real
+   backdrop glass — the pastel gradient and dot grid blur through. */
+[data-theme="light"] .vt-card {
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+}
+/* Form wells inside the glass sheets: translucent themselves, so a
+   sheet reads as one layered material; the focus ring is unchanged. */
+[data-theme="light"] .vt-well {
+  background: rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 0.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+[data-theme="light"] .vt-well:focus {
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+/* Quick-call buttons, profile action tiles, entry icon chips. */
+[data-theme="light"] .glass-chip {
+  background: rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 0.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    0 4px 12px rgba(40, 45, 55, 0.08);
+}
+/* Segmented track: translucent glass; the sliding pill stays solid
+   so the selected state keeps its contrast. */
+[data-theme="light"] .glass-track {
+  background: rgba(255, 255, 255, 0.55);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 0.5px solid rgba(255, 255, 255, 0.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+/* Tinted glass for the small-area pastel accents. */
+[data-theme="light"] .tint-lavender,
+[data-theme="light"] .tint-sand,
+[data-theme="light"] .tint-apricot,
+[data-theme="light"] .tint-pink {
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 0.5px solid rgba(255, 255, 255, 0.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+/* Specular sheen at full strength in light mode — the sweep of light
+   across the tab capsule and glass heroes is part of why the eye
+   reads the material as glass. */
+[data-theme="light"] .lg-sheen::before {
+  background: linear-gradient(
+    168deg,
+    rgba(255, 255, 255, 0.5),
+    rgba(255, 255, 255, 0.12) 42%,
+    transparent 65%
+  );
+}
+/* Reduced transparency still falls back to a SOLID material in light
+   mode — the generic fallback paints var(--surface), which is
+   translucent here, so the light surfaces name their solid directly. */
+@media (prefers-reduced-transparency: reduce) {
+  [data-theme="light"] .lg-glass,
+  [data-theme="light"] .lg-glass-strong,
+  [data-theme="light"] .vt-dialog,
+  [data-theme="light"] .glass-bar,
+  [data-theme="light"] .vt-navbar,
+  [data-theme="light"] .vt-card {
+    background: #ffffff !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* ---- Telegram palette, final (2026-12-02, user: “改成和飞机一样的配色”) --
+   Colour only. Structure, features, data, the glass layering (glass
+   stays on the functional layer; light content surfaces keep the
+   white-translucent recipe from the block above), the concentric
+   radii and the 0.5px strokes are all untouched — only colour tokens
+   move, and this block sits last so it is the single colour truth
+   for every theme.
+   Telegram tokens: accent #0088FF, own bubble solid #3390EC.
+   Light: white faces over the clean grouped ground #EFEFF4 (the
+   pastel pearl gradient and dot grid are retired — the ambient is
+   the flat grouped colour, and the translucent white glass now
+   refracts that), secondary text #8E8E93, chat ground #E8ECEF,
+   incoming bubble white.
+   Dark and Night both run the Telegram dark tokens: ground
+   #17212B, surface #232E3C, text #E9EDF1, secondary #828D99, chat
+   ground #0E1621, incoming bubble #182533. The seven pastel hues
+   survive only as the small-area .tint-* icon-tile fills, exactly
+   as before. Default appearance stays 浅色 (white-translucent). */
+:root,
+[data-theme="light"] {
+  --bg: #efeff4;
+  --ambient: #efeff4;
+  --surface-2: #efeff4;
+  --surface-3: #e5e5ea;
+  --text: #000000;
+  --dim: #8e8e93;
+  --faint: #aeaeb2;
+  --pastel-ink-dim: #8e8e93;
+  --border: #e3e3e8;
+  --accent: #0088ff;
+  --accent-pressed: #0070d6;
+  --accent-soft: rgba(0, 136, 255, 0.1);
+  --bubble-me: #3390ec;
+  --bubble-them: #ffffff;
+  --bubble-me-shadow: 0 1px 2px rgba(0, 90, 170, 0.22);
+  --chat-bg: #e8ecef;
+  --well: #efeff4;
+  --well-focus: #e5e5ea;
+}
+[data-theme="dark"] {
+  --bg: #17212b;
+  --ambient: #17212b;
+  --surface: #232e3c;
+  --card-bg: #232e3c;
+  --text: #e9edf1;
+  --dim: #828d99;
+  --pastel-ink-dim: #828d99;
+  --accent: #0088ff;
+  --accent-pressed: #3390ec;
+  --accent-soft: rgba(0, 136, 255, 0.18);
+  --bubble-me: #3390ec;
+  --bubble-them: #182533;
+  --chat-bg: #0e1621;
+}
+[data-theme="night"] {
+  --bg: #17212b;
+  --ambient: #17212b;
+  --surface: #232e3c;
+  --surface-2: #1d2936;
+  --surface-3: #2b3a4c;
+  --text: #e9edf1;
+  --dim: #828d99;
+  --faint: #5d6d7e;
+  --pastel-ink-dim: #828d99;
+  --border: #232e3c;
+  --hairline: rgba(130, 141, 153, 0.24);
+  --accent: #0088ff;
+  --accent-pressed: #3390ec;
+  --accent-soft: rgba(0, 136, 255, 0.18);
+  --green: #34c759;
+  --red: #ff3b30;
+  --orange: #ff9500;
+  --bubble-me: #3390ec;
+  --bubble-them: #182533;
+  --bubble-border: rgba(130, 141, 153, 0.3);
+  --bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --bubble-me-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --card-bg: #232e3c;
+  --card-border: rgba(130, 141, 153, 0.16);
+  --card-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.5),
+    0 3px 4px -2px rgba(0, 0, 0, 0.4);
+  --glass-bg: rgba(35, 46, 60, 0.66);
+  --glass-bg-strong: rgba(35, 46, 60, 0.78);
+  --glass-rim: rgba(255, 255, 255, 0.24);
+  --glass-highlight: rgba(255, 255, 255, 0.2);
+  --glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
+  --dialog-bg: rgba(35, 46, 60, 0.78);
+  --navbar: rgba(23, 33, 43, 0.68);
+  --tabbar: rgba(23, 33, 43, 0.55);
+  --well: #101820;
+  --well-focus: #0b1119;
+  --seg-pill: #39485c;
+  --chat-bg: #0e1621;
+  --date-pill: rgba(35, 46, 60, 0.88);
+}
+
+/* ---- Continuous transition 1 of 10: tab pill stretch (2026-12-02) -------
+   Zachary Zhang《Optimizing Animation》pattern g, the first of the
+   queued ten — the other nine stay untouched. The pill's flight
+   itself is WAAPI-driven from App.tsx (leading edge first, trailing
+   edge follows, scaleY .85 at peak stretch, 430ms on
+   cubic-bezier(.32,.72,0,1), mid-flight taps retarget from the live
+   computed frame). This block owns the CSS side: the pill has no CSS
+   transition anymore (WAAPI is the single driver), the tab buttons
+   ease their contract / expand / yield transforms on the same curve,
+   and the incoming page slides in from the selected tab's side over
+   the same 430ms. Fill stays `backwards` for the stacking-context
+   reason documented at .vt-tab-from-right above. Reduced motion:
+   no stretch, no slide — a ~150ms cross-fade only. */
+.vt-tab-indicator {
+  transition: none;
+  will-change: transform;
+}
+.vt-tab-btn {
+  transition: transform 430ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+@keyframes vt-tab-slide-right {
+  from { opacity: 0; transform: translateX(26px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes vt-tab-slide-left {
+  from { opacity: 0; transform: translateX(-26px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vt-tab-from-right {
+    animation: vt-tab-slide-right 430ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+  }
+  .vt-tab-from-left {
+    animation: vt-tab-slide-left 430ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vt-tab-btn { transition: none; }
+  .vt-tab-from-right,
+  .vt-tab-from-left {
+    animation: vt-fade-in 150ms ease-out backwards;
+  }
+}
+
+/* ---- Continuous transitions 2–10 of 10 (2026-12-02) --------------------
+   The remaining nine Zachary Zhang patterns. Shared rules: transform
+   and opacity only; expand/collapse on cubic-bezier(.32,.72,0,1);
+   old content out in the first 25–35%, new content in after 45–55%
+   (the *late classes below carry those delays); list stagger 25ms;
+   gestures track 1:1 in the components (WAAPI / inline transforms),
+   release decides by velocity. Reduced motion collapses everything
+   here to a ~150ms fade. */
+/* 6 — long-press menu grows out of the pressed element's corner;
+   its items stagger in 25ms apart (delays set inline per item). */
+@keyframes vt-menu-in {
+  from { opacity: 0; transform: scale(0.55); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes vt-menu-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.6); }
+}
+@keyframes vt-menu-item-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.vt-menu-in { animation: vt-menu-in 340ms cubic-bezier(0.32, 0.72, 0, 1) both; }
+.vt-menu-out { animation: vt-menu-out 180ms ease-in both; }
+.vt-menu-item { animation: vt-menu-item-in 280ms cubic-bezier(0.32, 0.72, 0, 1) backwards; }
+/* 4 — chat messages rise from the bottom on entry. */
+@keyframes vt-chat-rise {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.vt-chat-rise { animation: vt-chat-rise 550ms cubic-bezier(0.32, 0.72, 0, 1) backwards; }
+/* 8/9 — page content that may only appear once the expanding card /
+   call stage is mostly open (fade starts past the halfway mark). */
+.vt-content-late { animation: vt-fade-in 300ms ease-out 300ms backwards; }
+.vt-head-late { animation: vt-fade-in 300ms ease-out 130ms backwards; }
+/* 9 — call controls rise from the bottom edge, staggered by delay. */
+@keyframes vt-controls-rise {
+  from { opacity: 0; transform: translateY(26px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.vt-controls-rise { animation: vt-controls-rise 550ms cubic-bezier(0.32, 0.72, 0, 1) backwards; }
+/* 3 — the settings list's title lands in the push header as a back
+   label, sliding in from the left while the page title flies up. */
+@keyframes vt-backlabel-in {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.vt-backlabel-in { animation: vt-backlabel-in 450ms cubic-bezier(0.32, 0.72, 0, 1) 90ms backwards; }
+/* 7 — contacts search: the page header yields (transform only) while
+   the field travels up; the cancel action slides in from the right. */
+@keyframes vt-cancel-in {
+  from { opacity: 0; transform: translateX(10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.vt-cancel-in { animation: vt-cancel-in 320ms cubic-bezier(0.32, 0.72, 0, 1) backwards; }
+.vt-search-head {
+  transition: transform 380ms cubic-bezier(0.32, 0.72, 0, 1), opacity 300ms ease-out;
+}
+.vt-search-field {
+  transition: transform 380ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vt-menu-in, .vt-menu-out, .vt-menu-item, .vt-chat-rise,
+  .vt-content-late, .vt-head-late, .vt-controls-rise,
+  .vt-backlabel-in, .vt-cancel-in {
+    animation: vt-fade-in 150ms ease-out backwards;
+  }
+  .vt-search-head, .vt-search-field { transition: none; }
+}
+
+/* ---- 珍珠白玻璃渐变 Pearl-white glass ambient (2026-12-02, user spec) -----
+   Background only — no layout, control, colour-token or logic change.
+   This block sits last and re-declares ONLY --bg / --ambient (the page
+   canvas every non-call surface paints via background: var(--ambient);
+   the call stage keeps its own inline deep-blue gradient, untouched).
+   Light: base #F4F1ED with soft radial washes in the colours
+   measured from the user's own reference image (not the earlier
+   spec table, not the AI-generated plate) — 粉 #FFEBF1 left,
+   奶油 #FDECEC bottom-left, 薄荷 #E7FBF3 mid, 冰川蓝 #DCEBFE right,
+   淡雾紫 #E5E4FC top-right, and 中心 #E3F7F8 at the centre — each
+   fading to transparent well past its middle so no colour boundary
+   ever forms. The washes are then veiled by a 50% translucent white
+   layer (inside the 40–60% band), so the applied result matches the
+   original plate: pearl white dominant, pink / mint / blue / violet
+   only faintly discernible. On top sits the regular dot grid at ~4%
+   (inside the 3–5% band), 12px pitch.
+   Dark / Night: the same hues deepened into the same hue families
+   at low saturation over a deep blue-grey base (never the light
+   values pasted onto dark), dots in white at 4%, no white veil —
+   a faint dark veil instead, so nothing glares.
+   Flow: STATIC. This block's washes once drifted ±12px via a
+   registered @property animating gradient positions — removed in
+   the motion-perf pass (see the iridescent block below, which
+   supersedes this --ambient anyway): animating a gradient
+   position repaints the whole mesh on every frame under the
+   blur(24px) glass layer. Positions below are the old drift
+   midpoint values, unchanged colours. */
+:root,
+[data-theme="light"] {
+  --bg: #f4f1ed;
+  --ambient:
+    radial-gradient(circle, rgba(71, 76, 86, 0.04) 1px, rgba(71, 76, 86, 0) 1.4px) 0 0 / 12px 12px,
+    linear-gradient(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.5)),
+    radial-gradient(88% 64% at 0% 36%, #ffebf1 0%, rgba(255, 235, 241, 0) 72%),
+    radial-gradient(72% 56% at 10% 102%, #fdecec 0%, rgba(253, 236, 236, 0) 72%),
+    radial-gradient(78% 62% at 42% 30%, #e7fbf3 0%, rgba(231, 251, 243, 0) 74%),
+    radial-gradient(88% 72% at 100% 54%, #dcebfe 0%, rgba(220, 235, 254, 0) 74%),
+    radial-gradient(62% 46% at 90% -2%, #e5e4fc 0%, rgba(229, 228, 252, 0) 72%),
+    radial-gradient(64% 52% at 50% 52%, #e3f7f8 0%, rgba(227, 247, 248, 0) 74%),
+    #f4f1ed;
+}
+[data-theme="dark"],
+[data-theme="night"] {
+  --bg: #171e26;
+  --ambient:
+    radial-gradient(circle, rgba(255, 255, 255, 0.04) 1px, rgba(255, 255, 255, 0) 1.4px) 0 0 / 12px 12px,
+    linear-gradient(rgba(10, 15, 20, 0.32), rgba(10, 15, 20, 0.32)),
+    radial-gradient(88% 64% at 0% 36%, #2e242a 0%, rgba(46, 36, 42, 0) 72%),
+    radial-gradient(72% 56% at 10% 102%, #2c2524 0%, rgba(44, 37, 36, 0) 72%),
+    radial-gradient(78% 62% at 42% 30%, #22302a 0%, rgba(34, 48, 42, 0) 74%),
+    radial-gradient(88% 72% at 100% 54%, #22303f 0%, rgba(34, 48, 63, 0) 74%),
+    radial-gradient(62% 46% at 90% -2%, #292839 0%, rgba(41, 40, 57, 0) 72%),
+    radial-gradient(64% 52% at 50% 52%, #20302f 0%, rgba(32, 48, 47, 0) 74%),
+    #171e26;
+}
+
+/* ---- 珍珠虹彩 Pearlescent Iridescent Mesh Gradient (2026-12-02) ---------
+   Supersedes the pearl-white block above. Visual only — no layout,
+   control, data or logic change. This block sits last and is the
+   single source of truth for --bg / --ambient / --call-ambient and
+   for the functional-layer glass recipe.
+   MESH, not stripes: the ambient is built ONLY from radial
+   gradients — there is no linear-gradient anywhere in it, so no
+   horizontal band or colour boundary can form. Six colour fields
+   (浅粉 left, 奶油黄 bottom-left, 薄荷绿 mid, 冰川蓝 right, 淡紫
+   top-right, 青瓷 centre), each painted TWICE — a brighter core
+   plus a larger, fainter diffuse halo around the same centre — so
+   every field glows outward and feathers into its neighbours at
+   big radii. Above the fields: a localised pearl-white highlight
+   (top-centre, fades out by 72% — a highlight, not a veil; total
+   white softening stays inside the 15–20% band, the old 50% white
+   wash is gone), a warm-white ambient halo across the top, and a
+   three-stop iridescent dispersion sheen （粉 → 绿 → 蓝 at
+   10–14% alpha) that gives the pearl its colour-shift. Colours
+   are the user's measured plate values lifted one step brighter
+   (no grey wash anywhere): cores #FFDCE8 / #FFEFC0 / #D8F7E6 /
+   #CFE4FE / #DDD9FC / #D3F4F6 over base #F4F1ED.
+   Dot grid at the floor: 2.5% alpha, 16px pitch, 1px dots.
+   Flow: STATIC (motion-perf pass, 2026-12-03). The fields and
+   sheen once drifted ±16px / ±10px over 75s / 90s by animating
+   two registered @property values inside the gradient positions.
+   That is a background repaint, not transform/opacity motion:
+   every frame re-rasterised the full mesh underneath the glass
+   layer's backdrop-filter blur(24px), and on the tab pages it
+   also kept every Glisse lens over the marked backdrop
+   repainting — the exact perpetual-repaint loop the call screen
+   already opts out of via data-glisse-refraction="off". The tab
+   pages now get the same treatment: the mesh does not move at
+   all. Colours, stops and positions are untouched — every field
+   sits at its old drift midpoint (the value the animation
+   passed through at rest), so the still frame is identical to
+   the frame the drift used to cross twice per cycle.
+   Dark / Night: the same six hues deepened one family each but
+   kept luminous (rose / amber / emerald / glacier / violet cores
+   at real saturation, not grey), white dots at 2.5%, a pearl
+   highlight at 10% — bright and translucent, never muddy.
+   --call-ambient is the SAME mesh: the call screen's waiting
+   stage (no remote video yet) paints it instead of the old deep
+   blue, and its waiting-state ink adapts via the .call-adapt
+   rules below (dark ink on the light mesh in light theme; the
+   original white ink stays on the dark mesh). Once video covers
+   the stage, none of this is visible. */
+:root,
+[data-theme="light"] {
+  --bg: #f4f1ed;
+  --ambient:
+    radial-gradient(circle, rgba(74, 72, 84, 0.025) 1px, rgba(74, 72, 84, 0) 1.4px) 0 0 / 16px 16px,
+    radial-gradient(55% 40% at 28% 18%, rgba(255, 183, 213, 0.14) 0%, rgba(255, 183, 213, 0) 70%),
+    radial-gradient(50% 38% at 72% 26%, rgba(167, 243, 208, 0.12) 0%, rgba(167, 243, 208, 0) 70%),
+    radial-gradient(60% 45% at 50% 84%, rgba(165, 205, 255, 0.12) 0%, rgba(165, 205, 255, 0) 70%),
+    radial-gradient(48% 36% at 50% 12%, rgba(255, 255, 255, 0.75) 0%, rgba(255, 255, 255, 0) 72%),
+    radial-gradient(115% 58% at 50% -8%, rgba(255, 246, 214, 0.55) 0%, rgba(255, 246, 214, 0) 62%),
+    radial-gradient(95% 72% at 6% 34%, rgba(255, 214, 228, 0.38) 0%, rgba(255, 214, 228, 0) 68%),
+    radial-gradient(68% 52% at 4% 30%, #ffdce8 0%, rgba(255, 220, 232, 0) 72%),
+    radial-gradient(90% 68% at 14% 96%, rgba(255, 238, 186, 0.36) 0%, rgba(255, 238, 186, 0) 68%),
+    radial-gradient(62% 48% at 10% 100%, #ffefc0 0%, rgba(255, 239, 192, 0) 72%),
+    radial-gradient(95% 70% at 44% 34%, rgba(190, 246, 220, 0.34) 0%, rgba(190, 246, 220, 0) 68%),
+    radial-gradient(66% 50% at 42% 30%, #d8f7e6 0%, rgba(216, 247, 230, 0) 72%),
+    radial-gradient(100% 74% at 96% 52%, rgba(191, 219, 254, 0.36) 0%, rgba(191, 219, 254, 0) 68%),
+    radial-gradient(70% 54% at 100% 50%, #cfe4fe 0%, rgba(207, 228, 254, 0) 72%),
+    radial-gradient(80% 55% at 92% 2%, rgba(216, 210, 254, 0.34) 0%, rgba(216, 210, 254, 0) 68%),
+    radial-gradient(55% 40% at 90% -2%, #ddd9fc 0%, rgba(221, 217, 252, 0) 72%),
+    radial-gradient(60% 48% at 50% 55%, rgba(211, 244, 246, 0.5) 0%, rgba(211, 244, 246, 0) 74%),
+    #f4f1ed;
+  --call-ambient: var(--ambient);
+}
+[data-theme="dark"],
+[data-theme="night"] {
+  --bg: #1a2431;
+  --ambient:
+    radial-gradient(circle, rgba(255, 255, 255, 0.025) 1px, rgba(255, 255, 255, 0) 1.4px) 0 0 / 16px 16px,
+    radial-gradient(55% 40% at 28% 18%, rgba(255, 150, 190, 0.1) 0%, rgba(255, 150, 190, 0) 70%),
+    radial-gradient(50% 38% at 72% 26%, rgba(110, 231, 183, 0.09) 0%, rgba(110, 231, 183, 0) 70%),
+    radial-gradient(60% 45% at 50% 84%, rgba(125, 180, 255, 0.1) 0%, rgba(125, 180, 255, 0) 70%),
+    radial-gradient(48% 36% at 50% 12%, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0) 72%),
+    radial-gradient(115% 58% at 50% -8%, rgba(255, 240, 200, 0.07) 0%, rgba(255, 240, 200, 0) 62%),
+    radial-gradient(95% 72% at 6% 34%, rgba(190, 110, 145, 0.2) 0%, rgba(190, 110, 145, 0) 68%),
+    radial-gradient(68% 52% at 4% 30%, #4a3340 0%, rgba(74, 51, 64, 0) 72%),
+    radial-gradient(90% 68% at 14% 96%, rgba(190, 155, 90, 0.16) 0%, rgba(190, 155, 90, 0) 68%),
+    radial-gradient(62% 48% at 10% 100%, #4a4030 0%, rgba(74, 64, 48, 0) 72%),
+    radial-gradient(95% 70% at 44% 34%, rgba(80, 160, 120, 0.18) 0%, rgba(80, 160, 120, 0) 68%),
+    radial-gradient(66% 50% at 42% 30%, #2e4a3a 0%, rgba(46, 74, 58, 0) 72%),
+    radial-gradient(100% 74% at 96% 52%, rgba(90, 135, 190, 0.2) 0%, rgba(90, 135, 190, 0) 68%),
+    radial-gradient(70% 54% at 100% 50%, #2e4258 0%, rgba(46, 66, 88, 0) 72%),
+    radial-gradient(80% 55% at 92% 2%, rgba(130, 115, 200, 0.18) 0%, rgba(130, 115, 200, 0) 68%),
+    radial-gradient(55% 40% at 90% -2%, #3e3a56 0%, rgba(62, 58, 86, 0) 72%),
+    radial-gradient(60% 48% at 50% 55%, rgba(60, 120, 120, 0.22) 0%, rgba(60, 120, 120, 0) 74%),
+    #1a2431;
+  --call-ambient: var(--ambient);
+}
+/* ---- 翻译文字颜色 Translation text colours (2026-12-02) ----------------
+   One pair for the whole app — call captions, voice-translation
+   turns, chat bilingual bubbles and the translation history all
+   read the same two tokens: the translation line in Telegram blue
+   (#0B5FFF), the original line in neutral dark grey (#3A3F45).
+   The light pair is tuned for the pearlescent iridescent mesh and
+   the app's other bright surfaces (the old white caption ink
+   vanished on them); dark / night lift the same hues (#8BBDFF /
+   #C6CDD4) so the pair stays readable on deep surfaces.
+   --tr-halo is the caption outline that keeps the pair legible
+   over moving video as well: a faint white glow in light theme,
+   a soft dark shade in dark themes (the same job there). */
+:root,
+[data-theme="light"] {
+  --tr-text: #0b5fff;
+  --tr-orig: #3a3f45;
+  --tr-halo:
+    0 0 6px rgba(255, 255, 255, 0.85),
+    0 0 16px rgba(255, 255, 255, 0.55),
+    0 1px 3px rgba(255, 255, 255, 0.65);
+}
+[data-theme="dark"],
+[data-theme="night"] {
+  --tr-text: #8bbdff;
+  --tr-orig: #c6cdd4;
+  --tr-halo:
+    0 0 8px rgba(255, 255, 255, 0.16),
+    0 1px 4px rgba(0, 0, 0, 0.85),
+    0 2px 16px rgba(0, 0, 0, 0.6);
+}
+/* Own-message chat bubbles are a saturated blue fill in every
+   theme — a dark surface — so inside them the same token pair
+   takes its bright end (ice-blue translation over white
+   original), exactly as the pair adapts on dark themes. The
+   light pair on that blue would sit at ~1:1 contrast and be
+   unreadable. Bubble fills themselves never change. */
+.vt-bubble-me {
+  --tr-text: #cfe6ff;
+  --tr-orig: #ffffff;
+}
+/* Functional-layer Liquid Glass, iridescent cut: one recipe for the
+   tab capsule, sheets, toasts, toolbars, composer bars and call
+   chrome — blur(24px) saturate(160%) brightness(1.05), a 1px soft
+   highlight edge (outer fine white rim + top inner bright line),
+   and a slight inner shade at the bottom edge so the material has
+   thickness. Content-layer cards keep their existing clean fills;
+   in light mode their translucent white treatment (block above)
+   only gains the same brightness lift. */
+[data-theme] .lg-glass,
+[data-theme] .lg-glass-strong,
+[data-theme] .vt-dialog,
+[data-theme] .glass-bar {
+  -webkit-backdrop-filter: blur(24px) saturate(160%) brightness(1.05);
+  backdrop-filter: blur(24px) saturate(160%) brightness(1.05);
+}
+[data-theme] .lg-glass,
+[data-theme] .lg-glass-strong {
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -10px 18px -14px rgba(40, 45, 55, 0.25),
+    var(--glass-shadow);
+}
+[data-theme="dark"] .lg-glass,
+[data-theme="dark"] .lg-glass-strong,
+[data-theme="night"] .lg-glass,
+[data-theme="night"] .lg-glass-strong {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 -10px 18px -14px rgba(0, 0, 0, 0.5),
+    var(--glass-shadow);
+}
+[data-theme] .vt-dialog {
+  border: 1px solid var(--glass-rim);
+  border-bottom: none;
+}
+[data-theme="light"] .vt-card,
+[data-theme="light"] .vt-well,
+[data-theme="light"] .glass-chip,
+[data-theme="light"] .glass-track,
+[data-theme="light"] .tint-lavender,
+[data-theme="light"] .tint-sand,
+[data-theme="light"] .tint-apricot,
+[data-theme="light"] .tint-pink {
+  -webkit-backdrop-filter: blur(24px) saturate(160%) brightness(1.05);
+  backdrop-filter: blur(24px) saturate(160%) brightness(1.05);
+}
+/* Call waiting state ink (light theme only — the dark mesh keeps
+   the original white ink): elements marked .call-adapt /
+   .call-adapt-dim in CallScreen switch to dark ink with no text
+   shadow while the stage shows the iridescent mesh; the moment
+   video covers the stage the .call-waiting class is gone and
+   every one of them is back to its original white treatment.
+   Control fills, caption feed, PiP and key colours never change. */
+[data-theme="light"] .call-waiting .call-adapt {
+  color: #242428 !important;
+  text-shadow: none !important;
+}
+[data-theme="light"] .call-waiting .call-adapt-dim {
+  color: rgba(36, 36, 40, 0.66) !important;
+  text-shadow: none !important;
+}
+[data-theme="light"] .call-waiting .call-adapt-err {
+  color: #8a1c14 !important;
+  text-shadow: none !important;
+}
+[data-theme="light"] .call-waiting input.call-adapt::placeholder {
+  color: rgba(36, 36, 40, 0.45) !important;
+}
+[data-theme="light"] .call-waiting .call-banner-bg {
+  background: rgba(255, 255, 255, 0.55) !important;
+}
+/* Glass-tone call keys keep their translucent white fill on the
+   light mesh, but their icon ink flips dark like the rest of the
+   waiting ink — white on white glass would vanish. The blue (on)
+   and deep-red (off) keys keep white icons on their saturated
+   fills, exactly as on the dark stage. */
+[data-theme="light"] .call-waiting .call-key[data-tone="glass"] {
+  background: rgba(255, 255, 255, 0.6) !important;
+  color: #242428 !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    0 8px 20px rgba(40, 45, 55, 0.12) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(160%) brightness(1.05) !important;
+  backdrop-filter: blur(24px) saturate(160%) brightness(1.05) !important;
+}
+[data-theme="light"] .call-waiting .call-err-bg {
+  background: rgba(255, 59, 48, 0.12) !important;
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-theme] .lg-glass,
+  [data-theme] .lg-glass-strong,
+  [data-theme] .vt-dialog,
+  [data-theme] .glass-bar {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* ---- Audit fixes (2026-12-02, the 12-item review) -------------------
+   1. Own-bubble contrast: on #3390EC the white original sat at
+      3.3:1 and the ice-blue translation at 2.6:1 — both under the
+      4.5:1 floor for bubble text. The own bubble deepens to
+      #0B54D9 (same Telegram blue family): white reads 6.4:1 and
+      the #CFE6FF translation line 5.0:1. Accent #0088FF and every
+      other token are untouched.
+   2. Secondary text contrast: light --faint was 1.9:1 and --dim
+      2.8:1 on the grouped ground; dark --faint was 2.6:1 on the
+      surface. All four now clear 4.5:1 on their grounds (light
+      dim 5.5 / faint 4.8 on #EFEFF4; dark dim 5.4 / faint ~4.9 on
+      #232E3C).
+   3. 夜色 restored: the Telegram-final block above had remapped
+      [data-theme="night"] onto the plain Telegram dark tokens, so
+      夜色 and 深色 rendered identically. The silk night token set
+      (further up this file) is re-asserted here, last, so night is
+      its own theme again — silk-wave ambient, cold-grey cards,
+      #8BBDFF accent, #285B96 own bubble (white 6.9:1, translation
+      tint 5.6:1), low-saturation status colours. Its --faint lifts
+      one step (#7E93A3 was 4.0:1 on the card; #8FA5B5 is 5.0:1). */
+:root,
+[data-theme="light"] {
+  --dim: #5f5f66;
+  --pastel-ink-dim: #5f5f66;
+  --faint: #68686e;
+  --bubble-me: #0b54d9;
+  --bubble-me-shadow: 0 1px 2px rgba(11, 84, 217, 0.25);
+}
+[data-theme="dark"] {
+  --dim: #93a5b5;
+  --pastel-ink-dim: #93a5b5;
+  --faint: #8ca2b5;
+  --bubble-me: #0b54d9;
+  --bubble-me-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+[data-theme="night"] {
+  color-scheme: dark;
+  --n-1: #131d25;
+  --n-2: #1b2833;
+  --n-3: #1e2a33;
+  --n-4: #26343f;
+  --n-5: #2b3d4b;
+  --n-6: #33485c;
+  --n-7: #3d556e;
+  --n-8: #61798c;
+  --n-9: #7e93a3;
+  --n-10: #93a8b8;
+  --n-11: #a9b8c2;
+  --n-12: #e8eef2;
+  --bg: #1e2a33;
+  --surface: #26343f;
+  --surface-2: #22303b;
+  --surface-3: #2e3f4e;
+  --text: #e8eef2;
+  --dim: #a9b8c2;
+  --faint: #8fa5b5;
+  --pastel-ink-dim: #a9b8c2;
+  --ink-deep: #10181e;
+  --border: #26343f;
+  --hairline: rgba(169, 184, 194, 0.16);
+  --accent: #8bbdff;
+  --accent-pressed: #a9cfff;
+  --accent-soft: rgba(139, 189, 255, 0.16);
+  --green: #7cb98b;
+  --red: #ce7e79;
+  --orange: #d2a468;
+  --bubble-me: #285b96;
+  --bubble-them: #2e3d47;
+  --bubble-border: rgba(255, 255, 255, 0.1);
+  --bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --bubble-me-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --card-bg: #26343f;
+  --card-border: rgba(255, 255, 255, 0.12);
+  --card-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.45),
+    0 3px 4px -2px rgba(0, 0, 0, 0.35);
+  --glass-bg: rgba(230, 238, 244, 0.12);
+  --glass-bg-strong: rgba(230, 238, 244, 0.16);
+  --glass-rim: rgba(255, 255, 255, 0.14);
+  --glass-highlight: rgba(255, 255, 255, 0.2);
+  --glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --dialog-bg: rgba(230, 238, 244, 0.14);
+  --navbar: rgba(230, 238, 244, 0.12);
+  --tabbar: rgba(230, 238, 244, 0.12);
+  --well: #18242e;
+  --well-focus: #131e27;
+  --seg-pill: #3d556e;
+  --chat-bg: #1e2a33;
+  --date-pill: rgba(38, 52, 63, 0.88);
+  --sheet-shadow: 0 -6px 8px -4px rgba(0, 0, 0, 0.5);
+  --tint-lavender: #2c3947;
+  --tint-sand: #33362e;
+  --tint-apricot: #362f2b;
+  --tint-pink: #322e35;
+  --c-pearl: #26343f;
+  --c-pink: #2e3238;
+  --c-teal: #24333b;
+  --c-glacier: #26343f;
+  --c-lavender: #2c3540;
+  --c-sand: #33322b;
+  --c-apricot: #342c28;
+  --ambient:
+    radial-gradient(130% 55% at 12% -6%, rgba(148, 178, 198, 0.2) 0%, transparent 55%),
+    radial-gradient(90% 50% at 88% 16%, rgba(110, 140, 160, 0.15) 0%, transparent 55%),
+    radial-gradient(150% 65% at 50% 72%, rgba(160, 190, 208, 0.1) 0%, transparent 60%),
+    radial-gradient(110% 55% at 95% 104%, rgba(80, 105, 125, 0.18) 0%, transparent 55%),
+    radial-gradient(100% 45% at 0% 108%, rgba(96, 125, 148, 0.12) 0%, transparent 55%),
+    linear-gradient(158deg, #26343f 0%, #222f3b 42%, #1e2a33 78%, #1b2833 100%);
+  --call-ambient: var(--ambient);
+}
+
+/* ---- Glisse Liquid Glass (2026-12-02, user request) ---------------------
+   The functional layer's glass implementation is now Glisse (npm
+   `glisse`, 0kzh/glisse): the bottom tab bar is its TabBar, every
+   switch (settings + the call screen's 实时翻译) is its Switch, the
+   call control keys and the glass controls inside sheets / overlays
+   are its Button / Glass. Nothing else changes: the pearlescent
+   ambient, colours, layout, type sizes, features and data are all
+   untouched, and glass still appears ONLY where it already did —
+   content surfaces (.vt-card, bubbles, wells, chips) keep their
+   existing solid / legacy treatments below this block's scope.
+   The ambient layers carry data-glisse-backdrop (App root, call
+   stage, incoming stage), so in Chromium the glass genuinely
+   refracts the pearl mesh behind it; Safari / Firefox keep Glisse's
+   own frost + rim-light fallback, exactly as the library ships it.
+   TUNING: one place, Glisse's four variables only, set once for the
+   whole family — bend (refraction strength), dispersion (rim
+   colour split), blur (frost depth), rim-shine (edge light). */
+:root,
+[data-theme] {
+  --lg-glass-bend: 2;
+  --lg-glass-dispersion: 0.6;
+  --lg-blur: 14px;
+  --lg-rim-shine: 0.3;
+}
+/* Glisse ships light + dark palettes keyed to [data-theme="dark"];
+   the app's 夜色 is a dark theme too, so it takes the same dark
+   glass palette (values are Glisse's own dark set, unmodified). */
+[data-theme="night"] {
+  --lg-foreground: rgb(255 255 255);
+  --lg-muted: rgb(235 235 245 / 0.6);
+  --lg-glass: rgb(40 40 40 / 0.62);
+  --lg-glass-active: rgb(70 70 70 / 0.62);
+  --lg-glass-clear: rgb(255 255 255 / 0.12);
+  --lg-glass-clear-active: rgb(255 255 255 / 0.24);
+  --lg-edge: rgb(255 255 255 / 0.08);
+  --lg-drop: transparent;
+  --lg-selection: rgb(255 255 255 / 0.145);
+  --lg-tab-selection: transparent;
+  --lg-tab-well: rgb(0 0 0 / 0.25);
+  --lg-tab-vivid: #fff 18%;
+  --lg-lens: rgb(255 255 255 / 0.055);
+  --lg-lens-drop: transparent;
+  --lg-segment-track: transparent;
+  --lg-segment-thumb: rgb(235 235 245 / 0.3);
+  --lg-segment-label: rgb(255 255 255);
+  --lg-segment-lens: transparent;
+  --lg-surface: rgb(28 28 31 / 0.86);
+  --lg-surface-edge: rgb(255 255 255 / 0.13);
+  --lg-shadow: rgb(0 0 0 / 0.38);
+  --lg-highlight: rgb(235 235 245 / 0.13);
+  --lg-hover: rgb(255 255 255 / 0.1);
+  --lg-separator: rgb(235 235 245 / 0.16);
+  --lg-destructive: #ff4245;
+  --lg-track: rgb(235 235 245 / 0.3);
+  --lg-rail: rgb(255 255 255 / 0.1);
+  --lg-within: rgb(255 255 255 / 0.09);
+  --lg-within-active: rgb(255 255 255 / 0.17);
+  --lg-on: #30d158;
+  --lg-fill: #0091ff;
+  --lg-ring: rgb(255 255 255 / 0.5);
+  --lg-lens-shine: 1;
+  --lg-field-glass: rgb(110 110 110 / 0.35);
+  --lg-field-glass-active: rgb(150 150 150 / 0.4);
+  --lg-field-saturate: 1.7;
+  --lg-field-gain: 1.1;
+  --lg-field-shine: 0.27;
+  --lg-field-outline: rgb(0 0 0 / 0.2);
+  --lg-field-shade: rgb(0 0 0 / 0.2);
+  --lg-field-inner: transparent;
+}
+/* Cascade reconciliation: Glisse injects its stylesheet FIRST in
+   <head>, so this file wins ties — and the legacy .lg-glass blocks
+   above would otherwise flatten Glisse's own material (they reset
+   background-image and backdrop-filter, which carry the rim and
+   the refraction filter). For elements Glisse itself renders —
+   recognised by its companion classes (.lg-button, .lg-tab-bar-
+   glass, .lg-tab-lens) or the .glisse-surface marker passed to its
+   Glass primitive — Glisse's material is restored verbatim from
+   its own variables. Legacy .lg-glass elements no longer exist in
+   the markup; every former one is a Glisse component now. */
+[data-theme] .lg-glass.lg-tab-bar-glass {
+  position: absolute;
+  inset: 0;
+}
+[data-theme] .lg-glass.lg-button,
+[data-theme] .lg-glass.lg-tab-bar-glass,
+[data-theme] .lg-glass.glisse-surface {
+  background-color: var(--lg-glass);
+  background-image: var(--lg-rim, none);
+  background-size: 100% 100%;
+  -webkit-backdrop-filter: blur(var(--lg-blur, 14px))
+    var(--lg-filter, brightness(var(--lg-gain, 1)) saturate(var(--lg-saturate, 1.5)));
+  backdrop-filter: blur(var(--lg-blur, 14px))
+    var(--lg-filter, brightness(var(--lg-gain, 1)) saturate(var(--lg-saturate, 1.5)));
+  border: 0 solid transparent;
+  box-shadow:
+    inset 0 0 0 0.5px var(--lg-edge),
+    0 1px 3px var(--lg-drop);
+  corner-shape: round;
+}
+[data-theme] .lg-glass.lg-button[data-rim],
+[data-theme] .lg-glass.lg-tab-bar-glass[data-rim] {
+  box-shadow:
+    inset 0 4px 10px var(--lg-field-inner),
+    0 0 0 0.5px var(--lg-field-outline),
+    1.5px 0 0 -0.5px var(--lg-field-shade),
+    -1.5px 0 0 -0.5px var(--lg-field-shade),
+    0 1px 3px var(--lg-drop);
+}
+/* The tab lens is transparent at rest by design (its selection
+   tint lives in ::before); the legacy blocks must not fill it. */
+[data-theme] .lg-glass.lg-tab-lens {
+  position: absolute;
+  background-color: transparent;
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0 solid transparent;
+  box-shadow: 0 calc(7px / var(--lg-lift-y, 1)) calc(11px / var(--lg-lift-y, 1))
+    color-mix(in srgb, var(--lg-lens-drop) calc(var(--lg-lift, 0) * 100%), transparent);
+  corner-shape: round;
+}
+/* Clear glass (over video / the call stage): Glisse's clear tint. */
+[data-theme] .lg-glass.glisse-surface[data-variant="clear"] {
+  background-color: var(--lg-glass-clear);
+}
+/* Sheets float higher than a 1px drop reads: the Glisse material
+   keeps the sheet's own upward shadow so the drawer still lifts
+   off the dimmed page behind it. */
+[data-theme] .vt-dialog.lg-glass.glisse-surface {
+  position: absolute;
+  box-shadow:
+    inset 0 0 0 0.5px var(--lg-edge),
+    0 -8px 24px rgba(40, 45, 55, 0.14);
+}
+.lg-button.glisse-abs {
+  position: absolute;
+}
+[data-theme="dark"] .vt-dialog.lg-glass.glisse-surface,
+[data-theme="night"] .vt-dialog.lg-glass.glisse-surface {
+  box-shadow:
+    inset 0 0 0 0.5px var(--lg-edge),
+    0 -8px 24px rgba(0, 0, 0, 0.42);
+}
+/* Glisse controls keep their own geometry: the base layer's 2rem
+   min-height for buttons must not stretch a 26px switch or a 28px
+   button, and the tab bar keeps the app's type sizes (12px labels,
+   23px icons) instead of the component's 10px / 26px defaults —
+   sizes are the app's, the glass is Glisse's. */
+.lg-button,
+.lg-tab,
+.lg-switch {
+  min-height: 0;
+}
+.lg-tab-bar[data-icons] .lg-tab,
+.lg-tab-bar[data-icons] .lg-tab-copy {
+  font-size: 12px;
+  line-height: 16px;
+}
+.lg-tab-bar[data-icons] .lg-tab-icon > svg {
+  width: 23px;
+  height: 23px;
+}
+/* The tab bar keeps the footprint and selection colour it had
+   before Glisse: the capsule spans the same width as the old
+   hand-rolled bar (four 82px slots + insets at phone width, 66px
+   slots on narrow phones, 90px in the full 430px column) and the
+   selection lens is filled with the app's own accent-soft blue
+   instead of Glisse's neutral grey. Only the glass and the moving
+   lens are Glisse's; the layout and colour stay the app's. */
+.vt-tabbar .lg-tab-bar {
+  --lg-selection: var(--accent-soft);
+  --lg-tab-selection: var(--accent-soft);
+  --lg-tab-width: 82px;
+  --lg-tab-height: 58px;
+}
+@media (max-width: 360px) {
+  .vt-tabbar .lg-tab-bar {
+    --lg-tab-width: 66px;
+  }
+}
+@media (min-width: 431px) {
+  .vt-tabbar .lg-tab-bar {
+    --lg-tab-width: 90px;
+  }
+}
+.lg-button.glisse-keep-type {
+  font-size: 13px;
+}
+/* The 64px call keys are Glisse Buttons at the app's key size;
+   their icons keep the app's 26px instead of the button's 20px. */
+.call-key.lg-button > svg {
+  width: 26px;
+  height: 26px;
+}
+/* Call-key ink: white over the dark stage / video, dark over the
+   bright waiting mesh — the same adaptation the legacy glass key
+   had via .call-waiting .call-key[data-tone="glass"]. */
+.call-key.lg-button {
+  color: #ffffff;
+}
+[data-theme="light"] .call-waiting .call-key.lg-button {
+  color: #242428;
+}
+/* Reduced transparency: Glisse surfaces fall back to the standard
+   solid material, same as every other glass surface in the app. */
+@media (prefers-reduced-transparency: reduce) {
+  .lg-tab-bar,
+  .lg-button,
+  .lg-glass.glisse-surface,
+  .lg-switch {
+    background: var(--surface) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* AI Canvas Line icons: one stroke width across the whole app.
+   The set reads --aic-icon-stroke; 1.8 keeps the app's established
+   fine-line weight the hand-drawn set drew at. */
+[data-theme] {
+  --aic-icon-stroke: 1.8;
+}
+
+/* ---- 03 ceiling pass: Apple / Vercel grade refinement (2026-12-03) -----
+   Directive 03 (推倒重来 · 拉高审美天花板), applied as one final
+   system block so every page and sheet inherits it at once. The
+   identity is untouched — pearlescent iridescent mesh, Telegram
+   blue, split-side bilingual captions — and the layering rules from
+   the HIG / Glisse blocks above all stand. Four moves:
+   1. NO GRADIENTS ON CONTROLS, enforced: the black primary button
+      (.btn-gloss) was the last control still wearing a colour
+      gradient (155deg #45454e → #202026). It is now a SOLID ink
+      face (#17171D); the lit top edge survives as an inset shadow
+      only — a highlight, not a colour ramp. The mesh background
+      keeps its gradients (it is the identity, exempt by the brief);
+      glass sheens are specular light, not colour fills.
+   2. ELEVATION, light theme: the card / glass / dialog shadows
+      tighten from a long soft wash to a crisper two-stop fall —
+      a 1px contact shade plus a short ambient — the Vercel /
+      App Store card read: present, never foggy. Dark and night
+      keep their user-tuned values.
+   3. TEXT SELECTION + CARET take the accent; scrollbars go thin
+      and quiet so desktop widths read as finished chrome, not
+      browser default.
+   4. Row press tint extended to dark / night cards (light already
+      had it from the pearl pass). */
+.btn-gloss {
+  background: #17171d;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.5),
+    0 1px 2px rgba(20, 18, 24, 0.2),
+    0 10px 24px -12px rgba(20, 18, 24, 0.35);
+}
+.btn-gloss:disabled {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 1px 2px rgba(20, 18, 24, 0.14);
+}
+:root,
+[data-theme="light"] {
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    0 1px 2px rgba(31, 38, 48, 0.05),
+    0 10px 24px -12px rgba(31, 38, 48, 0.14);
+  --glass-shadow:
+    0 1px 2px rgba(31, 38, 48, 0.05),
+    0 10px 24px -12px rgba(31, 38, 48, 0.14);
+  --dialog-shadow:
+    0 -1px 0 rgba(60, 60, 67, 0.08),
+    0 -6px 8px -4px rgba(31, 38, 48, 0.12),
+    0 -20px 36px -20px rgba(31, 38, 48, 0.22);
+}
+::selection {
+  background: rgba(0, 136, 255, 0.22);
+}
+[data-theme="dark"] ::selection,
+[data-theme="night"] ::selection {
+  background: rgba(0, 136, 255, 0.38);
+}
+input,
+textarea {
+  caret-color: var(--accent);
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 124, 132, 0.45) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(120, 124, 132, 0.4);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+[data-theme="dark"] .vt-card button:active,
+[data-theme="night"] .vt-card button:active {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+/* ============================================================
+   06 · Reading typography + state surfaces (final block — the
+   single source of truth for long-form reading rhythm).
+   Chinese prose reads by line height and air, not by rules and
+   boxes: long-form text （隐私条款 / 常见问题 / 关于 / 规范说明 /
+   诊断建议） takes .vt-read at 1.78 with paragraph rhythm, so a
+   page of Chinese settles into quiet, even columns. UI chrome
+   keeps the @theme token line heights (17/27 · 13/20 · 12/16).
+   line-break: strict applies proper CJK kinsoku so punctuation
+   never starts a line. */
+body {
+  line-break: strict;
+}
+.vt-read {
+  line-height: 1.78;
+}
+.vt-read li + li {
+  margin-top: 0.3em;
+}
+
+/* ============================================================
+   07 · Aha moments — the milestone toast (first connected call,
+   first successful translation, first contact). Restrained by
+   design: no modal, no confetti, nothing that interrupts. The
+   pill rises a touch further than the plain toast, a single
+   soft halo ring breathes out once behind it (transform +
+   opacity only, on the page curve), and the sparkle glyph
+   settles with one small turn. It stays a few seconds longer
+   than a plain toast, then leaves on its own. Reduced motion:
+   the whole thing degrades to a ~150ms fade, halo and twinkle
+   gone. */
+@keyframes vt-aha-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes vt-aha-halo {
+  from { opacity: 0.55; transform: scale(0.96); }
+  to { opacity: 0; transform: scale(1.12); }
+}
+@keyframes vt-aha-twinkle {
+  0% { transform: scale(0.6) rotate(-14deg); opacity: 0; }
+  55% { transform: scale(1.18) rotate(6deg); opacity: 1; }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+.vt-aha-in { animation: vt-aha-in 0.45s cubic-bezier(0.32, 0.72, 0, 1) both; }
+.vt-aha-halo {
+  animation: vt-aha-halo 1.1s cubic-bezier(0.32, 0.72, 0, 1) 0.12s both;
+}
+.vt-aha-twinkle { animation: vt-aha-twinkle 0.6s var(--ease) 0.1s both; }
+@media (prefers-reduced-motion: reduce) {
+  .vt-aha-in { animation: vt-fade-in 0.15s ease-out both; }
+  .vt-aha-halo, .vt-aha-twinkle { animation: none; }
+}
+/* The first-call line inside the post-call wrap-up sheet fades
+   up once, a beat after the sheet itself has settled. */
+@keyframes vt-aha-line-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.vt-aha-line { animation: vt-aha-line-in 0.5s var(--ease) 0.35s both; }
+@media (prefers-reduced-motion: reduce) {
+  .vt-aha-line { animation: vt-fade-in 0.15s ease-out both; }
+}
+
+/* --- Space-container layout rules (ported from @hatch/space-sdk styles.css) ---
+   The SDK's styles.css used to supply these via a side-effect import in
+   `@hatch/space-sdk/client`. The standalone app carries them here instead so
+   `.hatch-space-root[data-hatch-space-root]` keeps its mobile safe-area
+   insets, viewport sizing, and fixed-root layout. One deliberate omission:
+   the SDK's `:root { color-scheme: light dark }` is NOT copied — this file
+   already owns `color-scheme` per theme above, and the SDK rule would
+   override it. Everything else is verbatim from the SDK. */
+
+:root {
+  /* Defaults for the tailwindcss-safe-area variables so the app can use
+     `var(--twsa-safe-area-inset-*)` regardless of whether the Tailwind
+     plugin is imported. The plugin's own definitions (which carry platform
+     shims, e.g. for Android) win via later cascade order when loaded. */
+  --twsa-safe-area-inset-top: env(safe-area-inset-top, 0px);
+  --twsa-safe-area-inset-right: env(safe-area-inset-right, 0px);
+  --twsa-safe-area-inset-bottom: env(safe-area-inset-bottom, 0px);
+  --twsa-safe-area-inset-left: env(safe-area-inset-left, 0px);
+}
+
+html,
+[data-generated-space-root] {
+  height: 100%;
+  min-height: 100%;
+}
+
+/* The Muse apps inject an unlayered `img, video, canvas { height: auto }`,
+ * which beats every Tailwind height utility because those live in a cascade
+ * layer. `revert-layer` hands the height back to the layers. `html img`
+ * (0,0,2) outranks the apps' `img` (0,0,1) wherever it is injected, and still
+ * loses to a Space's own unlayered class rules (0,1,0). */
+html img,
+html video,
+html canvas {
+  height: revert-layer;
+}
+
+[data-generated-space-root] {
+  inset: 0;
+  overflow: auto;
+  position: fixed;
+  scrollbar-width: none;
+}
+
+.hatch-space-root[data-hatch-space-root] {
+  --hatch-space-bottom-padding: calc(
+    var(--bottom-padding, 0px) + env(safe-area-inset-bottom, 0px)
+  );
+  box-sizing: border-box;
+  min-height: calc(
+    100% + var(--header-height, 0px) + var(--hatch-space-bottom-padding)
+  );
+  min-height: calc(
+    100dvh + var(--header-height, 0px) + var(--hatch-space-bottom-padding)
+  );
+  padding-top: var(--header-height, 0px);
+  padding-bottom: var(--hatch-space-bottom-padding);
+  background: var(--bg, #f4f7fb);
+  color: var(--text, #0f172a);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-hatch-host-theme][data-hatch-color-scheme="light"])
+    .hatch-space-root[data-hatch-space-root] {
+    background: var(--bg, #0c111b);
+    color: var(--text, #e5eef9);
+  }
+}
+
+:root[data-hatch-host-theme][data-hatch-color-scheme="dark"]
+  .hatch-space-root[data-hatch-space-root] {
+  background: var(--bg, #0c111b);
+  color: var(--text, #e5eef9);
+}
+
+[data-generated-space-root]::-webkit-scrollbar {
+  display: none;
+}

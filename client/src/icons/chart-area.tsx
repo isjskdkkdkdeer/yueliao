@@ -1,0 +1,5 @@
+// AI Canvas Line icon (aicanvas.me). Free under the AI Canvas Premium License; keep this notice.
+import { createIcon } from './IconBase'
+
+export const ChartArea = /* @__PURE__ */ createIcon("chart-area", "line", [["path",{"d":"M3 3L3 17C3 18.886 3 19.828 3.586 20.414C4.172 21 5.114 21 7 21L21 21"}],["path",{"d":"M7 15L7 13.828C7 13.42 7 13.215 7.076 13.032C7.152 12.848 7.297 12.703 7.586 12.414L9.586 10.414C10.252 9.748 10.586 9.414 11 9.414C11.414 9.414 11.748 9.748 12.414 10.414L12.586 10.586C13.252 11.252 13.586 11.586 14 11.586C14.414 11.586 14.748 11.252 15.414 10.586L17 9C18.277 7.723 18.915 7.085 19.458 7.31C20 7.534 20 8.437 20 10.243L20 15C20 15.943 20 16.414 19.707 16.707C19.414 17 18.943 17 18 17L9 17C8.057 17 7.586 17 7.293 16.707C7 16.414 7 15.943 7 15Z"}]])
+export const ChartAreaIcon = ChartArea

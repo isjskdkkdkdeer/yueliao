@@ -1,0 +1,5 @@
+// AI Canvas Line icon (aicanvas.me). Free under the AI Canvas Premium License; keep this notice.
+import { createIcon } from './IconBase'
+
+export const SquareArrowLeft = /* @__PURE__ */ createIcon("square-arrow-left", "line", [["path",{"d":"M12 4C15.771 4 17.657 4 18.828 5.172C20 6.343 20 8.229 20 12C20 15.771 20 17.657 18.828 18.828C17.657 20 15.771 20 12 20C8.229 20 6.343 20 5.172 18.828C4 17.657 4 15.771 4 12C4 8.229 4 6.343 5.172 5.172C6.343 4 8.229 4 12 4Z"}],["path",{"d":"M16 12L8 12M12 16L8 12L12 8"}]])
+export const SquareArrowLeftIcon = SquareArrowLeft

@@ -1,0 +1,127 @@
+# VERIFY.md — verification record for this source package
+
+Verified on 2026-12-03 (Asia/Ho_Chi_Minh) on the build machine.
+Environment: Node v24.22.1, npm 10.9.4. No provider keys were set
+(`RESEND_API_KEY`, `DEEPGRAM_API_KEY`, `GROQ_API_KEY`, `ZHIPU_API_KEY`,
+`OPENROUTER_API_KEY` all unset), so every keyed channel ran in its
+honest "未配置" state and translation/assistant used the labelled
+no-key demo fallback (see §7).
+
+## 1. Install
+
+```bash
+npm run install:all
+```
+
+Result: **PASS** — `up to date`, client + server dependencies installed
+(no errors).
+
+## 2. Typecheck
+
+```bash
+npm run typecheck
+```
+
+Result: **PASS** — `tsc --noEmit` for client and server, zero errors.
+
+## 3. Build
+
+```bash
+npm run build
+```
+
+Result: **PASS**
+- Client: `vite build`, `✓ 152 modules transformed`, `✓ built in 4.97s`;
+  `dist/index.html 0.78 kB`, JS `1,346.19 kB` (gzip 382.51 kB),
+  CSS `81.22 kB` (chunk-size warning only: one chunk > 500 kB).
+- Server: `tsc -p tsconfig.json`, exit 0, `server/dist/host.js` emitted.
+
+## 4. Server + smoke test
+
+```bash
+PORT=3102 DB_PATH=/tmp/yueliao-final/test.db node server/dist/host.js
+node server/src/smoke.mjs http://localhost:3102
+```
+
+Result: **PASS — SMOKE: ALL PASS** (14/14)
+
+```
+PASS health: ok
+PASS list contacts (empty on fresh DB): 0 contacts
+PASS create contact: id=1
+PASS get or create conversation: conversation id=1
+PASS send message (demo translation expected without key): translation=Xin chào
+PASS list messages: 1 message, translation=Xin chào
+PASS translate text: Cảm ơn
+PASS list calls (empty): 0 calls
+PASS log a call: call id=1 duration=42s
+PASS settings + profile ID (no credential fields): VT113437524
+PASS STT status (deepgram/groq unconfigured): active=none
+PASS service status (system TTS, no azure fields): tts.mode=system, no azure fields
+PASS livekit status (unconfigured): configured=false
+PASS cleanup smoke contact: deleted
+SMOKE: ALL PASS
+```
+
+Also verified in the same run: `GET /api/health` → `{"ok":true}`;
+`GET /` → 200 serving the built SPA. (An earlier server-worker run on
+port 3101 produced the same 14/14 with account ID VT608258532 — the ID
+is generated per fresh database, as designed.)
+
+## 5. Sync check — repo vs live artifact (v63, 2026-12-03)
+
+`diff` of the staged tree against the live artifact source
+(`~/workspace/ts-spaces/zhong-yue-shi-pin-tong-hua-fan-yi-app/`):
+
+- `DATA-PLAN.md`, `drizzle/` (0001–0013 + journal), `server/src/schema.ts`,
+  `client/src/mic.ts` — **byte-identical**.
+- `client/src/CallScreen.tsx`, `App.tsx`, `ChatRoom.tsx`, `ai.tsx`,
+  `pages.tsx`, `settings.tsx`, `deepgram.ts`, `main.tsx` — differ by
+  **one import line each** (SDK import → local `./rpc` / `./fields.generated`).
+- `server/src/actions.ts`, `privileged.ts` — differ by **import
+  specifiers only** (`@hatch/space-sdk` → `./sdk.js`,
+  `@space/privileged` → `./privileged.contract.js`).
+- Subtitle-gate fix (v63) present in the staged copy, confirmed by grep:
+  `client/src/mic.ts:183` `export class MicGateMonitor {`;
+  `client/src/CallScreen.tsx:12` import, `:1908`
+  `const gateMon = new MicGateMonitor();`, `:1945`
+  `gateMon.takeUtteranceVoiced()`, `:1955` `gateMon.isVoiced()`;
+  `DATA-PLAN.md:436` records fix 5 (MicGateMonitor + interim-confidence
+  sentinel semantics).
+
+## 6. Secret scan
+
+Whole staged tree excluding `node_modules/` and `dist/`:
+
+- Key patterns (`gsk_…`, `sk-proj-…`, `sk-…`, `re_…`, `AKIA…`):
+  **zero hits** (the only `re_…` substring in the tree is
+  `re_configured` inside `DATA-PLAN.md`, a false positive).
+- `api_key` with a non-empty value: **zero hits**.
+- No `.env` file and no `*.db` file anywhere in the repo.
+- `server/src` contains no live Azure code: the only `azure` hits are
+  verbatim historical comments in `schema.ts`/`actions.ts`, the
+  migration `0013` DELETE statement, the smoke test's own assertion
+  strings, and the `DATA-PLAN.md` historical record.
+
+## 7. Not verified (stated honestly)
+
+- **Groq real transcription / Deepgram→Groq failover**: no valid Groq
+  key exists yet (the key supplied 2026-12-03 is rejected by Groq as
+  invalid); the channel code is wired and the unconfigured state is
+  verified, the live call is not.
+- **GLM direct translation**: two fresh z.ai keys return 401
+  "token expired or incorrect"; the cause is still unexplained
+  (no registration step left, no free grant to claim, account $0).
+  Translation in this run used the no-key demo fallback.
+- **OpenRouter live translation / assistant**: no key was set in this
+  run; the code path is the same one the privileged handlers use, but
+  it was not live-tested here.
+- **LiveKit real calls**: server issues tokens and the signalling flow
+  is in the tree, but no real two-device call has succeeded yet (the
+  user's network/proxy blocks the signal connection); not claimed.
+- **System TTS real audio**: the switch and unavailable-state are
+  verified; actual spoken output needs a device with zh/vi voices.
+- **Real accent samples (south/central/north Vietnamese)** and
+  **microphone echo**: need real people and real devices.
+- **Mobile-device UI walkthrough**: no physical phone walkthrough was
+  performed in this verification.

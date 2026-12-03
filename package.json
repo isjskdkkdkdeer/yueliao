@@ -1,0 +1,18 @@
+{
+  "name": "yueliao",
+  "version": "2.0.0",
+  "private": true,
+  "description": "越聊 App — China-Vietnam video-call translation app (deployable source package, standalone Node build)",
+  "scripts": {
+    "install:all": "npm install --prefix client && npm install --prefix server",
+    "dev": "npm run dev --prefix client",
+    "build": "npm run build --prefix client && npm run build --prefix server",
+    "typecheck": "npm run typecheck --prefix client && npm run typecheck --prefix server",
+    "start": "npm start --prefix server",
+    "test:smoke": "node server/src/smoke.mjs"
+  },
+  "workspaces": [
+    "client",
+    "server"
+  ]
+}

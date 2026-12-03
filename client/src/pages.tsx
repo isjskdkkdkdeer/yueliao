@@ -1,0 +1,1676 @@
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { actionFields } from "./fields.generated";
+import type { Actions } from "../../server/src/actions";
+import { api } from "./api";
+import { ahaClaim } from "./aha";
+import {
+Avatar,
+ConfirmSheet,
+EmptyState,
+ErrorState,
+I,
+PrimaryButton,
+Sheet,
+SheetErrorState,
+SkeletonBareRows,
+SkeletonCards,
+SkeletonRows,
+copyText,
+fmtDayTime,
+fmtDuration,
+fmtListTime,
+useFlipList,
+vibrate,
+type CallRow,
+type Contact,
+type Conversation,
+type MorphOrigin,
+} from "./ui";
+
+const FIELDS = actionFields<typeof Actions>();
+
+export type AvatarOrigin = MorphOrigin;
+
+export interface Nav {
+  openChat: (c: Conversation, origin?: MorphOrigin) => void;
+  startCall: (
+    contact: { id: number | null; name: string },
+    kind: "video" | "voice",
+    origin?: MorphOrigin,
+  ) => void;
+  notify: (msg: string, tone?: "ok" | "error") => void;
+  celebrate: (msg: string) => void;
+  goContacts: () => void;
+  openAssistant: (origin?: MorphOrigin) => void;
+}
+
+export function rectOrigin(el: Element | null | undefined): MorphOrigin | undefined {
+  if (!el) return undefined;
+  const r = el.getBoundingClientRect();
+  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, size: r.width };
+}
+
+function PageHeader({
+  title,
+  children,
+}: {
+  title: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <header className="pt-safe shrink-0">
+      <div className="flex items-end justify-between px-4 pt-4 pb-3">
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">{title}</h1>
+        <div className="flex items-center gap-2 pb-1">{children}</div>
+      </div>
+    </header>
+  );
+}
+
+function HeaderIconButton({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={() => {
+        vibrate(6);
+        onClick();
+      }}
+      className="lg-press vt-hit vt-card flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--accent)]"
+    >
+      {children}
+    </button>
+  );
+}
+
+/* ================= Contacts ================= */
+
+function ContactFormSheet({
+  open,
+  initial,
+  onClose,
+  notify,
+  celebrate,
+}: {
+  open: boolean;
+  initial: Contact | null;
+  onClose: () => void;
+  notify: (m: string, tone?: "ok" | "error") => void;
+  celebrate: (m: string) => void;
+}) {
+  const qc = useQueryClient();
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [shown, setShown] = useState(false);
+
+  // Sync form fields when the sheet opens for a (possibly different) contact.
+  if (open && !shown) {
+    setShown(true);
+    setName(initial?.name ?? "");
+    setPhone(initial?.phone ?? "");
+    setNote(initial?.note ?? "");
+    setError("");
+  }
+  if (!open && shown) setShown(false);
+
+  const save = useMutation({
+    mutationFn: async () =>
+      initial
+        ? await api.updateContact({ id: initial.id, name: name.trim(), phone: phone.trim(), note: note.trim() })
+        : await api.addContact({ name: name.trim(), phone: phone.trim(), note: note.trim() }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["contacts"] });
+      onClose();
+      if (initial) {
+        notify("联系人已更新");
+        return;
+      }
+      // Aha (07): the FIRST contact ever is a milestone, judged
+      // from the real list — exactly one contact after this add.
+      // It replaces the plain notice instead of stacking on it;
+      // every later add keeps the plain one.
+      void api
+        .listContacts({})
+        .then((r) => {
+          if (r.contacts.length === 1 && ahaClaim("contact")) {
+            celebrate("第一位联系人 — 点名字就能拨打双语电话");
+          } else {
+            notify("联系人已添加");
+          }
+        })
+        .catch(() => notify("联系人已添加"));
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "保存失败：没有存上，请检查网络后重试"),
+  });
+
+  // Fields are wells sunk into the sheet's ground (Tactile): no
+  // border, focus deepens the fill and draws the ring (.vt-well).
+  const inputCls =
+    "vt-well w-full rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]";
+
+  return (
+    <Sheet open={open} onClose={onClose} title={initial ? "编辑联系人" : "新建联系人"}>
+      <div className="flex flex-col gap-3 pb-4">
+        <div>
+          <label htmlFor="contact-name" className="mb-1.5 block text-sm text-[var(--dim)]">
+            姓名 *
+          </label>
+          <input
+            id="contact-name"
+            {...FIELDS.addContact.name}
+            className={inputCls}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="例如：Nguyen Van An / 阿安"
+            autoComplete="off"
+          />
+        </div>
+        <div>
+          <label htmlFor="contact-phone" className="mb-1.5 block text-sm text-[var(--dim)]">
+            电话（选填）
+          </label>
+          <input
+            id="contact-phone"
+            {...FIELDS.addContact.phone}
+            className={inputCls}
+            value={phone}
+            inputMode="tel"
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder="+84 …"
+            autoComplete="off"
+          />
+        </div>
+        <div>
+          <label htmlFor="contact-note" className="mb-1.5 block text-sm text-[var(--dim)]">
+            备注（选填）
+          </label>
+          <input
+            id="contact-note"
+            {...FIELDS.addContact.note}
+            className={inputCls}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="例如：河内工厂 · 采购负责人"
+            autoComplete="off"
+          />
+        </div>
+        {error ? (
+          <p role="alert" className="text-sm text-[var(--red)]">
+            {error}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          disabled={save.isPending}
+          onClick={() => {
+            if (!name.trim()) {
+              setError("请填写姓名");
+              return;
+            }
+            setError("");
+            save.mutate();
+          }}
+          className="btn-gloss lg-press mt-1 w-full rounded-2xl py-3.5 text-base font-medium disabled:opacity-50"
+        >
+          {save.isPending ? "保存中…" : "保存联系人"}
+        </button>
+      </div>
+    </Sheet>
+  );
+}
+
+/* ---------- Contact profile, WeChat-style transition ----------
+   Tapping a contact does not push a new page: the backdrop dims and
+   blurs, the avatar flies from its exact spot in the list up to hero
+   size (a FLIP transform measured from the tapped row), and the glass
+   profile card springs up from the bottom. Closing reverses all of
+   it — the avatar shrinks back onto its list position while the card
+   slides away. */
+
+function ContactProfile({
+  contact,
+  origin,
+  onClose,
+  onMessage,
+  onCall,
+  onEdit,
+  onDelete,
+}: {
+  contact: Contact;
+  origin: AvatarOrigin | null;
+  onClose: () => void;
+  onMessage: () => void;
+  onCall: (kind: "video" | "voice", origin?: AvatarOrigin) => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const heroRef = useRef<HTMLDivElement>(null);
+  const [phase, setPhase] = useState<"init" | "from" | "open">("init");
+  const [from, setFrom] = useState<string | null>(null);
+  const [closing, setClosing] = useState(false);
+  // Pull-down close (pattern e): the card and hero follow the finger
+  // 1:1 and shrink slightly; releasing past a threshold — or on a
+  // downward flick — sends the avatar back along its entry path.
+  const [dragY, setDragY] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [grabbed, setGrabbed] = useState(false);
+  const dragRef = useRef<{ y: number; lastY: number; lastT: number; vy: number } | null>(null);
+  const reduced = useMemo(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    [],
+  );
+
+  // FLIP: measure the hero avatar's resting spot, start it shrunk onto
+  // the tapped list avatar, then let the spring transition carry it home.
+  useLayoutEffect(() => {
+    const hero = heroRef.current;
+    if (origin && hero && !reduced) {
+      const r = hero.getBoundingClientRect();
+      const dx = origin.cx - (r.left + r.width / 2);
+      const dy = origin.cy - (r.top + r.height / 2);
+      const s = Math.min(Math.max(origin.size / r.width, 0.2), 1);
+      setFrom(`translate(${dx}px, ${dy}px) scale(${s})`);
+      setPhase("from");
+      const raf = requestAnimationFrame(() =>
+        requestAnimationFrame(() => setPhase("open")),
+      );
+      return () => cancelAnimationFrame(raf);
+    }
+    setPhase("open");
+    // Runs once on mount: origin is the tap that opened the profile.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const exitThen = (fn?: () => void) => {
+    if (closing) return;
+    vibrate(6);
+    setClosing(true);
+    // Unmount only after the avatar's return flight (340ms closing
+    // transition below) has fully landed on its list position.
+    window.setTimeout(
+      () => {
+        onClose();
+        fn?.();
+      },
+      reduced ? 0 : 360,
+    );
+  };
+
+  const cardDown = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    dragRef.current = { y: e.clientY, lastY: e.clientY, lastT: performance.now(), vy: 0 };
+    setDragging(true);
+    setGrabbed(true);
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+  const cardMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const now = performance.now();
+    const dt = Math.max(1, now - d.lastT);
+    d.vy = (e.clientY - d.lastY) / dt;
+    d.lastY = e.clientY;
+    d.lastT = now;
+    setDragY(Math.max(0, e.clientY - d.y));
+  };
+  const cardUp = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    setDragging(false);
+    if (dragY > 90 || (d !== null && d.vy > 0.5 && dragY > 24)) {
+      exitThen();
+    }
+    setDragY(0);
+  };
+
+  const heroTransform =
+    dragY > 0
+      ? `translate(0px, ${dragY * 0.55}px) scale(${1 - Math.min(dragY / 600, 1) * 0.18})`
+      : closing || phase !== "open"
+        ? (from ?? undefined)
+        : "translate(0px, 0px) scale(1)";
+
+  return (
+    <div
+      className="absolute inset-0 z-40"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${contact.name} 的个人资料`}
+    >
+      <button
+        type="button"
+        aria-label="关闭个人资料"
+        onClick={() => exitThen()}
+        className={`absolute inset-0 h-full w-full cursor-default bg-black/40 backdrop-blur-[6px] ${
+          closing ? "vt-scrim-out" : grabbed ? "" : "vt-scrim-in"
+        }`}
+        style={
+          dragY > 0
+            ? { opacity: Math.max(0, 1 - dragY / 380) }
+            : undefined
+        }
+      />
+      {/* The overlay layer paints above the floating tab bar (in-tab
+          overlays join the root stacking context), so the card sits
+          at the natural bottom edge with safe-area room instead of
+          floating up to clear the bar. */}
+      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-end px-3 pb-8">
+        {/* Hero avatar — flies between the list row and this spot */}
+        <div
+          className="pointer-events-auto relative z-10 -mb-11"
+          style={{
+            transform: heroTransform,
+            opacity: phase === "init" ? 0 : 1,
+            transition: reduced
+              ? undefined
+              : dragging
+                ? "none"
+                : closing
+                  ? "transform 340ms cubic-bezier(0.5, 0, 0.8, 0.4), opacity 200ms ease"
+                  : "transform 480ms cubic-bezier(0.32, 1.3, 0.36, 1), opacity 200ms ease",
+          }}
+        >
+          <div
+            ref={heroRef}
+            className="rounded-full shadow-[0_10px_28px_rgba(20,18,24,0.35)] ring-4 ring-white/60"
+          >
+            <Avatar name={contact.name} size={92} fontSize={38} />
+          </div>
+        </div>
+
+        {/* Profile card, springing up from the bottom. Content layer:
+            solid pearl card (HIG — glass is functional layer only);
+            the action tiles inside it are solid too, no glass on glass. */}
+        <div
+          onPointerDown={cardDown}
+          onPointerMove={cardMove}
+          onPointerUp={cardUp}
+          onPointerCancel={cardUp}
+          className={`vt-card pointer-events-auto w-full rounded-[28px] px-5 pt-14 pb-5 ${
+            closing ? "vt-profile-card-out" : grabbed ? "" : "vt-profile-card-in"
+          }`}
+          style={{
+            transform:
+              dragY > 0
+                ? `translateY(${dragY}px) scale(${1 - Math.min(dragY / 500, 1) * 0.1})`
+                : undefined,
+            transition: dragging
+              ? "none"
+              : "transform 0.38s cubic-bezier(0.32, 0.72, 0, 1)",
+          }}
+        >
+          <button
+            type="button"
+            aria-label="关闭"
+            onClick={() => exitThen()}
+            className="vt-hit absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface-3)]/70 text-[var(--dim)]"
+          >
+            {I.x(15)}
+          </button>
+
+          <div className="flex flex-col items-center text-center">
+            <h2 className="text-xl font-semibold text-[var(--text)]">{contact.name}</h2>
+            <p className="mt-0.5 text-sm text-[var(--dim)]">
+              {[contact.note, contact.phone].filter(Boolean).join(" · ") || "越南联系人"}
+            </p>
+          </div>
+
+          <dl className="mt-4">
+            <div className="flex items-baseline justify-between gap-4 py-2">
+              <dt className="shrink-0 text-sm text-[var(--dim)]">电话</dt>
+              <dd className="truncate text-base text-[var(--text)]">
+                {contact.phone || "未填写"}
+              </dd>
+            </div>
+            <div className="vt-hairline" />
+            <div className="flex items-baseline justify-between gap-4 py-2">
+              <dt className="shrink-0 text-sm text-[var(--dim)]">备注</dt>
+              <dd className="truncate text-base text-[var(--text)]">
+                {contact.note || "未填写"}
+              </dd>
+            </div>
+          </dl>
+
+          <div className="mt-3 grid grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => exitThen(onMessage)}
+              className="lg-press flex flex-col items-center gap-1.5 rounded-[8px] glass-chip py-3.5 text-[var(--accent)]"
+            >
+              {I.chat(24)}
+              <span className="text-sm font-medium text-[var(--text)]">发消息</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const o = rectOrigin(heroRef.current);
+                exitThen(() => onCall("video", o));
+              }}
+              className="lg-press flex flex-col items-center gap-1.5 rounded-[8px] glass-chip py-3.5 text-[var(--accent)]"
+            >
+              {I.video(24)}
+              <span className="text-sm font-medium text-[var(--text)]">视频通话</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const o = rectOrigin(heroRef.current);
+                exitThen(() => onCall("voice", o));
+              }}
+              className="lg-press flex flex-col items-center gap-1.5 rounded-[8px] glass-chip py-3.5 text-[var(--accent)]"
+            >
+              {I.phone(24)}
+              <span className="text-sm font-medium text-[var(--text)]">语音通话</span>
+            </button>
+          </div>
+
+          <div className="mt-3 overflow-hidden rounded-[8px] bg-[var(--surface-2)]">
+            <button
+              type="button"
+              onClick={() => exitThen(onEdit)}
+              className="flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--text)] active:bg-[var(--surface-3)]"
+            >
+              <span className="text-[var(--dim)]">{I.pencil(19)}</span> 编辑联系人
+            </button>
+            <div className="ml-[47px] vt-hairline" />
+            <button
+              type="button"
+              onClick={onDelete}
+              className="flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--red)] active:bg-[var(--surface-3)]"
+            >
+              <span>{I.trash(19)}</span> 删除联系人
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Invite a friend by YueLiao ID ----------
+   The friend model needs no room link or QR-to-join: once both
+   sides are contacts, dialling the contact lands in the same room.
+   The missing link was getting the other side INTO the app and
+   added as a friend — done by sharing my own immutable YueLiao ID
+   (VT + 9 digits, the same one on my profile / QR code). Copy puts
+   just the ID on the clipboard; 分享 goes through the system share
+   sheet with the full invite text, falling back to copying that
+   text when the browser has no share sheet. No download URL is
+   included — none exists yet, and inventing one would be fake. */
+function InviteSheet({
+  open,
+  onClose,
+  notify,
+  celebrate,
+}: {
+  open: boolean;
+  onClose: () => void;
+  notify: (m: string, tone?: "ok" | "error") => void;
+  celebrate: (m: string) => void;
+}) {
+  const qc = useQueryClient();
+  const settings = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.getSettings({}),
+    enabled: open,
+  });
+  const myId = settings.data?.settings.account_id ?? "";
+
+  // Add-by-ID: the reverse direction of the invite. The other
+  // side sends me THEIR YueLiao ID; I type it here with the name
+  // they go by and they land in my contacts (the ID is kept on
+  // the contact's note, so it stays visible on their profile).
+  // There is no server directory to look a name up from an ID —
+  // the name field is asked for, never invented.
+  const [friendId, setFriendId] = useState("");
+  const [friendName, setFriendName] = useState("");
+  const [addError, setAddError] = useState("");
+  const addFriend = useMutation({
+    mutationFn: async () =>
+      await api.addContact({
+        name: friendName.trim(),
+        phone: "",
+        note: `越聊 ID：${friendId.trim().toUpperCase()}`,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["contacts"] });
+      setFriendId("");
+      setFriendName("");
+      setAddError("");
+      onClose();
+      // Same first-contact milestone as the form sheet: adding by
+      // ID is still adding your first friend.
+      void api
+        .listContacts({})
+        .then((r) => {
+          if (r.contacts.length === 1 && ahaClaim("contact")) {
+            celebrate("第一位联系人 — 点名字就能拨打双语电话");
+          } else {
+            notify("已添加为联系人");
+          }
+        })
+        .catch(() => notify("已添加为联系人"));
+    },
+    onError: () => setAddError("添加失败，请检查网络后重试"),
+  });
+  const submitAddFriend = () => {
+    const id = friendId.trim().toUpperCase();
+    if (!/^VT\d{9}$/.test(id)) {
+      setAddError("越聊 ID 格式不对：应为 VT 加 9 位数字");
+      return;
+    }
+    if (myId && id === myId) {
+      setAddError("这是你自己的 ID，请输入对方的 ID");
+      return;
+    }
+    if (!friendName.trim()) {
+      setAddError("请填写对方的名字");
+      return;
+    }
+    setAddError("");
+    addFriend.mutate();
+  };
+  const inviteText = `我在用「越聊」和越南伙伴打带中越双语字幕的视频通话。装好越聊后，用我的越聊 ID 加我为好友：${myId}。加好后点我的名字就能直接拨打，通话里说话自动出双语字幕。`;
+
+  const copyId = async () => {
+    if (!myId) return;
+    if (await copyText(myId)) notify("越聊 ID 已复制");
+    else notify("复制失败，请长按 ID 手动复制", "error");
+  };
+
+  const shareInvite = async () => {
+    if (!myId) return;
+    if (typeof navigator !== "undefined" && navigator.share) {
+      try {
+        await navigator.share({ title: "邀请你用越聊", text: inviteText });
+      } catch {
+        // User dismissed the share sheet — nothing to report.
+      }
+      return;
+    }
+    if (await copyText(inviteText)) {
+      notify("邀请文案已复制，粘贴发送给对方吧");
+    } else {
+      notify("分享失败，请复制 ID 发送给对方", "error");
+    }
+  };
+
+  return (
+    <Sheet open={open} onClose={onClose} title="邀请好友">
+      <div className="flex flex-col gap-3 pb-4">
+        <p className="text-base leading-relaxed text-[var(--text)]">
+          把你的越聊 ID 发给对方。对方装好越聊后用这个 ID 加你为好友，你们就是联系人了——点名字直接拨打，进的是同一间通话，不用再发房间链接。
+        </p>
+        {settings.isError ? (
+          <div className="rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
+            <p className="text-base text-[var(--text)]">越聊 ID 加载失败</p>
+            <p className="mt-0.5 text-sm text-[var(--dim)]">请检查网络后重试。</p>
+            <button
+              type="button"
+              onClick={() => void settings.refetch()}
+              className="mt-2.5 rounded-full glass-chip px-4 py-2 text-sm font-medium text-[var(--accent)]"
+            >
+              重新加载
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
+              <span className="min-w-0">
+                <span className="block text-sm text-[var(--dim)]">我的越聊 ID</span>
+                <span className="block truncate text-xl font-semibold tracking-wide text-[var(--text)] tabular-nums">
+                  {myId || "加载中…"}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={copyId}
+                disabled={!myId}
+                className="lg-press flex shrink-0 items-center gap-1.5 rounded-full glass-chip px-3.5 py-2 text-sm font-medium text-[var(--accent)] disabled:opacity-50"
+              >
+                {I.copy(16)} 复制 ID
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={shareInvite}
+              disabled={!myId}
+              className="btn-gloss lg-press flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-base font-medium disabled:opacity-50"
+            >
+              {I.share(18)} 分享给好友
+            </button>
+            <p className="text-sm leading-relaxed text-[var(--faint)]">
+              对方还没装越聊也没关系：把 ID 连同邀请一起发过去，对方装好后加你即可。
+            </p>
+          </>
+        )}
+        <div className="vt-hairline" />
+        <div>
+          <p className="text-base font-medium text-[var(--text)]">用对方的 ID 添加好友</p>
+          <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">
+            对方把他的越聊 ID 发给你后，填在这里就能把他加进联系人。
+          </p>
+          <label className="mt-3 block">
+            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">对方的越聊 ID</span>
+            <input
+              aria-label="对方的越聊 ID"
+              value={friendId}
+              onChange={(e) => setFriendId(e.target.value)}
+              placeholder="VT + 9 位数字"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] tabular-nums outline-none placeholder:text-[var(--faint)]"
+            />
+          </label>
+          <label className="mt-3 block">
+            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">对方的名字</span>
+            <input
+              {...FIELDS.addContact.name}
+              aria-label="对方的名字"
+              value={friendName}
+              onChange={(e) => setFriendName(e.target.value)}
+              placeholder="例如：阮文安"
+              className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+            />
+          </label>
+          {addError ? (
+            <p role="alert" className="mt-2 text-sm text-[var(--red)]">
+              {addError}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            onClick={submitAddFriend}
+            disabled={addFriend.isPending}
+            className="lg-press mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-[var(--card-border)] bg-[var(--surface)] py-3.5 text-base font-semibold text-[var(--accent)] disabled:opacity-50"
+            style={{ borderWidth: "0.5px" }}
+          >
+            {addFriend.isPending ? "添加中…" : "添加为联系人"}
+          </button>
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+export function ContactsPage({ nav }: { nav: Nav }) {
+  const qc = useQueryClient();
+  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({}) });
+  const [query, setQuery] = useState("");
+  const [searchFocus, setSearchFocus] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [editing, setEditing] = useState<Contact | null>(null);
+  const [active, setActive] = useState<Contact | null>(null);
+  const [origin, setOrigin] = useState<AvatarOrigin | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const getOrCreate = useMutation({
+    mutationFn: (contactId: number) => api.getOrCreateConversation({ contact_id: contactId }),
+    onSuccess: (res, contactId) => {
+      const contact = contacts.data?.contacts.find((c) => c.id === contactId);
+      qc.invalidateQueries({ queryKey: ["conversations"] });
+      setActive(null);
+      nav.openChat(
+        {
+          id: res.id,
+          contact_id: contactId,
+          contact_name: contact?.name ?? "",
+          contact_note: contact?.note ?? "",
+          last_original: "",
+          last_translation: "",
+          last_sender: null,
+          last_at: null,
+          message_count: 0,
+        },
+        origin ?? undefined,
+      );
+    },
+    onError: () => nav.notify("打开会话失败：会话暂时打不开，请检查网络后重试", "error"),
+  });
+
+  const del = useMutation({
+    mutationFn: (id: number) => api.deleteContact({ id }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["contacts"] });
+      qc.invalidateQueries({ queryKey: ["conversations"] });
+      setConfirmDelete(false);
+      setActive(null);
+      nav.notify("联系人已删除");
+    },
+    onError: () => nav.notify("删除失败：记录还在，请检查网络后重试", "error"),
+  });
+
+  const filtered = useMemo(() => {
+    const list = contacts.data?.contacts ?? [];
+    const q = query.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.note.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q),
+    );
+  }, [contacts.data, query]);
+  const flipRef = useFlipList<HTMLUListElement>(filtered.map((c) => c.id).join(","));
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* Search travel (pattern h): focusing the field sends it up
+          into the header's place — the title fades and yields, the
+          field translates up, 取消 slides in; results FLIP below. */}
+      <div
+        className="vt-search-head"
+        style={
+          searchFocus
+            ? { transform: "translateY(-10px) scale(0.96)", opacity: 0, pointerEvents: "none" }
+            : undefined
+        }
+        aria-hidden={searchFocus || undefined}
+      >
+        <PageHeader title="联系人">
+          <HeaderIconButton label="邀请好友" onClick={() => setInviteOpen(true)}>
+            {I.share(19)}
+          </HeaderIconButton>
+          <HeaderIconButton
+            label="新建联系人"
+            onClick={() => {
+              setEditing(null);
+              setFormOpen(true);
+            }}
+          >
+            {I.plus(20)}
+          </HeaderIconButton>
+        </PageHeader>
+      </div>
+
+      <div
+        className="vt-search-field shrink-0 px-4 pb-2"
+        style={searchFocus ? { transform: "translateY(-66px)" } : undefined}
+      >
+        <div className="flex items-center gap-2">
+          <div className="vt-card flex flex-1 items-center gap-2 rounded-full bg-[var(--surface)] px-3.5 py-2 text-[var(--dim)]">
+            {I.search(18)}
+            <input
+              aria-label="搜索联系人"
+              className="min-h-0 w-full bg-transparent text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => setSearchFocus(true)}
+              onBlur={() => {
+                if (!query) setSearchFocus(false);
+              }}
+              placeholder="搜索姓名、备注或电话"
+            />
+            {query ? (
+              <button type="button" aria-label="清除搜索" onClick={() => setQuery("")} className="vt-hit flex shrink-0 items-center justify-center text-[var(--faint)]">
+                {I.x(16)}
+              </button>
+            ) : null}
+          </div>
+          {searchFocus ? (
+            <button
+              type="button"
+              aria-label="取消搜索"
+              onClick={() => {
+                setQuery("");
+                setSearchFocus(false);
+                (document.activeElement as HTMLElement | null)?.blur?.();
+              }}
+              className="vt-cancel-in shrink-0 text-base font-medium text-[var(--accent)]"
+            >
+              取消
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div
+        className="vt-search-field min-h-0 flex-1 overflow-y-auto pb-32"
+        style={searchFocus ? { transform: "translateY(-66px)" } : undefined}
+      >
+        {/* The list below carries no key switch on search focus:
+            remounting it threw away the scroll position; the FLIP
+            hook already animates rows between filtered places. */}
+        {contacts.isPending ? (
+          <SkeletonRows />
+        ) : contacts.isError ? (
+          <ErrorState
+            message={contacts.error instanceof Error ? contacts.error.message : "请检查网络后重试"}
+            onRetry={() => contacts.refetch()}
+          />
+        ) : filtered.length === 0 ? (
+          query ? (
+            <EmptyState
+              icon={I.search(32)}
+              title="没有找到联系人"
+              hint={`没有与“${query}”匹配的联系人，换个关键词试试。`}
+            />
+          ) : (
+            <EmptyState
+              icon={I.contacts(34)}
+              title="还没有联系人"
+              hint="添加你要沟通的越南伙伴，之后就能直接给他们发双语消息、打带字幕的视频通话。"
+              action={
+                <PrimaryButton
+                  onClick={() => {
+                    setEditing(null);
+                    setFormOpen(true);
+                  }}
+                >
+                  {I.plus(18)} 添加联系人
+                </PrimaryButton>
+              }
+            />
+          )
+        ) : (
+          <ul
+            ref={flipRef}
+            className="vt-card mx-4 mt-2 overflow-hidden rounded-[20px] bg-[var(--surface)]"
+          >
+            {filtered.map((c, idx) => (
+              <li key={c.id} data-flip-id={c.id}>
+                <div className="flex items-center gap-1 px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      // Remember where this row's avatar sits on screen so
+                      // the profile hero avatar can fly out of it (WeChat-style).
+                      const av = e.currentTarget.querySelector("div");
+                      if (av) {
+                        const r = av.getBoundingClientRect();
+                        setOrigin({
+                          cx: r.left + r.width / 2,
+                          cy: r.top + r.height / 2,
+                          size: r.width,
+                        });
+                      } else {
+                        setOrigin(null);
+                      }
+                      vibrate(6);
+                      setActive(c);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  >
+                    <Avatar name={c.name} size={46} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-base font-medium text-[var(--text)]">{c.name}</span>
+                      <span className="block truncate text-sm text-[var(--dim)]">
+                        {c.note || c.phone || "越南联系人"}
+                      </span>
+                    </span>
+                  </button>
+                  {/* Quick call actions live in the thumb zone at the
+                      row's trailing edge — one tap, no profile detour */}
+                  <button
+                    type="button"
+                    aria-label={`给 ${c.name} 打语音电话`}
+                    onClick={(e) => {
+                      vibrate(6);
+                      nav.startCall({ id: c.id, name: c.name }, "voice", rectOrigin(e.currentTarget));
+                    }}
+                    className="lg-press vt-hit flex h-10 w-10 shrink-0 items-center justify-center rounded-full glass-chip text-[var(--accent)]"
+                  >
+                    {I.phone(19)}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`给 ${c.name} 打视频电话`}
+                    onClick={(e) => {
+                      vibrate(6);
+                      nav.startCall({ id: c.id, name: c.name }, "video", rectOrigin(e.currentTarget));
+                    }}
+                    className="lg-press vt-hit flex h-10 w-10 shrink-0 items-center justify-center rounded-full glass-chip text-[var(--accent)]"
+                  >
+                    {I.video(19)}
+                  </button>
+                </div>
+                {idx < filtered.length - 1 ? (
+                  <div className="ml-[74px] vt-hairline" />
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        {filtered.length > 0 && !contacts.isPending && !contacts.isError ? (
+          <p className="pt-4 text-center text-xs text-[var(--faint)]">
+            {query ? `找到 ${filtered.length} 位联系人` : `共 ${filtered.length} 位联系人`}
+          </p>
+        ) : null}
+      </div>
+
+      {/* Contact profile — WeChat-style avatar flight + glass card */}
+      {active ? (
+        <ContactProfile
+          contact={active}
+          origin={origin}
+          onClose={() => setActive(null)}
+          onMessage={() => getOrCreate.mutate(active.id)}
+          onCall={(kind, o) =>
+            nav.startCall({ id: active.id, name: active.name }, kind, o ?? origin ?? undefined)
+          }
+          onEdit={() => {
+            setEditing(active);
+            setFormOpen(true);
+          }}
+          onDelete={() => setConfirmDelete(true)}
+        />
+      ) : null}
+
+      <ConfirmSheet
+        open={confirmDelete}
+        title={`删除联系人“${active?.name ?? ""}”？`}
+        message="该联系人的全部聊天记录会一并删除，通话记录会保留。此操作无法撤销。"
+        confirmLabel="删除联系人"
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={() => active && del.mutate(active.id)}
+      />
+
+      <ContactFormSheet
+        open={formOpen}
+        initial={editing}
+        onClose={() => setFormOpen(false)}
+        notify={nav.notify}
+        celebrate={nav.celebrate}
+      />
+
+      <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} notify={nav.notify} celebrate={nav.celebrate} />
+    </div>
+  );
+}
+
+/* ================= Calls ================= */
+
+export function CallsPage({ nav }: { nav: Nav }) {
+  const qc = useQueryClient();
+  const calls = useQuery({ queryKey: ["calls"], queryFn: () => api.listCalls({}) });
+  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({}) });
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  // Single-record delete gets the same confirmation every other
+  // destructive action in the app has (contacts, conversations,
+  // clear-all) — it was the one delete that fired on a bare tap.
+  const [confirmCall, setConfirmCall] = useState<CallRow | null>(null);
+
+  const del = useMutation({
+    mutationFn: (id: number) => api.deleteCall({ id }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["calls"] });
+      setConfirmCall(null);
+    },
+    onError: () => nav.notify("删除失败：记录还在，请检查网络后重试", "error"),
+  });
+  const clear = useMutation({
+    mutationFn: () => api.clearCalls({}),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["calls"] });
+      setConfirmClear(false);
+      nav.notify("通话记录已清空");
+    },
+    onError: () => nav.notify("清空失败：记录还在，请检查网络后重试", "error"),
+  });
+
+  const rows = calls.data?.calls ?? [];
+  const flipRef = useFlipList<HTMLUListElement>(rows.map((c) => c.id).join(","));
+
+  return (
+    <div className="flex h-full flex-col">
+      <PageHeader title="通话">
+        {rows.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => setConfirmClear(true)}
+            className="vt-hit px-2 pb-0.5 text-base text-[var(--red)]"
+          >
+            清空
+          </button>
+        ) : null}
+      </PageHeader>
+
+      <div className="min-h-0 flex-1 overflow-y-auto pb-32">
+        <div className="px-4">
+          <button
+            type="button"
+            onClick={() => {
+              // Still loading is not "no contacts": sending the user
+              // to the contacts tab with a wrong instruction on a
+              // slow first load is a false dead end.
+              if (contacts.isPending) {
+                nav.notify("联系人加载中，请稍候");
+                return;
+              }
+              if ((contacts.data?.contacts.length ?? 0) === 0) {
+                nav.notify("先添加一位联系人，再发起通话");
+                nav.goContacts();
+                return;
+              }
+              setPickerOpen(true);
+            }}
+            className="lg-press vt-card flex w-full items-center gap-3.5 rounded-[24px] bg-[var(--surface)] px-4 py-4 text-left"
+          >
+            {/* The page's one primary action carries the black gloss
+                treatment; colour is left to meaning (direction arrows,
+                missed-call red), not to rank. The card opens the
+                contact picker, where BOTH voice and video are
+                offered per contact — so it is labelled 发起通话,
+                not promised as video-only. */}
+            <span className="btn-gloss flex h-11 w-11 items-center justify-center rounded-full">
+              {I.video(22)}
+            </span>
+            <span className="flex-1">
+              <span className="block text-base font-semibold text-[var(--text)]">发起通话</span>
+              <span className="block text-sm text-[var(--dim)]">选择联系人后可打语音或视频 · 通话中可生成双语字幕</span>
+            </span>
+            <span className="text-[var(--faint)]">{I.chevR(18)}</span>
+          </button>
+        </div>
+
+        {calls.isPending ? (
+          <SkeletonRows />
+        ) : calls.isError ? (
+          <ErrorState
+            message={calls.error instanceof Error ? calls.error.message : "请检查网络后重试"}
+            onRetry={() => calls.refetch()}
+          />
+        ) : rows.length === 0 ? (
+          <EmptyState
+            icon={I.phone(34)}
+            title="暂无通话记录"
+            hint="你拨打或接听的每一通电话都会记在这里，包含时长与时间。"
+          />
+        ) : (
+          <>
+            <h2 className="px-4 pt-6 pb-2 text-sm font-semibold text-[var(--dim)]">最近通话</h2>
+            <ul ref={flipRef} className="vt-card mx-4 overflow-hidden rounded-[20px] bg-[var(--surface)]">
+              {rows.map((c, idx) => (
+                <CallListRow
+                  key={c.id}
+                  call={c}
+                  last={idx === rows.length - 1}
+                  onRecall={(origin) => {
+                    if (c.contact_id) {
+                      nav.startCall({ id: c.contact_id, name: c.contact_name }, c.kind, origin);
+                    } else {
+                      nav.notify("该联系人已删除，无法回拨", "error");
+                    }
+                  }}
+                  onDelete={() => setConfirmCall(c)}
+                />
+              ))}
+            </ul>
+            <p className="pt-4 text-center text-xs text-[var(--faint)]">共 {rows.length} 条通话记录</p>
+          </>
+        )}
+      </div>
+
+      <Sheet open={pickerOpen} onClose={() => setPickerOpen(false)} title="选择联系人">
+        {contacts.isPending ? (
+          <SkeletonBareRows />
+        ) : contacts.isError ? (
+          <SheetErrorState
+            message="联系人加载失败：名单还在，只是暂时读不到，请检查网络后重试。"
+            onRetry={() => void contacts.refetch()}
+          />
+        ) : (contacts.data?.contacts.length ?? 0) === 0 ? (
+          <p className="py-6 text-center text-sm text-[var(--dim)]">
+            还没有联系人，先到「联系人」页添加一位再来拨打。
+          </p>
+        ) : (
+        <ul className="pb-4">
+          {(contacts.data?.contacts ?? []).map((c) => (
+            <li key={c.id} className="flex items-center gap-3 py-2.5">
+              {/* The name block is a button too (the chats picker's
+                  rows are): tapping it starts a video call — this
+                  page's primary action — while the two icon keys
+                  stay for an explicit voice/video choice. A dead
+                  row body beside live buttons read as broken. No
+                  aria-label here: its accessible name comes from
+                  its content (name + note, the contacts-row
+                  pattern), so it never duplicates the video key's
+                  label for the identical action. */}
+              <button
+                type="button"
+                onClick={(e) => {
+                  const o = rectOrigin(e.currentTarget.querySelector("div"));
+                  setPickerOpen(false);
+                  nav.startCall({ id: c.id, name: c.name }, "video", o);
+                }}
+                className="flex min-w-0 flex-1 items-center gap-3 text-left"
+              >
+                <Avatar name={c.name} size={42} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-base font-medium text-[var(--text)]">{c.name}</span>
+                  <span className="block truncate text-sm text-[var(--dim)]">{c.note || c.phone || "越南联系人"}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={`给 ${c.name} 打语音电话`}
+                onClick={(e) => {
+                  const o = rectOrigin(e.currentTarget);
+                  setPickerOpen(false);
+                  nav.startCall({ id: c.id, name: c.name }, "voice", o);
+                }}
+                className="lg-press vt-hit flex h-10 w-10 items-center justify-center rounded-full glass-chip text-[var(--accent)]"
+              >
+                {I.phone(19)}
+              </button>
+              <button
+                type="button"
+                aria-label={`给 ${c.name} 打视频电话`}
+                onClick={(e) => {
+                  const o = rectOrigin(e.currentTarget);
+                  setPickerOpen(false);
+                  nav.startCall({ id: c.id, name: c.name }, "video", o);
+                }}
+                className="lg-press vt-hit flex h-10 w-10 items-center justify-center rounded-full glass-chip text-[var(--accent)]"
+              >
+                {I.video(19)}
+              </button>
+            </li>
+          ))}
+        </ul>
+        )}
+      </Sheet>
+
+      <ConfirmSheet
+        open={confirmCall !== null}
+        title={`删除与“${confirmCall?.contact_name ?? ""}”的这条通话记录？`}
+        message="只删除这一条记录，无法撤销。"
+        confirmLabel="删除记录"
+        onClose={() => setConfirmCall(null)}
+        onConfirm={() => {
+          if (confirmCall) del.mutate(confirmCall.id);
+        }}
+      />
+
+      <ConfirmSheet
+        open={confirmClear}
+        title="清空全部通话记录？"
+        message="此操作无法撤销。"
+        confirmLabel="清空记录"
+        onClose={() => setConfirmClear(false)}
+        onConfirm={() => clear.mutate()}
+      />
+    </div>
+  );
+}
+
+function CallListRow({
+  call,
+  last,
+  onRecall,
+  onDelete,
+}: {
+  call: CallRow;
+  last: boolean;
+  onRecall: (origin?: MorphOrigin) => void;
+  onDelete: () => void;
+}) {
+  const dirLabel =
+    call.direction === "out" ? "呼出" : call.direction === "in" ? "呼入" : "未接";
+  const kindLabel = call.kind === "video" ? "视频通话" : "语音通话";
+  // An unanswered call's duration IS "未接通" (fmtDuration(0)) —
+  // printing the direction word too （呼出 · 未接通 / 未接 · 未接通）
+  // duplicates the same fact, and the doubled phrase is what
+  // overflowed the narrow meta line and wrapped mid-word
+  // (未 / 接通). One statement of the fact; the direction arrow
+  // beside it still shows 呼出 / 呼入 / 未接.
+  const meta =
+    call.duration_sec <= 0
+      ? `${kindLabel} · 未接通`
+      : `${kindLabel} · ${dirLabel} · ${fmtDuration(call.duration_sec)}`;
+  return (
+    <li data-flip-id={call.id}>
+      <div className="flex items-center gap-3 px-4 py-3">
+        <button
+          type="button"
+          onClick={(e) => onRecall(rectOrigin(e.currentTarget.querySelector("div")))}
+          aria-label={`回拨 ${call.contact_name}`}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        >
+          <Avatar name={call.contact_name || "?"} size={46} />
+          <span className="min-w-0 flex-1">
+            {/* The time lives on the NAME row only (the chats row's
+                pattern): as a sibling of the whole text column it
+                reserved its width across BOTH lines, squeezing the
+                meta line below into wrapping / truncating even at
+                390px. Inside the name row the meta line gets the
+                column's full width. */}
+            <span className="flex items-baseline justify-between gap-2">
+              <span
+                className={`truncate text-base font-medium ${
+                  call.direction === "missed" ? "text-[var(--red)]" : "text-[var(--text)]"
+                }`}
+              >
+                {call.contact_name || "未知联系人"}
+              </span>
+              <span className="shrink-0 text-sm tabular-nums text-[var(--faint)]">{fmtListTime(call.created_at)}</span>
+            </span>
+            <span className="mt-0.5 flex items-center gap-1.5 text-sm tabular-nums text-[var(--dim)]">
+              <span className={`shrink-0 ${call.direction === "out" ? "text-[var(--green)]" : "text-[var(--dim)]"}`}>
+                {call.direction === "out" ? I.callOut(14) : I.callIn(14)}
+              </span>
+              <span className="min-w-0 truncate">{meta}</span>
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label={`删除与 ${call.contact_name} 的通话记录`}
+          onClick={onDelete}
+          className="vt-hit flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--faint)] active:bg-[var(--surface-2)]"
+        >
+          {I.trash(18)}
+        </button>
+      </div>
+      {!last ? <div className="ml-[74px] vt-hairline" /> : null}
+    </li>
+  );
+}
+
+/* ================= Chats ================= */
+
+export function TranslationHistorySheet({
+  open,
+  onClose,
+  notify,
+}: {
+  open: boolean;
+  onClose: () => void;
+  notify: (m: string, tone?: "ok" | "error") => void;
+}) {
+  const qc = useQueryClient();
+  const history = useQuery({
+    queryKey: ["translations"],
+    queryFn: () => api.listTranslations({ limit: 30 }),
+    enabled: open,
+  });
+  const clear = useMutation({
+    mutationFn: () => api.clearTranslations({}),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["translations"] });
+      setConfirmClear(false);
+      notify("翻译历史已清空");
+    },
+    onError: () => notify("清空失败：历史还在，请检查网络后重试", "error"),
+  });
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+  // Clearing history is destructive and was the one clear action
+  // without a confirmation (设置 → 通用 has one for the same data).
+  const [confirmClear, setConfirmClear] = useState(false);
+  const rows = history.data?.translations ?? [];
+
+  return (
+    <>
+    <Sheet open={open} onClose={onClose} title="翻译历史">
+      <div className="pb-4">
+        {history.isPending ? (
+          <SkeletonCards />
+        ) : history.isError ? (
+          <SheetErrorState
+            message="翻译记录加载失败：记录还在，只是暂时读不到，请检查网络后重试。"
+            onRetry={() => void history.refetch()}
+          />
+        ) : rows.length === 0 ? (
+          <p className="py-6 text-center text-sm text-[var(--dim)]">
+            还没有翻译记录。在聊天或通话中翻译的内容会出现在这里。
+          </p>
+        ) : (
+          <>
+            <ul className="flex flex-col gap-2.5">
+              {rows.map((t) => (
+                <li key={t.id} className="rounded-2xl bg-[var(--surface-2)] px-3.5 py-3">
+                  <p className="text-base font-medium text-[var(--tr-orig)]">{t.source_text}</p>
+                  <p className="mt-1 text-base text-[var(--tr-text)]">{t.translated_text}</p>
+                  <div className="mt-1.5 flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-xs whitespace-nowrap text-[var(--faint)]">
+                      {t.from_lang === "zh" ? "中文 → 越南语" : "越南语 → 中文"} · {fmtDayTime(t.created_at)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="复制译文"
+                      onClick={async () => {
+                        // The tick answers the tap at once; it only
+                        // reverts if the clipboard actually refuses.
+                        setCopiedId(t.id);
+                        if (await copyText(t.translated_text)) {
+                          setTimeout(() => setCopiedId(null), 1400);
+                        } else {
+                          setCopiedId(null);
+                          notify("复制失败：剪贴板不可用，请长按译文手动复制", "error");
+                        }
+                      }}
+                      className="flex shrink-0 items-center gap-1 text-sm text-[var(--accent)]"
+                    >
+                      {copiedId === t.id ? I.check(15) : I.copy(15)}
+                      {copiedId === t.id ? "已复制" : "复制"}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {rows.length >= 30 ? (
+              <p className="mt-3 text-center text-xs text-[var(--faint)]">
+                仅显示最近 30 条翻译记录
+              </p>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setConfirmClear(true)}
+              className="mt-4 w-full py-2 text-center text-base text-[var(--red)]"
+            >
+              清空翻译历史
+            </button>
+          </>
+        )}
+      </div>
+    </Sheet>
+    <ConfirmSheet
+      open={confirmClear}
+      title="清空全部翻译历史？"
+      message="聊天和通话里生成的翻译记录会被删除，无法撤销。聊天消息本身不受影响。"
+      confirmLabel="清空历史"
+      onClose={() => setConfirmClear(false)}
+      onConfirm={() => clear.mutate()}
+    />
+    </>
+  );
+}
+
+export function ChatsPage({ nav }: { nav: Nav }) {
+  const qc = useQueryClient();
+  const convs = useQuery({
+    queryKey: ["conversations"],
+    queryFn: () => api.listConversations({}),
+  });
+  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({}) });
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [searchFocus, setSearchFocus] = useState(false);
+
+  const getOrCreate = useMutation({
+    mutationFn: (contactId: number) => api.getOrCreateConversation({ contact_id: contactId }),
+    onSuccess: (res, contactId) => {
+      const contact = contacts.data?.contacts.find((c) => c.id === contactId);
+      qc.invalidateQueries({ queryKey: ["conversations"] });
+      setPickerOpen(false);
+      nav.openChat({
+        id: res.id,
+        contact_id: contactId,
+        contact_name: contact?.name ?? "",
+        contact_note: contact?.note ?? "",
+        last_original: "",
+        last_translation: "",
+        last_sender: null,
+        last_at: null,
+        message_count: 0,
+      });
+    },
+    onError: () => nav.notify("打开会话失败：会话暂时打不开，请检查网络后重试", "error"),
+  });
+
+  const rows = convs.data?.conversations ?? [];
+  // Same search as the contacts page: filter by the contact's name
+  // or by the latest message's text (original or translation — the
+  // row preview shows one of the two depending on the sender).
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter(
+      (c) =>
+        c.contact_name.toLowerCase().includes(q) ||
+        c.last_original.toLowerCase().includes(q) ||
+        c.last_translation.toLowerCase().includes(q),
+    );
+  }, [rows, query]);
+  const flipRef = useFlipList<HTMLUListElement>(filtered.map((c) => c.id).join(","));
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* Search travel, same as 联系人: focusing the field sends it
+          up into the header's place — the title fades and yields,
+          the field translates up, 取消 slides in; results FLIP. */}
+      <div
+        className="vt-search-head"
+        style={
+          searchFocus
+            ? { transform: "translateY(-10px) scale(0.96)", opacity: 0, pointerEvents: "none" }
+            : undefined
+        }
+        aria-hidden={searchFocus || undefined}
+      >
+      <PageHeader title="聊天">
+        <HeaderIconButton label="翻译历史" onClick={() => setHistoryOpen(true)}>
+          {I.languages(19)}
+        </HeaderIconButton>
+        <HeaderIconButton
+          label="新建聊天"
+          onClick={() => {
+            if (contacts.isPending) {
+              nav.notify("联系人加载中，请稍候");
+              return;
+            }
+            if ((contacts.data?.contacts.length ?? 0) === 0) {
+              nav.notify("先添加一位联系人，再开始聊天");
+              nav.goContacts();
+              return;
+            }
+            setPickerOpen(true);
+          }}
+        >
+          {I.plus(20)}
+        </HeaderIconButton>
+      </PageHeader>
+      </div>
+
+      <div
+        className="vt-search-field shrink-0 px-4 pb-2"
+        style={searchFocus ? { transform: "translateY(-66px)" } : undefined}
+      >
+        <div className="flex items-center gap-2">
+          <div className="vt-card flex flex-1 items-center gap-2 rounded-full bg-[var(--surface)] px-3.5 py-2 text-[var(--dim)]">
+            {I.search(18)}
+            <input
+              aria-label="搜索聊天"
+              className="min-h-0 w-full bg-transparent text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => setSearchFocus(true)}
+              onBlur={() => {
+                if (!query) setSearchFocus(false);
+              }}
+              placeholder="搜索联系人或聊天内容"
+            />
+            {query ? (
+              <button type="button" aria-label="清除搜索" onClick={() => setQuery("")} className="vt-hit flex shrink-0 items-center justify-center text-[var(--faint)]">
+                {I.x(16)}
+              </button>
+            ) : null}
+          </div>
+          {searchFocus ? (
+            <button
+              type="button"
+              aria-label="取消搜索"
+              onClick={() => {
+                setQuery("");
+                setSearchFocus(false);
+                (document.activeElement as HTMLElement | null)?.blur?.();
+              }}
+              className="vt-cancel-in shrink-0 text-base font-medium text-[var(--accent)]"
+            >
+              取消
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div
+        className="vt-search-field min-h-0 flex-1 overflow-y-auto pb-32"
+        style={searchFocus ? { transform: "translateY(-66px)" } : undefined}
+      >
+        {/* Tool entry: AI 助手 is a full-screen page of its own,
+            reached from here — the bottom bar stays at the user's
+            fixed four tabs. (The standalone 语音翻译 page was
+            removed 2026-12-02; live voice translation lives in
+            calls now.) Hidden while a search query is active: it
+            is not a conversation, and sitting above the results
+            (and above the 没有找到会话 state) it read as one. */}
+        {!query ? (
+        <div className="mx-4 mt-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              vibrate(6);
+              nav.openAssistant(rectOrigin(e.currentTarget));
+            }}
+            className="lg-press vt-card flex w-full items-center gap-3 rounded-[20px] bg-[var(--surface)] px-3.5 py-3.5 text-left"
+          >
+            <span className="tint-lavender flex h-10 w-10 shrink-0 items-center justify-center rounded-full glass-chip text-[var(--accent)]">
+              {I.sparkle(20)}
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-base font-medium text-[var(--text)]">AI 助手</span>
+              <span className="block truncate text-xs text-[var(--dim)]">沟通问题随时问</span>
+            </span>
+          </button>
+        </div>
+        ) : null}
+
+        {convs.isPending ? (
+          <SkeletonRows />
+        ) : convs.isError ? (
+          <ErrorState
+            message={convs.error instanceof Error ? convs.error.message : "请检查网络后重试"}
+            onRetry={() => convs.refetch()}
+          />
+        ) : rows.length === 0 ? (
+          <EmptyState
+            icon={I.chat(34)}
+            title="还没有聊天"
+            hint="选一位联系人开始对话：你输入中文，译文会自动附在气泡下方；对方说的话粘贴进来即可看到中文。"
+
+            action={
+              <PrimaryButton
+                onClick={() => {
+                  if (contacts.isPending) {
+                    nav.notify("联系人加载中，请稍候");
+                    return;
+                  }
+                  if ((contacts.data?.contacts.length ?? 0) === 0) {
+                    nav.notify("先添加一位联系人，再开始聊天");
+                    nav.goContacts();
+                    return;
+                  }
+                  setPickerOpen(true);
+                }}
+              >
+                {I.plus(18)} 新建聊天
+              </PrimaryButton>
+            }
+          />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={I.search(32)}
+            title="没有找到会话"
+            hint={`没有与“${query}”匹配的会话，换个关键词试试。`}
+          />
+        ) : (
+          <ul ref={flipRef} className="vt-card mx-4 mt-2 overflow-hidden rounded-[20px] bg-[var(--surface)]">
+            {filtered.map((c, idx) => (
+              <li key={c.id} data-flip-id={c.id}>
+                <button
+                  type="button"
+                  onClick={(e) =>
+                    nav.openChat(c, rectOrigin(e.currentTarget.querySelector("div")))
+                  }
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-[var(--surface-2)]"
+                >
+                  <Avatar name={c.contact_name} size={50} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline justify-between gap-2">
+                      <span className="truncate text-base font-medium text-[var(--text)]">
+                        {c.contact_name}
+                      </span>
+                      {c.last_at ? (
+                        <span className="shrink-0 text-sm tabular-nums text-[var(--faint)]">
+                          {fmtListTime(c.last_at)}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="mt-0.5 block truncate text-sm text-[var(--dim)]">
+                      {c.message_count === 0
+                        ? "点开开始对话"
+                        : c.last_sender === "me"
+                          ? c.last_translation || c.last_original
+                          : c.last_original}
+                    </span>
+                  </span>
+                </button>
+                {idx < filtered.length - 1 ? (
+                  <div className="ml-[78px] vt-hairline" />
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        {filtered.length > 0 && !convs.isPending && !convs.isError ? (
+          <p className="pt-4 text-center text-xs text-[var(--faint)]">
+            {query ? `找到 ${filtered.length} 个会话` : `共 ${filtered.length} 个会话`}
+          </p>
+        ) : null}
+      </div>
+
+      <Sheet open={pickerOpen} onClose={() => setPickerOpen(false)} title="选择联系人">
+        {contacts.isPending ? (
+          <SkeletonBareRows />
+        ) : contacts.isError ? (
+          <SheetErrorState
+            message="联系人加载失败：名单还在，只是暂时读不到，请检查网络后重试。"
+            onRetry={() => void contacts.refetch()}
+          />
+        ) : (contacts.data?.contacts.length ?? 0) === 0 ? (
+          <p className="py-6 text-center text-sm text-[var(--dim)]">
+            还没有联系人，先到「联系人」页添加一位再来聊天。
+          </p>
+        ) : (
+        <ul className="pb-4">
+          {(contacts.data?.contacts ?? []).map((c) => (
+            <li key={c.id}>
+              <button
+                type="button"
+                disabled={getOrCreate.isPending}
+                onClick={() => getOrCreate.mutate(c.id)}
+                className="flex w-full items-center gap-3 py-2.5 text-left"
+              >
+                <Avatar name={c.name} size={42} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-base font-medium text-[var(--text)]">{c.name}</span>
+                  <span className="block truncate text-sm text-[var(--dim)]">{c.note || c.phone || "越南联系人"}</span>
+                </span>
+                <span className="text-[var(--faint)]">{I.chevR(18)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        )}
+      </Sheet>
+
+      <TranslationHistorySheet open={historyOpen} onClose={() => setHistoryOpen(false)} notify={nav.notify} />
+    </div>
+  );
+}
