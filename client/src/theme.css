@@ -2885,3 +2885,130 @@ html canvas {
     background-color: var(--yl-panel);
   }
 }
+
+/* Finish pass · directional daylight, coated edges and one motion scale. */
+[data-theme="light"] {
+  --ambient:
+    radial-gradient(ellipse at 27% -6%, #fffdf6 0%, #fffdf655 31%, transparent 56%),
+    radial-gradient(ellipse at -10% 31%, #eed3e4 0%, #eed3e46b 30%, transparent 63%),
+    radial-gradient(ellipse at 103% 36%, #c8dbf6 0%, #c8dbf66e 33%, transparent 67%),
+    radial-gradient(ellipse at 36% 88%, #cde8e1 0%, #cde8e177 36%, transparent 69%),
+    radial-gradient(ellipse at 101% 8%, #e2d8f1 0%, transparent 55%),
+    #f2efee;
+  --yl-glass-fill: #f4faffaa;
+  --yl-glass-edge: #fffffff5;
+  --yl-glass-line: #48618c3a;
+  --yl-glass-drop: #334f7547;
+  --yl-glass-sheen: #ffffffcc;
+  --yl-glass-tint: #dbe8fc77;
+  --yl-glass-shade: #35497126;
+  --yl-ceramic-edge: #68799e36;
+  --yl-ceramic-rim: #ffffffef;
+  --yl-ceramic-tint: #ecf4ffb5;
+  --yl-icon-fg: #1f56a3;
+}
+[data-theme="dark"], [data-theme="night"] {
+  --yl-glass-fill: #202d42b3;
+  --yl-glass-edge: #e4f0ff91;
+  --yl-glass-line: #adc9f44a;
+  --yl-glass-drop: #020711a8;
+  --yl-glass-sheen: #d5e8ff3b;
+  --yl-glass-tint: #6c96d730;
+  --yl-glass-shade: #0a101d78;
+  --yl-ceramic-edge: #afcbed42;
+  --yl-ceramic-rim: #cfe4ff4a;
+  --yl-ceramic-tint: #0c203c39;
+  --yl-icon-fg: #bbdaff;
+}
+[data-theme="night"] {
+  --yl-glass-fill: #1c2539c4;
+}
+[data-theme] {
+  --yl-edge-light:
+    radial-gradient(ellipse at 17% 0%, var(--yl-glass-sheen), transparent 65%),
+    radial-gradient(ellipse at 92% 100%, var(--yl-glass-tint), transparent 59%),
+    linear-gradient(162deg, transparent 47%, var(--yl-glass-shade));
+  --yl-suspended-shadow:
+    inset 0 1px 0 var(--yl-glass-edge),
+    inset 0 0 0 1px var(--yl-glass-line),
+    inset 0 -3px 5px -3px var(--yl-glass-shade),
+    0 3px 7px -3px var(--yl-glass-drop),
+    0 13px 25px -10px var(--yl-glass-drop);
+}
+
+/* The large header is a reading anchor. Keep the same hit boxes and
+   safe-area padding; only rebalance title-to-tools and horizontal rhythm. */
+[data-theme] .yl-page-heading {
+  padding-inline: clamp(16px, 4.8vw, 22px);
+  align-items: center;
+}
+[data-theme] .yl-page-heading h1 {
+  font-size: clamp(27px, 7.2vw, 31px);
+  line-height: 1.2;
+  letter-spacing: -.032em;
+}
+[data-theme] .yl-header-action.vt-card {
+  background: linear-gradient(145deg, var(--yl-glass-sheen), var(--yl-glass-fill) 76%);
+  color: var(--yl-icon-fg);
+  border-radius: 50%;
+  border-color: var(--yl-glass-line);
+  box-shadow: inset 0 1px 0 var(--yl-glass-edge), 0 2px 7px -3px var(--yl-glass-drop);
+}
+[data-theme] .vt-pastel-panel {
+  background:
+    radial-gradient(ellipse at 78% 88%, var(--yl-ceramic-tint), transparent 72%),
+    var(--yl-empty-fill);
+  padding-inline: clamp(1.25rem, 6vw, 2rem);
+  border-color: var(--yl-ceramic-edge);
+  box-shadow:
+    inset 0 1px 0 var(--yl-ceramic-rim),
+    0 3px 6px -4px var(--yl-panel-drop),
+    0 24px 44px -24px var(--yl-glass-drop);
+}
+[data-theme] .vt-pastel-panel > .vt-card {
+  color: var(--yl-icon-fg);
+  background: linear-gradient(144deg, var(--yl-glass-sheen), var(--yl-glass-fill) 76%);
+  border-color: var(--yl-ceramic-edge);
+  box-shadow: inset 0 1px 0 var(--yl-ceramic-rim), 0 8px 16px -10px var(--yl-glass-drop);
+}
+[data-theme] .yl-profile-sheet.vt-card {
+  background: var(--yl-panel);
+  border-color: var(--yl-ceramic-edge);
+  box-shadow: inset 0 1px 0 var(--yl-ceramic-rim), 0 16px 36px -10px var(--yl-glass-drop);
+}
+[data-theme] .vt-tabbar .lg-glass.lg-tab-bar-glass {
+  background-image: var(--lg-rim, none), var(--yl-edge-light);
+  box-shadow: var(--yl-suspended-shadow);
+}
+[data-theme] .vt-dialog.lg-glass.glisse-surface {
+  background-image: var(--lg-rim, none), var(--yl-edge-light);
+  box-shadow:
+    inset 0 1px 0 var(--yl-glass-edge), inset 0 0 0 1px var(--yl-glass-line),
+    0 -14px 33px -12px var(--yl-glass-drop);
+}
+[data-theme] .vt-tabbar .lg-tab-bar {
+  --lg-selection: color-mix(in srgb, var(--yl-selected) 15%, transparent);
+}
+
+/* Static fallback stays readable; no blur on list cards and no
+   gradient-position or shadow animation. The native Glisse lens still
+   handles the user's tab gesture and the app's own vibration hooks stay. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  [data-theme] .yl-header-action.vt-card {
+    background: var(--yl-panel);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-theme] :is(.yl-header-action, .vt-pastel-panel .btn-gloss, .yl-profile-sheet .lg-press):not(:disabled, [aria-disabled="true"]) {
+    transition: transform 250ms cubic-bezier(.2, .88, .35, 1.18);
+  }
+  [data-theme] :is(.yl-header-action, .vt-pastel-panel .btn-gloss, .yl-profile-sheet .lg-press):not(:disabled, [aria-disabled="true"]):active {
+    transform: translateY(1px) scale(.965);
+    transition-duration: 90ms;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-theme] :is(.yl-header-action, .vt-pastel-panel .btn-gloss, .yl-profile-sheet .lg-press) {
+    transition: none;
+  }
+}
