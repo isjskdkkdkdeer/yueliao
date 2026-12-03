@@ -14,6 +14,7 @@
    one-time flow secrets. */
 
 import { api } from "./api";
+import { setSessionToken } from "./session";
 
 const STORAGE_KEY = "yl-tg-oauth";
 const AUTHORIZE_URL = "https://oauth.telegram.org/auth";
@@ -152,11 +153,15 @@ export async function completeTelegramLogin(
   if (!params.state || params.state !== pending.state) {
     return { status: "state_mismatch" };
   }
-  await api.loginWithTelegram({
+  const res = await api.loginWithTelegram({
     code: params.code,
     code_verifier: pending.verifier,
     redirect_uri: pending.redirectUri,
     nonce: pending.nonce,
   });
+  // The device session token is this phone's login from now on:
+  // it is what keeps this Telegram account's YueLiao identity on
+  // this device even when another phone signs in elsewhere.
+  setSessionToken(res.session_token);
   return { status: "ok" };
 }

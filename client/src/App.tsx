@@ -25,6 +25,7 @@ import {
   type TelegramCallbackParams,
 } from "./telegram";
 import { mapAuthError } from "./authErrors";
+import { getSessionToken } from "./session";
 
 setFailureNoticeText((_error, message) =>
   /[一-鿿]/.test(message) ? message : t("操作失败，请检查网络后重试"),
@@ -213,7 +214,10 @@ export function App() {
 
   const settings = useQuery({
     queryKey: ["settings"],
-    queryFn: () => api.getSettings({}),
+    // This device's session token rides along so the account
+    // identity in the response is THIS phone's account, not
+    // whichever account signed in last on the shared server.
+    queryFn: () => api.getSettings({ session_token: getSessionToken() }),
   });
 
   // Root auth gate: while logged out, the ONLY surface is the
@@ -311,7 +315,7 @@ export function App() {
   // never ring my own screen.
   const incomingQuery = useQuery({
     queryKey: ["incoming-call"],
-    queryFn: () => api.pollIncomingCall({}),
+    queryFn: () => api.pollIncomingCall({ session_token: getSessionToken() }),
     enabled:
       !loggedOut &&
       !incoming &&

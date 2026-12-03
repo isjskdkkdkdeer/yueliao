@@ -537,10 +537,12 @@ const settingsOut = z.object({
   // first authorization ("" for email accounts / no picture).
   profile_picture: z.string(),
   // LiveKit credentials never leave the server — not the secret,
-  // and not the API key or WS URL either. The client learns only
-  // whether the service is configured; the call token (which
-  // carries the WS URL for that one call) is minted per call by
-  // the livekitToken action.
+  // and not the API key or WS URL either. They resolve from the
+  // settings table first, with the LIVEKIT_* server environment
+  // variables as the per-field fallback (see readLiveKitCreds).
+  // The client learns only whether the service is configured;
+  // the call token (which carries the WS URL for that one call)
+  // is minted per call by the livekitToken action.
   livekit_api_secret_set: z.boolean(),
   livekit_configured: z.boolean(),
 });
@@ -563,10 +565,40 @@ function normalizeYueliaoId(raw: string): string {
   return cleaned.startsWith("VT") ? cleaned.slice(2) : cleaned;
 }
 
-async function readSettings(ctx: Ctx): Promise<SettingsRow> {
+/* `sessionToken` is the calling DEVICE's session token (see
+   account_sessions) and it is the ONLY source of identity here:
+   every account-bound field below — signed-in state, YueLiao ID,
+   account email, provider, profile name / picture, Telegram
+   username — is read from THAT device's account. A request with
+   no token, or a token that no longer resolves, is signed out:
+   identity fields are the empty defaults, NEVER the shared
+   settings keys. (The old no-token fallback to the global
+   session marker is what merged two phones with two different
+   Telegram accounts into one identity, and let a device that
+   never signed in inherit the last account that did.) App
+   preferences (theme, language, subtitle size…) stay shared
+   settings in both modes — they are not account identity. */
+async function readSettings(
+  ctx: Ctx,
+  sessionToken?: string,
+): Promise<SettingsRow> {
   const db = ctx.db<typeof schema>();
   const rows = await db.select().from(schema.settings);
   const map = new Map(rows.map((r) => [r.key, r.value]));
+  // LiveKit configured state follows the same resolution as
+  // readLiveKitCreds: stored settings first, the LIVEKIT_*
+  // server environment variables as the per-field fallback —
+  // so the flags the client gates real calls on agree with
+  // what livekitToken can actually do on an env-only
+  // deployment.
+  const lkCreds = mergeLiveKitCreds(
+    {
+      wsUrl: map.get("livekit_ws_url") ?? "",
+      apiKey: map.get("livekit_api_key") ?? "",
+      apiSecret: map.get("livekit_api_secret") ?? "",
+    },
+    await readLiveKitEnv(ctx),
+  );
   // ID is the unique, immutable account identifier. Generate and
   // persist it once on first read so the QR code (whose content is
   // exactly this ID) is stable across opens.
@@ -589,7 +621,7 @@ async function readSettings(ctx: Ctx): Promise<SettingsRow> {
   // device ID stands unchanged. The session account is resolved
   // provider-agnostically (see resolveSessionAccount): email and
   // Telegram accounts both land here.
-  const sessionAccount = await resolveSessionAccount(ctx, map);
+  const sessionAccount = await resolveSessionAccount(ctx, sessionToken);
   if (sessionAccount) {
     accountId = await ensureAccountYueliaoId(ctx, sessionAccount);
   }
@@ -600,10 +632,17 @@ async function readSettings(ctx: Ctx): Promise<SettingsRow> {
   const defFrom = from === "vi" ? "vi" : "zh";
   const genderRaw = map.get("gender");
   return {
-    profile_name: map.get("profile_name") ?? "我",
+    // The profile name is strictly the session account's own —
+    // never the shared key, which may hold a DIFFERENT account's
+    // name on a multi-device server. Signed out (no token, or a
+    // token that no longer resolves) it is the default; Telegram
+    // logins backfill the name from the ID token (see
+    // loginWithTelegram), and profile edits write the account
+    // row (see updateSettings).
+    profile_name: sessionAccount?.profileName || "我",
     gender: genderRaw === "male" || genderRaw === "female" ? genderRaw : "hidden",
     region: map.get("region") ?? "",
-    email: map.get("email") ?? "",
+    email: sessionAccount?.email ?? "",
     account_id: accountId,
     signature: map.get("signature") ?? "",
     // Default appearance is 浅色 (pearl white-translucent) — the
@@ -629,21 +668,23 @@ async function readSettings(ctx: Ctx): Promise<SettingsRow> {
           : "none",
     default_from: defFrom,
     default_to: to === "zh" || to === "vi" ? to : defFrom === "zh" ? "vi" : "zh",
-    logged_out: map.get("logged_out") === "1",
-    account_email: map.get("account_email") ?? "",
+    // Signed-in state and identity come from the token's account
+    // alone — another device signing in (or out) on the shared
+    // server must not flip this device, and a token-less request
+    // is signed out, full stop.
+    logged_out: !sessionAccount,
+    account_email: sessionAccount?.email ?? "",
     account_provider: !sessionAccount
       ? "none"
       : sessionAccount.telegramId
         ? "telegram"
         : "email",
-    telegram_username: map.get("telegram_username") ?? "",
-    profile_picture: map.get("profile_picture") ?? "",
+    telegram_username: sessionAccount?.telegramUsername ?? "",
+    profile_picture: sessionAccount?.profilePicture ?? "",
     // The credentials themselves never leave the server; the client
-    // only learns whether they are stored.
-    livekit_api_secret_set: Boolean(map.get("livekit_api_secret")),
-    livekit_configured: Boolean(
-      map.get("livekit_ws_url") && map.get("livekit_api_key") && map.get("livekit_api_secret"),
-    ),
+    // only learns whether they resolve (settings table or .env).
+    livekit_api_secret_set: Boolean(lkCreds.apiSecret),
+    livekit_configured: Boolean(lkCreds.wsUrl && lkCreds.apiKey && lkCreds.apiSecret),
   };
 }
 
@@ -846,73 +887,129 @@ async function setSettingKeys(
   }
 }
 
-/* Resolves the account the current session is signed in as, or
-   null when signed out. The session is provider-agnostic: the
-   primary marker is `session_account_id` (the account row's PK,
-   written by every provider's sign-in), and `account_email` is
-   kept as the legacy fallback for sessions opened before the
-   marker existed. Logout only flips `logged_out` — the account
-   row itself is never touched by logout, so signing back in
-   restores everything. */
+/* ---------- Device sessions ----------
+   A login mints a random token for the calling device only; the
+   client stores it locally and presents it as `session_token`.
+   Only the token's SHA-256 hash is stored server-side. When a
+   token is presented it is AUTHORITATIVE: it resolves to its own
+   account or to nothing — it never falls back to the global
+   marker, which is exactly the fallback that merged two phones
+   with two different Telegram accounts into one identity. */
+
+async function hashSessionToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`yl-session:${token}`),
+  );
+  return toHex(new Uint8Array(digest));
+}
+
+async function createDeviceSession(
+  ctx: Ctx,
+  accountId: number,
+): Promise<string> {
+  const token = randomHex(32);
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.accountSessions).values({
+    tokenHash: await hashSessionToken(token),
+    accountId,
+  });
+  return token;
+}
+
+async function deleteDeviceSession(
+  ctx: Ctx,
+  sessionToken: string,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  await db
+    .delete(schema.accountSessions)
+    .where(
+      eq(schema.accountSessions.tokenHash, await hashSessionToken(sessionToken)),
+    );
+}
+
+/* Resolves the account the calling device is signed in as, or
+   null when signed out. The device session token is the ONLY
+   credential: no token (or one that no longer resolves) means
+   signed out. There is deliberately NO fallback to the legacy
+   global markers (`session_account_id` / `account_email` in the
+   shared settings keys): that fallback resolved a token-less
+   request to whichever account signed in last on the server, so
+   two phones with two different Telegram accounts — and even a
+   phone that never signed in — all inherited one identity. The
+   marker keys are still written at sign-in (see
+   startAccountSession) purely as bookkeeping for the global
+   close-out checks in updateSettings / deleteAccount; nothing
+   resolves identity from them anymore. */
 async function resolveSessionAccount(
   ctx: Ctx,
-  map?: Map<string, string>,
+  sessionToken?: string,
 ): Promise<AccountRow | null> {
+  if (!sessionToken?.trim()) return null;
   const db = ctx.db<typeof schema>();
-  let settingsMap = map;
-  if (!settingsMap) {
-    const rows = await db.select().from(schema.settings);
-    settingsMap = new Map(rows.map((r) => [r.key, r.value]));
-  }
-  if (settingsMap.get("logged_out") === "1") return null;
-  const pkRaw = settingsMap.get("session_account_id") ?? "";
-  const pk = Number(pkRaw);
-  if (pkRaw && Number.isInteger(pk) && pk > 0) {
-    const [byPk] = await db
-      .select()
-      .from(schema.accounts)
-      .where(eq(schema.accounts.id, pk))
-      .limit(1);
-    if (byPk) return byPk;
-  }
-  const email = settingsMap.get("account_email") ?? "";
-  if (email) {
-    const [byEmail] = await db
-      .select()
-      .from(schema.accounts)
-      .where(eq(schema.accounts.email, email))
-      .limit(1);
-    if (byEmail) return byEmail;
-  }
-  return null;
+  const [session] = await db
+    .select({ accountId: schema.accountSessions.accountId })
+    .from(schema.accountSessions)
+    .where(
+      eq(
+        schema.accountSessions.tokenHash,
+        await hashSessionToken(sessionToken.trim()),
+      ),
+    )
+    .limit(1);
+  if (!session) return null;
+  const [account] = await db
+    .select()
+    .from(schema.accounts)
+    .where(eq(schema.accounts.id, session.accountId))
+    .limit(1);
+  return account ?? null;
 }
 
 /* Opens the session for an account, whichever provider proved
-   it. Email accounts also bind the profile email; Telegram
-   accounts have no email, so the profile email is cleared
-   instead of inheriting a previous account's. */
+   it. The session IS the fresh DEVICE session token minted here:
+   returned to the caller and stored by that client only, it is
+   the sole credential resolveSessionAccount honours. Other
+   devices keep their own tokens and their own accounts. The
+   legacy global marker keys are still written, but only as
+   bookkeeping for the global close-out checks in updateSettings
+   / deleteAccount — no identity is ever resolved from them.
+   Email accounts also bind the profile email; Telegram accounts
+   have no email, so the profile email is cleared instead of
+   inheriting a previous account's. */
 async function startAccountSession(
   ctx: Ctx,
   account: AccountRow,
-): Promise<SettingsRow> {
+): Promise<{ settings: SettingsRow; session_token: string }> {
   await setSettingKeys(ctx, [
     { key: "session_account_id", value: String(account.id) },
     { key: "account_email", value: account.email ?? "" },
     { key: "email", value: account.email ?? "" },
     { key: "logged_out", value: "0" },
   ]);
+  const session_token = await createDeviceSession(ctx, account.id);
   ctx.invalidateQueries();
-  return readSettings(ctx);
+  // Read back through the NEW token: identity comes from the
+  // token's account, and a token-less read would (correctly)
+  // report this device as signed out.
+  return { settings: await readSettings(ctx, session_token), session_token };
 }
 
-async function startSession(ctx: Ctx, email: string): Promise<SettingsRow> {
+async function startSession(
+  ctx: Ctx,
+  email: string,
+): Promise<{ settings: SettingsRow; session_token: string }> {
   const account = await findAccount(ctx, email);
   if (!account) throw new Error("账号不存在");
   return startAccountSession(ctx, account);
 }
 
-async function requireSessionAccount(ctx: Ctx): Promise<AccountRow> {
-  const account = await resolveSessionAccount(ctx);
+async function requireSessionAccount(
+  ctx: Ctx,
+  sessionToken?: string,
+): Promise<AccountRow> {
+  const account = await resolveSessionAccount(ctx, sessionToken);
   if (!account) throw new Error("请先登录");
   return account;
 }
@@ -921,8 +1018,11 @@ async function requireSessionAccount(ctx: Ctx): Promise<AccountRow> {
    send-a-change-code): the session account must be an email
    account. A Telegram account has no email credential to change
    and gets a clear refusal instead of a confusing failure. */
-async function requireSessionEmail(ctx: Ctx): Promise<string> {
-  const account = await requireSessionAccount(ctx);
+async function requireSessionEmail(
+  ctx: Ctx,
+  sessionToken?: string,
+): Promise<string> {
+  const account = await requireSessionAccount(ctx, sessionToken);
   if (!account.email) {
     throw new Error("当前账号通过 Telegram 登录，没有绑定邮箱");
   }
@@ -1007,15 +1107,47 @@ async function logSttSwitch(
   });
 }
 
+/* LiveKit credential resolution, shared by every consumer
+   (call tokens, status, diagnostics, the settings flags): the
+   settings table wins FIELD BY FIELD; any field the table
+   leaves empty falls back to the LIVEKIT_WS_URL /
+   LIVEKIT_API_KEY / LIVEKIT_API_SECRET server environment
+   variables (read by the privileged livekitEnvCreds handler —
+   action code never touches process.env). That keeps a
+   deployment whose database lost the stored credentials
+   configurable from .env alone, Telegram/Resend-style. The
+   secret signs call tokens here on the server only; it never
+   reaches the client. Every action whose handler reaches this
+   helper (directly or through readSettings) declares
+   privileged.livekitEnvCreds. */
+async function readLiveKitEnv(ctx: Ctx): Promise<{ wsUrl: string; apiKey: string; apiSecret: string }> {
+  const env = await ctx.executePrivileged(privileged.livekitEnvCreds, {});
+  return { wsUrl: env.ws_url, apiKey: env.api_key, apiSecret: env.api_secret };
+}
+
+function mergeLiveKitCreds(
+  stored: { wsUrl: string; apiKey: string; apiSecret: string },
+  env: { wsUrl: string; apiKey: string; apiSecret: string },
+): { wsUrl: string; apiKey: string; apiSecret: string } {
+  return {
+    wsUrl: stored.wsUrl || env.wsUrl,
+    apiKey: stored.apiKey || env.apiKey,
+    apiSecret: stored.apiSecret || env.apiSecret,
+  };
+}
+
 async function readLiveKitCreds(ctx: Ctx): Promise<{ wsUrl: string; apiKey: string; apiSecret: string }> {
   const db = ctx.db<typeof schema>();
   const rows = await db.select().from(schema.settings);
   const map = new Map(rows.map((r) => [r.key, r.value]));
-  return {
-    wsUrl: map.get("livekit_ws_url") ?? "",
-    apiKey: map.get("livekit_api_key") ?? "",
-    apiSecret: map.get("livekit_api_secret") ?? "",
-  };
+  return mergeLiveKitCreds(
+    {
+      wsUrl: map.get("livekit_ws_url") ?? "",
+      apiKey: map.get("livekit_api_key") ?? "",
+      apiSecret: map.get("livekit_api_secret") ?? "",
+    },
+    await readLiveKitEnv(ctx),
+  );
 }
 
 /* The Deepgram API key stored server-side in the settings table
@@ -1049,10 +1181,14 @@ async function readGroqKey(ctx: Ctx): Promise<string> {
 export const Actions = {
   // ---------- Contacts ----------
   listContacts: defineAction({
-    description: "Lists all contacts, in creation order.",
-    request: z.object({}),
+    description:
+      "Lists all contacts, in creation order. With a device session token, 'my own ID' in the friend-pair filter is that device's account.",
+    request: z.object({
+      session_token: z.string().trim().max(128).optional(),
+    }),
     response: z.object({ contacts: z.array(contactOut) }),
-    async handler(ctx) {
+    privileged: [privileged.livekitEnvCreds],
+    async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -1064,7 +1200,7 @@ export const Actions = {
       // never appear in my own list. Applies only while signed
       // in; signed out nothing is filtered, and rows with no
       // yueliao_id (hand-added entries) always show.
-      const settings = await readSettings(ctx);
+      const settings = await readSettings(ctx, args.session_token);
       const signedIn = settings.account_provider !== "none" && !settings.logged_out;
       const visible = signedIn
         ? rows.filter((r) => r.yueliaoId !== settings.account_id)
@@ -1088,6 +1224,10 @@ export const Actions = {
     request: z.object({
       yueliao_id: z.string().trim().min(1).max(20),
       name: z.string().trim().min(1).max(40),
+      // The caller's device session: "me" is THIS device's
+      // account, so a friend added on one phone is added for that
+      // phone's account even when another phone signed in later.
+      session_token: z.string().trim().max(128).optional(),
     }),
     response: z.object({
       contact: contactOut,
@@ -1095,6 +1235,7 @@ export const Actions = {
       // existing contact is returned and nothing was created.
       already_friend: z.boolean(),
     }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       // Pure 9-digit IDs are the current form; the legacy VT
@@ -1103,8 +1244,8 @@ export const Actions = {
       if (!/^\d{9}$/.test(targetId)) {
         throw new Error("越聊 ID 格式不对：应为 9 位数字");
       }
-      const settings = await readSettings(ctx);
-      const me = await resolveSessionAccount(ctx);
+      const settings = await readSettings(ctx, args.session_token);
+      const me = await resolveSessionAccount(ctx, args.session_token);
       if (!me || settings.logged_out) {
         throw new Error("请先登录越聊账号，再用 ID 添加好友");
       }
@@ -1369,6 +1510,7 @@ export const Actions = {
       privileged.translationConfig,
       privileged.glmTranslate,
       privileged.gptTranslate,
+      privileged.livekitEnvCreds,
     ],
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -1589,10 +1731,15 @@ export const Actions = {
       contact_id: z.number().int().positive().nullable(),
       contact_name: z.string().max(40),
       kind: z.enum(["video", "voice"]),
+      // The caller's device session: stamps the signal with the
+      // calling account so the incoming poller can keep the ring
+      // away from every device signed in as the caller.
+      session_token: z.string().trim().max(128).optional(),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      const caller = await resolveSessionAccount(ctx, args.session_token);
       const [row] = await db
         .insert(schema.callSignals)
         .values({
@@ -1600,6 +1747,7 @@ export const Actions = {
           contactName: args.contact_name,
           kind: args.kind,
           status: "ringing",
+          fromAccountId: caller?.id ?? null,
         })
         .returning({ id: schema.callSignals.id });
       if (!row) throw new Error("signalCall: insert returned no rows");
@@ -1609,8 +1757,10 @@ export const Actions = {
 
   pollIncomingCall: defineAction({
     description:
-      "Returns the freshest still-ringing incoming call signal (60s ring window), lazily marking stale ringing signals as missed; null when nobody is calling.",
-    request: z.object({}),
+      "Returns the freshest still-ringing incoming call signal (60s ring window), lazily marking stale ringing signals as missed; null when nobody is calling. The poller must present a valid device session token — a token-less (signed-out) poller is always told nobody is calling, so a ring can never surface on a device that is not signed in. A signal stamped with the polling device's own account (from_account_id) is never returned to it — your own outgoing call cannot ring your own phone, even in a fresh session.",
+    request: z.object({
+      session_token: z.string().trim().max(128).optional(),
+    }),
     response: z.object({
       call: z
         .object({
@@ -1622,8 +1772,13 @@ export const Actions = {
         })
         .nullable(),
     }),
-    async handler(ctx) {
+    async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      const me = await resolveSessionAccount(ctx, args.session_token);
+      // Signed out (no token, or one that no longer resolves):
+      // nobody is calling THIS device. Without this gate a
+      // token-less poller would be handed other accounts' rings.
+      if (!me) return { call: null };
       const rows = await db
         .select()
         .from(schema.callSignals)
@@ -1632,6 +1787,9 @@ export const Actions = {
         .limit(5);
       const now = Date.now();
       for (const r of rows) {
+        // My own outgoing call, ringing for someone else: never
+        // raise my own incoming screen for it.
+        if (r.fromAccountId === me.id) continue;
         if (now - r.createdAt.getTime() > 60_000) {
           await db
             .update(schema.callSignals)
@@ -2002,11 +2160,15 @@ export const Actions = {
   // ---------- LiveKit (real calls via LiveKit Cloud) ----------
   livekitToken: defineAction({
     description:
-      "Issues a short-lived LiveKit join token signed server-side with the user's stored LiveKit Cloud credentials. Returns configured=false when no credentials are stored; the API secret never leaves the server.",
+      "Issues a short-lived LiveKit join token signed server-side with the resolved LiveKit Cloud credentials (settings table first, LIVEKIT_* server environment variables as fallback). Returns configured=false when no credentials resolve; the API secret never leaves the server.",
     request: z.object({
       contact_id: z.number().int().positive().nullable().default(null),
       contact_name: z.string().max(40).default(""),
       kind: z.enum(["video", "voice"]).default("video"),
+      // The caller's device session: the LiveKit identity and
+      // display name minted into the token are THIS device's
+      // account's, not whichever account signed in last.
+      session_token: z.string().trim().max(128).optional(),
     }),
     response: z.object({
       configured: z.boolean(),
@@ -2016,6 +2178,7 @@ export const Actions = {
       identity: z.string(),
       message: z.string(),
     }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx, args) {
       const creds = await readLiveKitCreds(ctx);
       if (!creds.wsUrl || !creds.apiKey || !creds.apiSecret) {
@@ -2038,7 +2201,7 @@ export const Actions = {
           message: "通话服务未就绪，请联系管理员配置",
         };
       }
-      const settings = await readSettings(ctx);
+      const settings = await readSettings(ctx, args.session_token);
       const roomName = args.contact_id
         ? `yueliao-contact-${args.contact_id}`
         : "yueliao-general";
@@ -2069,12 +2232,14 @@ export const Actions = {
   }),
 
   livekitStatus: defineAction({
-    description: "Reports whether LiveKit Cloud credentials are stored, without exposing the secret.",
+    description:
+      "Reports whether LiveKit Cloud credentials resolve (settings table first, LIVEKIT_* server environment variables as fallback), without exposing the secret.",
     request: z.object({}),
     response: z.object({
       configured: z.boolean(),
       api_secret_set: z.boolean(),
     }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx) {
       const creds = await readLiveKitCreds(ctx);
       return {
@@ -2749,6 +2914,7 @@ export const Actions = {
       "Returns the configured LiveKit host for the network diagnostics page (the WS URL is not a secret — the call token flow already hands it to the client per call; the API key and secret never leave the server).",
     request: z.object({}),
     response: z.object({ configured: z.boolean(), ws_url: z.string() }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx) {
       const creds = await readLiveKitCreds(ctx);
       const configured = Boolean(creds.wsUrl && creds.apiKey && creds.apiSecret);
@@ -2758,16 +2924,21 @@ export const Actions = {
 
   // ---------- Settings ----------
   getSettings: defineAction({
-    description: "Returns the user's profile and app preferences.",
-    request: z.object({}),
+    description:
+      "Returns the user's profile and app preferences. The account-bound fields describe the account behind the caller's device session token; with no token (or one that no longer resolves) the caller is signed out and every identity field is an empty default — never another account's data.",
+    request: z.object({
+      session_token: z.string().trim().max(128).optional(),
+    }),
     response: z.object({ settings: settingsOut }),
-    async handler(ctx) {
-      return { settings: await readSettings(ctx) };
+    privileged: [privileged.livekitEnvCreds],
+    async handler(ctx, args) {
+      return { settings: await readSettings(ctx, args.session_token) };
     },
   }),
 
   updateSettings: defineAction({
     description: "Updates profile name, theme, subtitle size or auto-translate.",
+    privileged: [privileged.livekitEnvCreds],
     request: z.object({
       profile_name: z.string().trim().min(1).max(20).optional(),
       gender: z.enum(["male", "female", "hidden"]).optional(),
@@ -2787,6 +2958,10 @@ export const Actions = {
       default_to: lang.optional(),
       no_translate_lang: z.enum(["none", "zh", "vi"]).optional(),
       logged_out: z.boolean().optional(),
+      // The calling device's session token: profile edits land on
+      // that device's account row, and 退出登录 ends only that
+      // device's session (see the handler).
+      session_token: z.string().trim().max(128).optional(),
       livekit_ws_url: z.string().trim().max(300).optional(),
       livekit_api_key: z.string().trim().max(120).optional(),
       livekit_api_secret: z.string().trim().max(300).optional(),
@@ -2803,11 +2978,24 @@ export const Actions = {
     response: z.object({ settings: settingsOut }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      // Device-session mode: the token decides whose profile this
+      // edit touches and whose logout this is. A PROFILE edit
+      // whose session does not resolve — stale token, or no token
+      // at all — must not silently land in the shared profile
+      // keys (where it would surface as another device's name):
+      // that edit is refused. Preference-only writes (language,
+      // theme…) carry no account identity and proceed as before,
+      // so a stale token can never wedge the signed-out welcome
+      // page's own settings.
+      const tokenAccount = await resolveSessionAccount(ctx, args.session_token);
+      if (!tokenAccount && args.profile_name !== undefined) {
+        throw new Error("登录已失效，请重新登录");
+      }
       // A bound account's email is the login credential: it may
       // only change through the verified change-email flow in
       // 账号安全, never through a plain profile edit.
       if (args.email !== undefined) {
-        const current = await readSettings(ctx);
+        const current = await readSettings(ctx, args.session_token);
         if (
           current.account_email &&
           args.email.trim().toLowerCase() !== current.account_email
@@ -2862,8 +3050,24 @@ export const Actions = {
         writes.push({ key: "default_to", value: args.default_to });
       if (args.no_translate_lang !== undefined)
         writes.push({ key: "no_translate_lang", value: args.no_translate_lang });
-      if (args.logged_out !== undefined)
-        writes.push({ key: "logged_out", value: args.logged_out ? "1" : "0" });
+      if (args.logged_out !== undefined) {
+        if (args.session_token && tokenAccount) {
+          // Per-device logout: end ONLY this device's session.
+          // The shared logged_out flag flips only when the global
+          // session is this same account — another phone signed
+          // in as a different account stays signed in.
+          if (args.logged_out) {
+            await deleteDeviceSession(ctx, args.session_token);
+            const rows = await db.select().from(schema.settings);
+            const map = new Map(rows.map((r) => [r.key, r.value]));
+            if (map.get("session_account_id") === String(tokenAccount.id)) {
+              writes.push({ key: "logged_out", value: "1" });
+            }
+          }
+        } else {
+          writes.push({ key: "logged_out", value: args.logged_out ? "1" : "0" });
+        }
+      }
       if (args.livekit_ws_url !== undefined)
         writes.push({ key: "livekit_ws_url", value: args.livekit_ws_url });
       if (args.livekit_api_key !== undefined)
@@ -2883,8 +3087,18 @@ export const Actions = {
             set: { value: w.value },
           });
       }
+      // In device-session mode a profile-name edit belongs to the
+      // account itself, so it follows the account to every device
+      // signed in as it — and never leaks into another account's
+      // profile through the shared settings key.
+      if (args.profile_name !== undefined && tokenAccount) {
+        await db
+          .update(schema.accounts)
+          .set({ profileName: args.profile_name })
+          .where(eq(schema.accounts.id, tokenAccount.id));
+      }
       ctx.invalidateQueries();
-      return { settings: await readSettings(ctx) };
+      return { settings: await readSettings(ctx, args.session_token) };
     },
   }),
 
@@ -2981,6 +3195,7 @@ export const Actions = {
     request: z.object({
       email: z.string().trim().min(3).max(60),
       purpose: z.enum(["register", "login", "change"]),
+      session_token: z.string().trim().max(128).optional(),
     }),
     response: z.object({
       sent: z.boolean(),
@@ -2997,7 +3212,7 @@ export const Actions = {
         throw new Error("该邮箱尚未注册，请先注册");
       }
       if (args.purpose === "change") {
-        const current = await requireSessionEmail(ctx);
+        const current = await requireSessionEmail(ctx, args.session_token);
         if (email === current) throw new Error("新邮箱与当前邮箱相同");
         if (account) throw new Error("该邮箱已被其他账号注册");
       }
@@ -3076,13 +3291,14 @@ export const Actions = {
 
   registerAccount: defineAction({
     description:
-      "Creates a real account after verifying the emailed registration code, stores a PBKDF2 password hash, and signs the new account in.",
+      "Creates a real account after verifying the emailed registration code, stores a PBKDF2 password hash, and signs the new account in on this device (returns the device session token).",
     request: z.object({
       email: z.string().trim().min(3).max(60),
       code: z.string().trim().regex(/^\d{6}$/, "验证码是 6 位数字"),
       password: z.string().min(6).max(64),
     }),
-    response: z.object({ settings: settingsOut }),
+    response: z.object({ settings: settingsOut, session_token: z.string() }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx, args) {
       const email = normalizeEmail(args.email);
       if (await findAccount(ctx, email)) {
@@ -3097,56 +3313,60 @@ export const Actions = {
         // handle other accounts add it by.
         yueliaoId: await mintYueliaoId(ctx),
       });
-      return { settings: await startSession(ctx, email) };
+      return startSession(ctx, email);
     },
   }),
 
   loginWithPassword: defineAction({
     description:
-      "Signs in with email + password (the password set at registration), verified against the stored PBKDF2 hash.",
+      "Signs in with email + password (the password set at registration), verified against the stored PBKDF2 hash. Returns this device's session token.",
     request: z.object({
       email: z.string().trim().min(3).max(60),
       password: z.string().min(1).max(64),
     }),
-    response: z.object({ settings: settingsOut }),
+    response: z.object({ settings: settingsOut, session_token: z.string() }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx, args) {
       const email = normalizeEmail(args.email);
       const account = await findAccount(ctx, email);
       if (!account || !(await verifyPassword(args.password, account.passwordHash))) {
         throw new Error("邮箱或密码不正确");
       }
-      return { settings: await startSession(ctx, email) };
+      return startSession(ctx, email);
     },
   }),
 
   loginWithCode: defineAction({
     description:
-      "Signs in with email + the 6-digit code sent by sendEmailCode (purpose login). The account must already exist.",
+      "Signs in with email + the 6-digit code sent by sendEmailCode (purpose login). The account must already exist. Returns this device's session token.",
     request: z.object({
       email: z.string().trim().min(3).max(60),
       code: z.string().trim().regex(/^\d{6}$/, "验证码是 6 位数字"),
     }),
-    response: z.object({ settings: settingsOut }),
+    response: z.object({ settings: settingsOut, session_token: z.string() }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx, args) {
       const email = normalizeEmail(args.email);
       if (!(await findAccount(ctx, email))) {
         throw new Error("该邮箱尚未注册，请先注册");
       }
       await verifyEmailCode(ctx, email, "login", args.code);
-      return { settings: await startSession(ctx, email) };
+      return startSession(ctx, email);
     },
   }),
 
   changeAccountEmail: defineAction({
     description:
-      "Changes the signed-in account's email after verifying the code sent to the NEW address (purpose change). The account row, the session marker and the profile email all move together; nothing changes when verification fails.",
+      "Changes the signed-in account's email after verifying the code sent to the NEW address (purpose change). The account row, the session marker and the profile email all move together; nothing changes when verification fails. The session is resolved from the caller's device token when one is presented, and a fresh device token is returned.",
     request: z.object({
       new_email: z.string().trim().min(3).max(60),
       code: z.string().trim().regex(/^\d{6}$/, "验证码是 6 位数字"),
+      session_token: z.string().trim().max(128).optional(),
     }),
-    response: z.object({ settings: settingsOut }),
+    response: z.object({ settings: settingsOut, session_token: z.string() }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx, args) {
-      const current = await requireSessionEmail(ctx);
+      const current = await requireSessionEmail(ctx, args.session_token);
       const email = normalizeEmail(args.new_email);
       if (email === current) throw new Error("新邮箱与当前邮箱相同");
       if (await findAccount(ctx, email)) {
@@ -3158,20 +3378,22 @@ export const Actions = {
         .update(schema.accounts)
         .set({ email })
         .where(eq(schema.accounts.email, current));
-      return { settings: await startSession(ctx, email) };
+      return startSession(ctx, email);
     },
   }),
 
   changePassword: defineAction({
     description:
-      "Changes the signed-in account's password after verifying the current one; the new password is stored as a PBKDF2 hash.",
+      "Changes the signed-in account's password after verifying the current one; the new password is stored as a PBKDF2 hash. The session is resolved from the caller's device token when one is presented.",
     request: z.object({
       current_password: z.string().min(1).max(64),
       new_password: z.string().min(6).max(64),
+      session_token: z.string().trim().max(128).optional(),
     }),
     response: z.object({ settings: settingsOut }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx, args) {
-      const current = await requireSessionEmail(ctx);
+      const current = await requireSessionEmail(ctx, args.session_token);
       const account = await findAccount(ctx, current);
       if (!account || !(await verifyPassword(args.current_password, account.passwordHash))) {
         throw new Error("当前密码不正确");
@@ -3181,7 +3403,7 @@ export const Actions = {
         .update(schema.accounts)
         .set({ passwordHash: await hashPassword(args.new_password) })
         .where(eq(schema.accounts.email, current));
-      return { settings: await readSettings(ctx) };
+      return { settings: await readSettings(ctx, args.session_token) };
     },
   }),
 
@@ -3239,8 +3461,8 @@ export const Actions = {
       redirect_uri: z.string().trim().min(1).max(500),
       nonce: z.string().trim().min(8).max(128),
     }),
-    response: z.object({ settings: settingsOut }),
-    privileged: [privileged.telegramExchangeCode],
+    response: z.object({ settings: settingsOut, session_token: z.string() }),
+    privileged: [privileged.telegramExchangeCode, privileged.livekitEnvCreds],
     async handler(ctx, args) {
       const result = await ctx.executePrivileged(
         privileged.telegramExchangeCode,
@@ -3297,38 +3519,53 @@ export const Actions = {
         }
         if (!account) throw new Error("Telegram 登录失败，请稍后重试");
       }
-      if (isNewAccount) {
-        // First registration fills the profile from the ID token:
-        // the Telegram display name becomes the profile name and
-        // the picture URL is kept for the profile surfaces. Later
-        // logins never overwrite a profile the user has edited.
-        const writes: { key: string; value: string }[] = [];
-        const displayName = result.name.trim().slice(0, 20);
-        if (displayName) {
-          writes.push({ key: "profile_name", value: displayName });
-        }
-        if (result.picture) {
-          writes.push({ key: "profile_picture", value: result.picture });
-        }
-        if (writes.length > 0) await setSettingKeys(ctx, writes);
+      // The Telegram profile belongs to the ACCOUNT, not to the
+      // shared settings: the display name / picture / username are
+      // stored on the account row, so this phone signing in never
+      // renames another phone's account. First registration fills
+      // them from the ID token; later logins only backfill fields
+      // the account does not have yet (accounts created before
+      // per-account profiles heal on their next login) and refresh
+      // the username — a profile the user edited is never
+      // overwritten.
+      const displayName = result.name.trim().slice(0, 20);
+      const accountProfile: {
+        profileName?: string;
+        profilePicture?: string;
+        telegramUsername: string;
+      } = { telegramUsername: result.username };
+      if (isNewAccount || !account.profileName) {
+        if (displayName) accountProfile.profileName = displayName;
       }
-      await setSettingKeys(ctx, [
-        { key: "telegram_username", value: result.username },
-      ]);
-      return { settings: await startAccountSession(ctx, account) };
+      if (isNewAccount || !account.profilePicture) {
+        if (result.picture) accountProfile.profilePicture = result.picture;
+      }
+      await db
+        .update(schema.accounts)
+        .set(accountProfile)
+        .where(eq(schema.accounts.id, account.id));
+      return startAccountSession(ctx, account);
     },
   }),
 
   deleteAccount: defineAction({
     description:
-      "Permanently deletes the signed-in account (email or Telegram provider alike) together with its related data: the account row, its outstanding email codes, and the friend-pair contact rows that carry its YueLiao ID. The session is closed; local chats and call logs on this device are not account data and stay, exactly as after a logout.",
-    request: z.object({}),
+      "Permanently deletes the signed-in account (email or Telegram provider alike) together with its related data: the account row, its device sessions, its outstanding email codes, and the friend-pair contact rows that carry its YueLiao ID. The session is closed; local chats and call logs on this device are not account data and stay, exactly as after a logout. The account is resolved from the caller's device token when one is presented, so one phone can never delete another phone's account.",
+    request: z.object({
+      session_token: z.string().trim().max(128).optional(),
+    }),
     response: z.object({ settings: settingsOut }),
-    async handler(ctx) {
-      const account = await requireSessionAccount(ctx);
+    privileged: [privileged.livekitEnvCreds],
+    async handler(ctx, args) {
+      const account = await requireSessionAccount(ctx, args.session_token);
       const db = ctx.db<typeof schema>();
       const myId = account.yueliaoId;
       const statements: BatchItem<"sqlite">[] = [];
+      statements.push(
+        db
+          .delete(schema.accountSessions)
+          .where(eq(schema.accountSessions.accountId, account.id)),
+      );
       if (account.email) {
         statements.push(
           db
@@ -3351,16 +3588,31 @@ export const Actions = {
       );
       const [first, ...rest] = statements;
       if (first) await db.batch([first, ...rest]);
-      await setSettingKeys(ctx, [
-        { key: "session_account_id", value: "" },
-        { key: "account_email", value: "" },
-        { key: "email", value: "" },
-        { key: "telegram_username", value: "" },
-        { key: "profile_picture", value: "" },
-        { key: "logged_out", value: "1" },
-      ]);
+      // Close the global session markers only when they belong
+      // to the deleted account. (requireSessionAccount above has
+      // already refused a token-less call, so a token is always
+      // present here.) Another device's account holding the
+      // global marker is not this deletion's business.
+      let closeGlobal = !args.session_token;
+      if (args.session_token) {
+        const rows = await db.select().from(schema.settings);
+        const map = new Map(rows.map((r) => [r.key, r.value]));
+        closeGlobal =
+          map.get("session_account_id") === String(account.id) ||
+          map.get("account_email") === (account.email ?? "");
+      }
+      if (closeGlobal) {
+        await setSettingKeys(ctx, [
+          { key: "session_account_id", value: "" },
+          { key: "account_email", value: "" },
+          { key: "email", value: "" },
+          { key: "telegram_username", value: "" },
+          { key: "profile_picture", value: "" },
+          { key: "logged_out", value: "1" },
+        ]);
+      }
       ctx.invalidateQueries();
-      return { settings: await readSettings(ctx) };
+      return { settings: await readSettings(ctx, args.session_token) };
     },
   }),
 } satisfies ActionsModule;

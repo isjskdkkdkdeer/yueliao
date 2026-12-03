@@ -88,6 +88,14 @@ export const callSignals = sqliteTable("call_signals", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   contactId: integer("contact_id"),
   contactName: text("contact_name").notNull().default(""),
+  // The account that placed the call (resolved from the caller's
+  // device session token when one was presented). The incoming
+  // poller never returns a signal to its own caller, so with
+  // several devices signed in as different accounts an outgoing
+  // call no longer rings every open app — including a fresh
+  // session on the caller's own phone. Null on signals created
+  // before this column existed / without a session token.
+  fromAccountId: integer("from_account_id"),
   kind: text("kind", { enum: ["video", "voice"] }).notNull(),
   status: text("status", {
     enum: ["ringing", "accepted", "declined", "cancelled", "missed"],
@@ -136,6 +144,37 @@ export const accounts = sqliteTable("accounts", {
   // stay valid until their backfill lands; the unique index still
   // guarantees no two accounts ever share an ID.
   yueliaoId: text("yueliao_id").unique(),
+  // Per-account profile fields. These used to live only in the
+  // single global settings table (profile_name / profile_picture
+  // / telegram_username keys), which meant whichever account
+  // signed in last overwrote them for EVERY device — two phones
+  // signed in with two different Telegram accounts saw one
+  // shared identity. The account row is the durable home now;
+  // the settings keys remain as the legacy single-device mirror.
+  profileName: text("profile_name").notNull().default(""),
+  profilePicture: text("profile_picture").notNull().default(""),
+  telegramUsername: text("telegram_username").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+/* Device sessions: one row per signed-in device / browser. A
+   login (any provider) mints a random token, returns it to that
+   client only, and stores just its SHA-256 hash here. The client
+   keeps the token in its own localStorage and presents it as
+   `session_token` on account-sensitive actions; the server then
+   resolves THAT device's account instead of the single global
+   session marker in the settings table. This is what keeps two
+   phones signed in with two different Telegram accounts as two
+   different YueLiao accounts instead of silently merging into
+   whichever account signed in last. Logout deletes the row. */
+export const accountSessions = sqliteTable("account_sessions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  tokenHash: text("token_hash").notNull().unique(),
+  accountId: integer("account_id")
+    .notNull()
+    .references(() => accounts.id),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

@@ -5,6 +5,7 @@ import { actionFields } from "./fields.generated" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { Button as GlisseButton, Glass, Switch as GlisseSwitch } from "glisse";
 import { api } from "./api";
+import { getSessionToken } from "./session";
 import { t } from "./i18n";
 import { ahaClaim } from "./aha";
 import {
@@ -1328,7 +1329,12 @@ export function CallScreen({
     if (direction !== "out") return;
     let cancelled = false;
     void api
-      .signalCall({ contact_id: contact.id, contact_name: contact.name, kind })
+      .signalCall({
+        contact_id: contact.id,
+        contact_name: contact.name,
+        kind,
+        session_token: getSessionToken(),
+      })
       .then((res) => {
         ownSignalIds.add(res.id);
         outSignalRef.current = res.id;
@@ -1465,6 +1471,7 @@ export function CallScreen({
           contact_id: contact.id,
           contact_name: contact.name,
           kind,
+          session_token: getSessionToken(),
         });
         if (cancelled) return;
         if (!res.configured || !res.token) {

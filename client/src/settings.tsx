@@ -38,6 +38,7 @@ import {
 import { TranslationHistorySheet } from "./pages";
 import { NetworkDiagnostics } from "./netdiag";
 import { startTelegramLogin, telegramRedirectUri } from "./telegram";
+import { clearSessionToken, getSessionToken, setSessionToken } from "./session";
 /* The welcome hero icon: the user's own uploaded app-icon artwork
    (YL letters + speech bubble on a pastel squircle), used as-is —
    never redrawn or recoloured. The JPEG carries black matte
@@ -697,7 +698,11 @@ function useEmailCode(purpose: "register" | "login" | "change") {
   }, [countdown]);
   const sendMutation = useMutation({
     mutationFn: async (email: string) =>
-      await api.sendEmailCode({ email, purpose }),
+      await api.sendEmailCode({
+        email,
+        purpose,
+        session_token: getSessionToken(),
+      }),
     onSuccess: (res) => {
       if (!res.mail_configured) {
         setUnconfigured(true);
@@ -1025,8 +1030,14 @@ export function AuthPanel({
     </>
   );
 
-  const applySession = (res: { settings: AppSettings }, msg: string) => {
-    qc.setQueryData(["settings"], res);
+  const applySession = (
+    res: { settings: AppSettings; session_token?: string },
+    msg: string,
+  ) => {
+    // Keep this device's session token: it is what makes this
+    // phone's login its own, separate from any other phone's.
+    if (res.session_token) setSessionToken(res.session_token);
+    qc.setQueryData(["settings"], { settings: res.settings });
     notify(msg);
   };
   /* Submit failures go through the bilingual mapper, never the raw
@@ -1420,9 +1431,14 @@ function ChangeEmailSheet({
   const tools = useEmailCode("change");
   const mutation = useMutation({
     mutationFn: async () =>
-      await api.changeAccountEmail({ new_email: newEmail.trim(), code: tools.code }),
+      await api.changeAccountEmail({
+        new_email: newEmail.trim(),
+        code: tools.code,
+        session_token: getSessionToken(),
+      }),
     onSuccess: (res) => {
-      qc.setQueryData(["settings"], res);
+      if (res.session_token) setSessionToken(res.session_token);
+      qc.setQueryData(["settings"], { settings: res.settings });
       notify(t("登录邮箱已修改"));
       onClose();
     },
@@ -1530,6 +1546,7 @@ function SecurityPage({
       await api.changePassword({
         current_password: curPw,
         new_password: newPw,
+        session_token: getSessionToken(),
       }),
     onSuccess: (res) => {
       qc.setQueryData(["settings"], res);
@@ -1556,8 +1573,10 @@ function SecurityPage({
      falls back to the welcome page on its own. */
   const [deleteStep, setDeleteStep] = useState<0 | 1 | 2>(0);
   const deleteMutation = useMutation({
-    mutationFn: async () => await api.deleteAccount({}),
+    mutationFn: async () =>
+      await api.deleteAccount({ session_token: getSessionToken() }),
     onSuccess: (res) => {
+      clearSessionToken();
       qc.setQueryData(["settings"], res);
       setDeleteStep(0);
       notify(t("账号已注销"));
@@ -2986,7 +3005,7 @@ function AdvancedPage({
     queryKey: ["settings-counts"],
     queryFn: async () => {
       const [c, v, l] = await Promise.all([
-        api.listContacts({}),
+        api.listContacts({ session_token: getSessionToken() }),
         api.listConversations({}),
         api.listCalls({}),
       ]);
@@ -3683,7 +3702,11 @@ export function SettingsPage({
   const [langMenuOpen, setLangMenuOpen] = useState(false);
 
   const updateMutation = useMutation({
-    mutationFn: async (patch: SettingsPatch) => await api.updateSettings(patch),
+    // Every settings write carries this device's session token:
+    // profile edits land on this device's account, and 退出登录
+    // ends only this device's session.
+    mutationFn: async (patch: SettingsPatch) =>
+      await api.updateSettings({ ...patch, session_token: getSessionToken() }),
     onSuccess: (res) => {
       qc.setQueryData(["settings"], res);
     },
@@ -4086,6 +4109,9 @@ export function SettingsPage({
             { logged_out: true },
             {
               onSuccess: () => {
+                // This device forgets its session token; other
+                // devices signed in as other accounts keep theirs.
+                clearSessionToken();
                 setConfirmLogout(false);
                 setView(null);
                 notify(t("已退出登录"));

@@ -1,7 +1,8 @@
 // Host-only capabilities: reading service configuration from the
 // server environment and calling keyed third-party APIs (Resend
-// mail, Deepgram + Groq Whisper speech-to-text, and the zh<->vi
-// translation channels: Zhipu GLM-4-Flash / OpenRouter). Action
+// mail, Deepgram + Groq Whisper speech-to-text, the zh<->vi
+// translation channels: Zhipu GLM-4-Flash / OpenRouter, and the
+// LiveKit environment fallback for call credentials). Action
 // code is portable and must not read
 // `process` or the environment, so both live here behind typed
 // contracts; actions call them via ctx.executePrivileged and
@@ -221,6 +222,28 @@ export const privileged = definePrivilegedContracts({
       name: z.string(),
       username: z.string(),
       picture: z.string(),
+    }),
+  },
+  // ---- LiveKit call credentials (environment fallback) ----
+  // LiveKit credentials live FIRST in the settings table; the
+  // action layer reads them there and signs call tokens with
+  // them (token signing is action-layer work, so the resolved
+  // values cross back to the action layer — they still never
+  // reach the client, which only ever sees configured booleans
+  // and per-call tokens). Any field the settings table leaves
+  // empty falls back to the LIVEKIT_WS_URL / LIVEKIT_API_KEY /
+  // LIVEKIT_API_SECRET server environment variables, so a
+  // deployment whose database lost the stored credentials (or
+  // never had them) can be configured purely from .env. This
+  // contract reports only the environment side; the merge order
+  // (stored first, env second, per field) lives in the action
+  // layer's readLiveKitCreds / readSettings.
+  livekitEnvCreds: {
+    request: z.object({}),
+    response: z.object({
+      ws_url: z.string(),
+      api_key: z.string(),
+      api_secret: z.string(),
     }),
   },
 });
@@ -794,6 +817,13 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       fast: args.fast,
       timeoutMs: args.fast ? 20_000 : 30_000,
     });
+  },
+  livekitEnvCreds() {
+    return {
+      ws_url: process.env.LIVEKIT_WS_URL?.trim() ?? "",
+      api_key: process.env.LIVEKIT_API_KEY?.trim() ?? "",
+      api_secret: process.env.LIVEKIT_API_SECRET?.trim() ?? "",
+    };
   },
   telegramConfig() {
     const clientId = telegramClientId();

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "./fields.generated" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
+import { getSessionToken } from "./session";
 import { t } from "./i18n";
 import { ahaClaim } from "./aha";
 import {
@@ -552,7 +553,7 @@ function AddFriendByIdForm({
   const qc = useQueryClient();
   const settings = useQuery({
     queryKey: ["settings"],
-    queryFn: () => api.getSettings({}),
+    queryFn: () => api.getSettings({ session_token: getSessionToken() }),
   });
   const myId = settings.data?.settings.account_id ?? "";
 
@@ -574,6 +575,7 @@ function AddFriendByIdForm({
       await api.addFriendById({
         yueliao_id: friendId.trim().toUpperCase(),
         name: friendName.trim(),
+        session_token: getSessionToken(),
       }),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["contacts"] });
@@ -693,7 +695,7 @@ function MyInviteBlock({
 }) {
   const settings = useQuery({
     queryKey: ["settings"],
-    queryFn: () => api.getSettings({}),
+    queryFn: () => api.getSettings({ session_token: getSessionToken() }),
   });
   const myId = settings.data?.settings.account_id ?? "";
   const inviteText = t("我在用「越聊」和越南伙伴打带中越双语字幕的视频通话。装好越聊后，用我的越聊 ID 加我为好友：{myId}。加好后点我的名字就能直接拨打，通话里说话自动出双语字幕。", { myId });
@@ -853,7 +855,7 @@ function AddFriendSheet({
 
 export function ContactsPage({ nav }: { nav: Nav }) {
   const qc = useQueryClient();
-  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({}) });
+  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({ session_token: getSessionToken() }) });
   const [query, setQuery] = useState("");
   const [searchFocus, setSearchFocus] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
@@ -1152,7 +1154,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
 export function CallsPage({ nav }: { nav: Nav }) {
   const qc = useQueryClient();
   const calls = useQuery({ queryKey: ["calls"], queryFn: () => api.listCalls({}) });
-  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({}) });
+  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({ session_token: getSessionToken() }) });
   const [pickerOpen, setPickerOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   // Single-record delete gets the same confirmation every other
@@ -1552,7 +1554,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
     queryKey: ["conversations"],
     queryFn: () => api.listConversations({}),
   });
-  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({}) });
+  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({ session_token: getSessionToken() }) });
   const [pickerOpen, setPickerOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [query, setQuery] = useState("");
