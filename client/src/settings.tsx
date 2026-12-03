@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { actionFields } from "./fields.generated";
+import { actionFields } from "./fields.generated" with { type: "macro" };
 import { fileToBase64 } from "./rpc";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
+import { mapAuthError } from "./authErrors";
 import {
   getCurrentUiLang,
   getUiLangPref,
@@ -36,6 +37,12 @@ import {
 } from "./ui";
 import { TranslationHistorySheet } from "./pages";
 import { NetworkDiagnostics } from "./netdiag";
+/* The welcome hero icon: the user's own uploaded app-icon artwork
+   (YL letters + speech bubble on a pastel squircle), used as-is —
+   never redrawn or recoloured. The JPEG carries black matte
+   corners outside its squircle, so the hero clips it with an
+   iOS-style rounded crop (see the logged-out branch below). */
+import ylAppIcon from "./assets/yl-app-icon.jpg";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -633,12 +640,20 @@ function errText(e: unknown, fallback: string): string {
 
 /* One code sender per purpose: owns the code input value, the
    60-second resend countdown (the server enforces the same
-   cooldown) and the send result line. */
+   cooldown) and the send result line. Failures never clear the
+   form: the email and the typed code stay exactly as entered so
+   the user retries in place. */
 function useEmailCode(purpose: "register" | "login" | "change") {
   const [code, setCode] = useState("");
   const [countdown, setCountdown] = useState(0);
   const [notice, setNotice] = useState("");
   const [unconfigured, setUnconfigured] = useState(false);
+  /* Remaining guesses for the outstanding code (the server allows
+     5 per code): reset on every successful send, burned one at a
+     time by a wrong-code submit through noteWrongCode(). The
+     submit handler reads it so a wrong-code error can say how
+     many tries are left. */
+  const attemptsLeftRef = useRef(5);
   useEffect(() => {
     if (countdown <= 0) return;
     const t = setTimeout(() => setCountdown((c) => c - 1), 1000);
@@ -654,10 +669,30 @@ function useEmailCode(purpose: "register" | "login" | "change") {
         return;
       }
       setUnconfigured(false);
-      setNotice(t("验证码已发送到邮箱，10 分钟内有效"));
+      attemptsLeftRef.current = 5;
+      setNotice(
+        t(
+          "验证码已发送到邮箱，10 分钟内有效。没收到？请检查垃圾邮件文件夹，并确认邮箱地址无误。",
+        ),
+      );
       setCountdown(60);
     },
-    onError: (e) => setNotice(errText(e, t("验证码发送失败：邮件没有发出，请确认邮箱地址后重试"))),
+    onError: (e) => {
+      const mapped = mapAuthError(e);
+      /* A cooldown error carries the server's own wait: feed it
+         into the countdown so the resend button shows the same
+         number instead of a stale 60. */
+      if (mapped.kind === "cooldown" && mapped.seconds) {
+        setCountdown(mapped.seconds);
+      }
+      if (mapped.kind === "unknown") {
+        /* Network drop or anything unrecognised while sending:
+           the send-specific fallback, not the generic line. */
+        setNotice(t("验证码发送失败：邮件没有发出，请确认邮箱地址后重试"));
+      } else {
+        setNotice(mapped.message);
+      }
+    },
   });
   const send = (emailRaw: string) => {
     const v = emailRaw.trim();
@@ -668,6 +703,11 @@ function useEmailCode(purpose: "register" | "login" | "change") {
     setNotice("");
     sendMutation.mutate(v);
   };
+  /* Burns one of the 5 guesses and returns how many are left. */
+  const noteWrongCode = () => {
+    attemptsLeftRef.current = Math.max(0, attemptsLeftRef.current - 1);
+    return attemptsLeftRef.current;
+  };
   return {
     code,
     setCode,
@@ -676,6 +716,7 @@ function useEmailCode(purpose: "register" | "login" | "change") {
     unconfigured,
     send,
     sending: sendMutation.isPending,
+    noteWrongCode,
   };
 }
 
@@ -687,15 +728,20 @@ function CodeField({
   email,
   fieldProps,
   welcome = false,
+  outerClassName,
 }: {
   id: string;
   tools: CodeTools;
   email: string;
   fieldProps: Record<string, unknown>;
-  /* Welcome (logged-out) page: the code input carries its key icon
-     and the send button goes full-width underneath, so the Vietnamese
-     countdown ("Gửi lại sau 59 giây") never squeezes the input.
-     Everywhere else the field renders exactly as before. */
+  /* Welcome page only: margin on the field wrapper (the 10px
+     inter-field gap where no label holds the spacing). */
+  outerClassName?: string;
+  /* Welcome (logged-out) page: no field label — the code input
+     carries its key icon and the send button sits INSIDE the
+     input's right edge (like the reference's 获取验证码), so the
+     field costs exactly one 48px row. Everywhere else the field
+     renders exactly as before. */
   welcome?: boolean;
 }) {
   const sendLabel =
@@ -707,10 +753,7 @@ function CodeField({
   if (welcome) {
     return (
       <>
-        <label htmlFor={id} className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-          {t("邮箱验证码")}
-        </label>
-        <div className="relative">
+        <div className={`relative ${outerClassName ?? ""}`}>
           <span
             aria-hidden="true"
             className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-[var(--faint)]"
@@ -722,23 +765,24 @@ function CodeField({
             {...fieldProps}
             inputMode="numeric"
             autoComplete="one-time-code"
+            aria-label={t("邮箱验证码")}
             value={tools.code}
             onChange={(e) => tools.setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-            className="vt-well w-full rounded-2xl py-3 pr-3.5 pl-11 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
+            className="vt-well h-12 w-full rounded-2xl pr-[8.5rem] pl-11 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
             placeholder={t("6 位验证码")}
           />
+          <button
+            type="button"
+            disabled={tools.sending || tools.countdown > 0}
+            onClick={() => tools.send(email)}
+            className="lg-press absolute top-1/2 right-2 max-w-[7.75rem] -translate-y-1/2 truncate rounded-full px-2 py-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--accent)] disabled:opacity-40"
+          >
+            {sendLabel}
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={tools.sending || tools.countdown > 0}
-          onClick={() => tools.send(email)}
-          className="lg-press mt-2.5 min-h-[44px] w-full rounded-2xl bg-[var(--surface-2)] py-3 text-base font-medium text-[var(--accent)] disabled:opacity-40"
-        >
-          {sendLabel}
-        </button>
         {tools.unconfigured ? (
           <p role="alert" className="pt-2 text-sm text-[var(--red)]">
-            {t("邮件服务未配置，请联系管理员")}
+            {t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")}
           </p>
         ) : tools.notice ? (
           <p className="pt-2 text-sm text-[var(--dim)]">{tools.notice}</p>
@@ -773,7 +817,7 @@ function CodeField({
       </div>
       {tools.unconfigured ? (
         <p role="alert" className="pt-2 text-sm text-[var(--red)]">
-          {t("邮件服务未配置，请联系管理员")}
+          {t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")}
         </p>
       ) : tools.notice ? (
         <p className="pt-2 text-sm text-[var(--dim)]">{tools.notice}</p>
@@ -789,10 +833,15 @@ function CodeField({
 function AuthField({
   welcome,
   icon,
+  outerClassName,
   ...inputProps
 }: {
   welcome: boolean;
   icon: React.ReactNode;
+  /* Welcome page only: margin on the icon-well wrapper (the
+     10px inter-field gap, since welcome fields carry no labels
+     to hold the spacing). Ignored outside the welcome page. */
+  outerClassName?: string;
 } & React.InputHTMLAttributes<HTMLInputElement>) {
   if (!welcome) {
     return (
@@ -803,7 +852,7 @@ function AuthField({
     );
   }
   return (
-    <div className="relative">
+    <div className={`relative ${outerClassName ?? ""}`}>
       <span
         aria-hidden="true"
         className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-[var(--faint)]"
@@ -812,7 +861,7 @@ function AuthField({
       </span>
       <input
         {...inputProps}
-        className="vt-well w-full rounded-2xl py-3 pr-3.5 pl-11 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
+        className="vt-well h-12 w-full rounded-2xl pr-3.5 pl-11 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
       />
     </div>
   );
@@ -873,7 +922,24 @@ export function AuthPanel({
     qc.setQueryData(["settings"], res);
     notify(msg);
   };
-  const fail = (e: unknown) => setError(errText(e, t("操作失败：没有完成，请检查网络后重试")));
+  /* Submit failures go through the bilingual mapper, never the raw
+     server string: in Vietnamese mode a Chinese-only error is no
+     better than no message. The form state (email, code, password)
+     is left exactly as entered — the user retries in place. */
+  const fail = (e: unknown) => setError(mapAuthError(e).message);
+  /* Code submits burn one of the 5 guesses on a wrong code, so the
+     error can say how many tries are left. Other failures (expired,
+     too many attempts, already registered) map as-is. */
+  const failWithCode = (tools: CodeTools) => (e: unknown) => {
+    const mapped = mapAuthError(e);
+    if (mapped.kind === "wrongCode") {
+      setError(
+        mapAuthError(e, { attemptsLeft: tools.noteWrongCode() }).message,
+      );
+    } else {
+      setError(mapped.message);
+    }
+  };
 
   const loginPwMutation = useMutation({
     mutationFn: async () =>
@@ -885,7 +951,7 @@ export function AuthPanel({
     mutationFn: async () =>
       await api.loginWithCode({ email: email.trim(), code: loginCode.code }),
     onSuccess: (res) => applySession(res, t("已登录")),
-    onError: fail,
+    onError: failWithCode(loginCode),
   });
   const registerMutation = useMutation({
     mutationFn: async () =>
@@ -895,7 +961,7 @@ export function AuthPanel({
         password,
       }),
     onSuccess: (res) => applySession(res, t("注册成功，已登录")),
-    onError: fail,
+    onError: failWithCode(registerCode),
   });
 
   const checkEmail = (): boolean => {
@@ -952,7 +1018,7 @@ export function AuthPanel({
      near-black ink button (#17171D) as a big pill; the settings
      card and the embedded sheet keep the app's gloss primary. */
   const primaryBtn = welcome
-    ? "btn-ink lg-press mt-4 w-full rounded-full py-3.5 text-base font-semibold disabled:opacity-50"
+    ? "btn-ink lg-press mt-3 flex h-[50px] w-full items-center justify-center rounded-full text-base font-semibold disabled:opacity-50"
     : "btn-gloss lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50";
 
   /* The form body is written once and shared by the welcome page,
@@ -963,15 +1029,21 @@ export function AuthPanel({
       <div
         className={
           welcome
-            ? "mb-4 flex gap-2.5 px-5"
+            ? "mb-3 flex gap-2.5 px-5"
             : `vt-card flex gap-2.5 rounded-[20px] px-4 py-3 ${
                 embedded ? "mb-4" : "mx-4 mt-4"
               }`
         }
       >
         <span className="mt-0.5 shrink-0 text-[var(--orange)]">{I.alert(18)}</span>
-        <p className="text-sm leading-relaxed text-[var(--dim)]">
-          {t("邮件服务未配置，请联系管理员。验证码邮件暂时发不出去，注册和验证码登录不可用；已有账号可以用密码登录。")}
+        <p
+          className={
+            welcome
+              ? "text-[13px] leading-snug text-[var(--dim)]"
+              : "text-sm leading-relaxed text-[var(--dim)]"
+          }
+        >
+          {t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")}
         </p>
       </div>
     ) : null;
@@ -995,13 +1067,20 @@ export function AuthPanel({
           ]}
         />
       )}
-      <label htmlFor="auth-email" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-        {t("邮箱")}
-      </label>
+      {/* Welcome page: no per-field labels — the placeholder and
+          the in-well icon name the field, like the reference. The
+          settings card and the sheet keep their labels (and the
+          label's mt-4 is the card's top spacing there). */}
+      {welcome ? null : (
+        <label htmlFor="auth-email" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
+          {t("邮箱")}
+        </label>
+      )}
       <AuthField
         welcome={welcome}
         icon={I.mail(20)}
         id="auth-email"
+        aria-label={t("邮箱")}
         {...FIELDS.registerAccount.email}
         type="email"
         autoComplete="email"
@@ -1012,7 +1091,7 @@ export function AuthPanel({
 
       {tab === "login" ? (
         <>
-          <div className="mt-4">
+          <div className={welcome ? "mt-2.5" : "mt-4"}>
             <Segmented
               ariaLabel={t("登录方式")}
               value={method}
@@ -1028,13 +1107,17 @@ export function AuthPanel({
           </div>
           {method === "password" ? (
             <>
-              <label htmlFor="auth-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-                {t("密码")}
-              </label>
+              {welcome ? null : (
+                <label htmlFor="auth-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
+                  {t("密码")}
+                </label>
+              )}
               <AuthField
                 welcome={welcome}
                 icon={I.lock(20)}
                 id="auth-password"
+                aria-label={t("密码")}
+                outerClassName={welcome ? "mt-2.5" : undefined}
                 {...FIELDS.loginWithPassword.password}
                 type="password"
                 autoComplete="current-password"
@@ -1072,14 +1155,19 @@ export function AuthPanel({
             email={email}
             fieldProps={FIELDS.registerAccount.code}
             welcome={welcome}
+            outerClassName={welcome ? "mt-2.5" : undefined}
           />
-          <label htmlFor="auth-new-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-            {t("设置密码")}
-          </label>
+          {welcome ? null : (
+            <label htmlFor="auth-new-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
+              {t("设置密码")}
+            </label>
+          )}
           <AuthField
             welcome={welcome}
             icon={I.lock(20)}
             id="auth-new-password"
+            aria-label={t("设置密码")}
+            outerClassName={welcome ? "mt-2.5" : undefined}
             {...FIELDS.registerAccount.password}
             type="password"
             autoComplete="new-password"
@@ -1087,54 +1175,11 @@ export function AuthPanel({
             onChange={(e) => setPassword(e.target.value)}
             placeholder={t("至少 6 位，之后可用密码登录")}
           />
-          {/* Welcome register form only: the terms checkbox. The
-              two document names are buttons opening the real
-              in-app pages; the surrounding words are labels for
-              the same checkbox, so tapping the text ticks it
-              while tapping a document name opens that page (the
-              buttons sit outside any label, so they never toggle
-              the box by accident). */}
-          {welcome ? (
-            <div className="mt-4 flex items-start gap-2.5">
-              <input
-                id="auth-agree"
-                type="checkbox"
-                checked={agreed}
-                onChange={(e) => {
-                  setAgreed(e.target.checked);
-                  if (e.target.checked) setError("");
-                }}
-                aria-label={t("我已阅读并同意用户协议与隐私政策")}
-                className="mt-0.5 h-5 w-5 shrink-0 accent-[#17171d]"
-              />
-              <span className="text-sm leading-relaxed text-[var(--dim)]">
-                {/* Explicit spaces between the parts: JSX drops the
-                    line breaks, and Vietnamese needs the spaces
-                    ("với Điều khoản sử dụng và …"); in Chinese the
-                    spaces simply set the two links apart. */}
-                <label htmlFor="auth-agree" className="cursor-pointer">
-                  {t("我已阅读并同意")}
-                </label>{" "}
-                <button
-                  type="button"
-                  onClick={() => onOpenTerms?.("terms")}
-                  className="font-medium text-[var(--accent)]"
-                >
-                  {t("用户协议")}
-                </button>{" "}
-                <label htmlFor="auth-agree" className="cursor-pointer">
-                  {t("与")}
-                </label>{" "}
-                <button
-                  type="button"
-                  onClick={() => onOpenTerms?.("privacy")}
-                  className="font-medium text-[var(--accent)]"
-                >
-                  {t("隐私政策")}
-                </button>
-              </span>
-            </div>
-          ) : null}
+          {/* The welcome page's terms checkbox is NOT in the
+              card: it renders small at the very bottom of the
+              page, under the login/register switch link (see the
+              welcome wrapper below). The settings card and the
+              sheet never showed it. */}
           {error ? (
             <p role="alert" className="pt-2 text-sm text-[var(--red)]">{error}</p>
           ) : null}
@@ -1152,36 +1197,90 @@ export function AuthPanel({
               t("注册并登录")
             )}
           </button>
-          <p className="pt-3 text-sm leading-relaxed text-[var(--faint)]">
-            {t("注册要用邮箱验证码确认这个邮箱是你的；密码只存哈希，验证码 10 分钟内有效。")}
-          </p>
+          {welcome ? null : (
+            <p className="pt-3 text-sm leading-relaxed text-[var(--faint)]">
+              {t("注册要用邮箱验证码确认这个邮箱是你的；密码只存哈希，验证码 10 分钟内有效。")}
+            </p>
+          )}
         </>
       )}
     </>
   );
 
-  /* Welcome page: the form sits in one white rounded card on
-     the pearl ambient; a link under the card switches between
-     the register and login forms. */
+  /* Welcome page: the form sits in ONE soft white rounded card
+     on the pearl ambient (compact 16px padding, fine border,
+     faint shadow — .vt-card carries the border/shadow); a centred
+     link 14px under the card switches between the register and
+     login forms, and the small terms checkbox line sits 10px
+     under that (register form only — it gates registration in
+     submitRegister, exactly as before). */
   if (welcome) {
     return (
       <div className="vt-fade-in">
         {mailBanner}
         <div className="mx-5">
-          <div className="vt-card rounded-[24px] px-5 py-5">{formBody}</div>
+          <div className="vt-card rounded-[28px] p-4">{formBody}</div>
         </div>
-        <div className="px-6 pt-4 pb-1 text-center">
+        <div className="px-6 pt-3.5 text-center">
           <button
             type="button"
             onClick={() => {
               setTab(tab === "register" ? "login" : "register");
               setError("");
             }}
-            className="lg-press text-base font-medium text-[var(--accent)]"
+            className="lg-press text-[15px] leading-[22px] font-medium text-[var(--accent)]"
           >
             {tab === "register" ? t("已有账号？立即登录") : t("还没有账号？去注册")}
           </button>
         </div>
+        {tab === "register" ? (
+          <div className="flex items-start justify-center gap-2 px-8 pt-2.5">
+            <input
+              id="auth-agree"
+              type="checkbox"
+              checked={agreed}
+              onChange={(e) => {
+                setAgreed(e.target.checked);
+                if (e.target.checked) setError("");
+              }}
+              aria-label={t("我已阅读并同意用户协议与隐私政策")}
+              className="mt-[1px] h-4 w-4 shrink-0 accent-[#17171d]"
+            />
+            <span className="text-[12.5px] leading-[20px] text-[var(--dim)]">
+              {/* The two document names are buttons opening the
+                  real in-app pages; the surrounding words are
+                  labels for the same checkbox, so tapping the
+                  text ticks it while tapping a document name
+                  opens that page (the buttons sit outside any
+                  label, so they never toggle the box by
+                  accident). Explicit spaces between the parts:
+                  JSX drops the line breaks, and Vietnamese
+                  needs the spaces ("với Điều khoản sử dụng và
+                  …"); in Chinese the spaces simply set the two
+                  links apart. */}
+              <label htmlFor="auth-agree" className="cursor-pointer">
+                {t("我已阅读并同意")}
+              </label>{" "}
+              <button
+                type="button"
+                onClick={() => onOpenTerms?.("terms")}
+                className="font-medium text-[var(--accent)]"
+              >
+                {t("用户协议")}
+              </button>{" "}
+              <label htmlFor="auth-agree" className="cursor-pointer">
+                {t("与")}
+              </label>{" "}
+              <button
+                type="button"
+                onClick={() => onOpenTerms?.("privacy")}
+                className="font-medium text-[var(--accent)]"
+              >
+                {t("隐私政策")}
+              </button>
+            </span>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -1219,7 +1318,18 @@ function ChangeEmailSheet({
       notify(t("登录邮箱已修改"));
       onClose();
     },
-    onError: (e) => setError(errText(e, t("修改失败：没有保存成功，请检查网络后重试"))),
+    onError: (e) => {
+      const mapped = mapAuthError(e);
+      if (mapped.kind === "wrongCode") {
+        setError(
+          mapAuthError(e, { attemptsLeft: tools.noteWrongCode() }).message,
+        );
+      } else if (mapped.kind === "unknown") {
+        setError(t("修改失败：没有保存成功，请检查网络后重试"));
+      } else {
+        setError(mapped.message);
+      }
+    },
   });
   const submit = () => {
     setError("");
@@ -1541,7 +1651,7 @@ function TranslateSettingsPage({
   };
 
   return (
-    <SubPage title={t("翻译")} backLabel={t("返回设置")} onBack={onBack}>
+    <SubPage title={t("翻译和字幕")} backLabel={t("返回设置")} onBack={onBack}>
       <Section title={t("翻译")}>
         <Row
           icon={I.languages(17)}
@@ -1904,9 +2014,13 @@ function AccentChannelResult({
 function AccentTestPage({
   notify,
   onBack,
+  backLabel,
 }: {
   notify: (m: string, tone?: "ok" | "error") => void;
   onBack: () => void;
+  /* Opened from 翻译和字幕 (default) or from 高级设置 — the back
+     label follows the page it came from. */
+  backLabel?: string;
 }) {
   const [lang, setLang] = useState<"zh" | "vi">("vi");
   const [region, setRegion] = useState("南部");
@@ -2001,7 +2115,7 @@ function AccentTestPage({
   };
 
   return (
-    <SubPage title={t("口音识别测试")} backLabel={t("返回翻译")} onBack={onBack}>
+    <SubPage title={t("口音识别测试")} backLabel={backLabel ?? t("返回翻译")} onBack={onBack}>
       <Section
         title={t("样本")}
         footnote={t("地区只是你给样本的标注（方便对照南 / 中 / 北口音），识别按所选语言进行。录音走与通话相同的麦克风处理（回声消除、降噪、自动增益）。")}
@@ -2249,9 +2363,9 @@ function GlossaryPage({
 
 /* ---------------- 网络诊断 ---------------- */
 
-function NetworkDiagPage({ onBack }: { onBack: () => void }) {
+function NetworkDiagPage({ onBack, backLabel }: { onBack: () => void; backLabel?: string }) {
   return (
-    <SubPage title={t("网络诊断")} backLabel={t("返回通用")} onBack={onBack}>
+    <SubPage title={t("网络诊断")} backLabel={backLabel ?? t("返回高级设置")} onBack={onBack}>
       <Section
         title={t("弱网诊断")}
         footnote={t("延迟、丢包都由这台设备真实探测通话服务器得到；网页无法直接读取代理开关，代理状态是根据可达性推断的，报告里会注明。")}
@@ -2330,7 +2444,7 @@ function UsageBlock({
   );
 }
 
-function ServiceStatusPage({ onBack }: { onBack: () => void }) {
+function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabel?: string }) {
   const svc = useQuery({
     queryKey: ["service-status"],
     queryFn: () => api.getServiceStatus({}),
@@ -2364,7 +2478,7 @@ function ServiceStatusPage({ onBack }: { onBack: () => void }) {
   const dgCostHi = dgMinutes * 0.0058;
 
   return (
-    <SubPage title={t("服务状态")} backLabel={t("返回通用")} onBack={onBack}>
+    <SubPage title={t("服务状态")} backLabel={backLabel ?? t("返回高级设置")} onBack={onBack}>
       {svc.isPending ? (
         <Section title={t("服务状态")}>
           <SkeletonLines />
@@ -2560,36 +2674,25 @@ function ServiceStatusPage({ onBack }: { onBack: () => void }) {
   );
 }
 
-/* ---------------- 通用 ---------------- */
+/* ---------------- 界面语言 ----------------
+   Promoted to the first level (v79): the three-way UI language
+   preference and the appearance mode, lifted out of the old 通用
+   page (deleted — every one of its contents now lives here or in
+   高级设置）. Language and appearance sit together because both
+   are "how the app looks", not diagnostics. Logic is unchanged
+   from the old 通用 page: the preference lives in localStorage,
+   zh/vi also sync to the server, 跟随系统 never leaves the
+   device. */
 
-function GeneralPage({
+function LanguagePage({
   s,
   update,
-  notify,
   onBack,
-  onOpenNetDiag,
-  onOpenServiceStatus,
 }: {
   s: AppSettings;
   update: UpdateFn;
-  notify: (m: string, tone?: "ok" | "error") => void;
   onBack: () => void;
-  onOpenNetDiag: () => void;
-  onOpenServiceStatus: () => void;
 }) {
-  const qc = useQueryClient();
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [confirmClearTrans, setConfirmClearTrans] = useState(false);
-
-  // UI language preference (跟随系统 / 简体中文 / Tiếng Việt):
-  // the three-way preference lives in localStorage (seeded from
-  // the server's ui_language on first use — see i18n.ts), NOT in
-  // s.ui_language, which only ever holds zh/vi. Picking zh/vi
-  // also syncs the server copy; picking 跟随系统 writes
-  // localStorage only — "system" must never be sent to
-  // updateSettings, whose schema accepts zh/vi only. Either way
-  // the resolved language is republished immediately so the whole
-  // app re-renders in it.
   const [langPref, setLangPref] = useState<UiLangPref>(
     () => getUiLangPref() ?? seedUiLangPref(s.ui_language),
   );
@@ -2599,6 +2702,78 @@ function GeneralPage({
     setCurrentUiLang(resolveUiLang(v));
     if (v === "zh" || v === "vi") update({ ui_language: v });
   };
+
+  return (
+    <SubPage title={t("界面语言")} backLabel={t("返回设置")} onBack={onBack}>
+      <Section title={t("语言")}>
+        <div className="px-4 py-3">
+          <p className="pb-2 text-base text-[var(--text)]">{t("界面语言")}</p>
+          <Segmented
+            ariaLabel={t("界面语言")}
+            value={langPref}
+            onChange={changeLangPref}
+            options={[
+              { value: "system", label: t("跟随系统") },
+              { value: "zh", label: t("简体中文") },
+              { value: "vi", label: "Tiếng Việt" },
+            ]}
+          />
+        </div>
+      </Section>
+
+      <Section title={t("外观")}>
+        {/* Label-above-control, the same pattern as 语言 above:
+            the segmented control itself shows the current mode. */}
+        <div className="px-4 py-3">
+          <p className="pb-2 text-base text-[var(--text)]">{t("外观模式")}</p>
+          <Segmented
+            ariaLabel={t("外观模式")}
+            value={s.theme}
+            onChange={(v) => update({ theme: v })}
+            options={[
+              { value: "system", label: t("跟随系统") },
+              { value: "light", label: t("浅色") },
+              { value: "dark", label: t("深色") },
+              { value: "night", label: t("夜色") },
+            ]}
+          />
+        </div>
+      </Section>
+    </SubPage>
+  );
+}
+
+/* ---------------- 高级设置 ----------------
+   First-level home for the technical tools (v79): everything
+   diagnostic or destructive that used to hide under 通用, plus
+   the accent test that used to live under 翻译. Nothing is
+   removed — 口音测试 / 渠道日志 / 网络诊断 / 服务状态 are the
+   same pages, one level deeper; 通知 / 隐私 / 数据统计 /
+   数据与存储 are the same sections and controls moved here
+   from the old 通用 page. */
+
+function AdvancedPage({
+  s,
+  update,
+  notify,
+  onBack,
+  onOpenAccent,
+  onOpenChannelLogs,
+  onOpenNetDiag,
+  onOpenServiceStatus,
+}: {
+  s: AppSettings;
+  update: UpdateFn;
+  notify: (m: string, tone?: "ok" | "error") => void;
+  onBack: () => void;
+  onOpenAccent: () => void;
+  onOpenChannelLogs: () => void;
+  onOpenNetDiag: () => void;
+  onOpenServiceStatus: () => void;
+}) {
+  const qc = useQueryClient();
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClearTrans, setConfirmClearTrans] = useState(false);
 
   const clearAll = useMutation({
     mutationFn: () => api.clearAllData({}),
@@ -2620,7 +2795,7 @@ function GeneralPage({
     onError: () => notify(t("清空失败：记录还在，请检查网络后重试"), "error"),
   });
 
-  // Real local record counts for the 数据与存储 group.
+  // Real local record counts for the 数据统计 group.
   const counts = useQuery({
     queryKey: ["settings-counts"],
     queryFn: async () => {
@@ -2638,50 +2813,27 @@ function GeneralPage({
   });
 
   return (
-    <SubPage title={t("通用")} backLabel={t("返回设置")} onBack={onBack}>
-      <Section title={t("外观")}>
-        {/* Label-above-control, the same pattern as 语言 below and
-            the 翻译 page's direction/size sections: this section
-            used to be a settings Row + hairline + control block,
-            which read as two separate rows and was the one place
-            the pattern broke. No value text either — the segmented
-            control itself shows the current mode. */}
-        <div className="px-4 py-3">
-          <p className="pb-2 text-base text-[var(--text)]">{t("外观模式")}</p>
-          <Segmented
-            ariaLabel={t("外观模式")}
-            value={s.theme}
-            onChange={(v) => update({ theme: v })}
-            options={[
-              { value: "system", label: t("跟随系统") },
-              { value: "light", label: t("浅色") },
-              { value: "dark", label: t("深色") },
-              { value: "night", label: t("夜色") },
-            ]}
-          />
-        </div>
-      </Section>
-
-      <Section title={t("语言")}>
-        <div className="px-4 py-3">
-          <p className="pb-2 text-base text-[var(--text)]">{t("界面语言")}</p>
-          <Segmented
-            ariaLabel={t("界面语言")}
-            value={langPref}
-            onChange={changeLangPref}
-            options={[
-              { value: "system", label: t("跟随系统") },
-              { value: "zh", label: t("简体中文") },
-              { value: "vi", label: "Tiếng Việt" },
-            ]}
-          />
-        </div>
-      </Section>
-
+    <SubPage title={t("高级设置")} backLabel={t("返回设置")} onBack={onBack}>
       <Section
-        title={t("网络")}
-        footnote={t("通话连不上、声音卡顿时，先在这里测一遍：延迟、丢包、服务器可达性一次看清，还能生成可复制的报告发给管理员。")}
+        title={t("诊断工具")}
+        footnote={t("口音测试、渠道日志、网络诊断与服务状态：给排障用的技术工具，日常使用不需要打开。")}
       >
+        <Row
+          icon={I.mic(17)}
+          tint="#0088ff"
+          label={t("口音识别测试")}
+          sub={t("录音或上传样本，对照各通道结果")}
+          chevron
+          onClick={onOpenAccent}
+        />
+        <Row
+          icon={I.activity(17)}
+          tint="#ff9500"
+          label={t("渠道日志")}
+          sub={t("语音识别与翻译通道的切换记录")}
+          chevron
+          onClick={onOpenChannelLogs}
+        />
         <Row
           icon={I.wifi(17)}
           tint="#34c759"
@@ -2689,14 +2841,7 @@ function GeneralPage({
           sub={t("测到通话服务器的延迟与丢包")}
           chevron
           onClick={onOpenNetDiag}
-          last
         />
-      </Section>
-
-      <Section
-        title={t("服务")}
-        footnote={t("语音识别、文字翻译、译声三套通道的运行状态都在这里：哪条已配置、现在走哪条、切换过没有、本月用了多少免费额度。")}
-      >
         <Row
           icon={I.activity(17)}
           tint="#34c759"
@@ -2708,11 +2853,84 @@ function GeneralPage({
         />
       </Section>
 
-      {/* The two destructive data actions stay on the surface —
-          when a user comes here to clear data, one extra tap on a
-          danger action is pure friction. Everything informational
-          or set-once (notification + privacy toggles, the local
-          record counts) drops into 高级设置 below. */}
+      <Section
+        title={t("通知")}
+        footnote={t("来电提醒打开时，App 打开期间对方来电会全屏响铃；App 未打开时的真推送需服务器支持，等部署到服务器后接入。消息推送同样尚未接入，开关先保存为本机偏好，接入后按此生效。")}
+      >
+        <Row
+          icon={I.bell(17)}
+          tint="#ff3b30"
+          label={t("新消息通知")}
+          control={
+            <Toggle
+              ariaLabel={t("新消息通知")}
+              on={s.notify_messages}
+              onChange={(v) => update({ notify_messages: v })}
+            />
+          }
+        />
+        <Row
+          icon={I.phone(17)}
+          tint="#ff9500"
+          label={t("来电提醒")}
+          control={
+            <Toggle
+              ariaLabel={t("来电提醒")}
+              on={s.notify_calls}
+              onChange={(v) => update({ notify_calls: v })}
+            />
+          }
+          last
+        />
+      </Section>
+
+      <Section title={t("隐私")} footnote={t("仅影响本应用内的显示方式。")}>
+        <Row
+          icon={I.lock(17)}
+          tint="#8e8e93"
+          label={t("在线状态")}
+          sub={t("资料卡上显示「在线」")}
+          control={
+            <Toggle
+              ariaLabel={t("在线状态")}
+              on={s.show_online}
+              onChange={(v) => update({ show_online: v })}
+            />
+          }
+        />
+        <Row
+          icon={I.checks(17)}
+          tint="#34aadc"
+          label={t("已读回执")}
+          sub={t("自己消息旁的双勾标记")}
+          control={
+            <Toggle
+              ariaLabel={t("已读回执")}
+              on={s.read_receipts}
+              onChange={(v) => update({ read_receipts: v })}
+            />
+          }
+          last
+        />
+      </Section>
+
+      <Section title={t("数据统计")}>
+        <Row
+          icon={I.database(17)}
+          tint="#34aadc"
+          label={t("本地数据")}
+          sub={
+            counts.isError
+              ? t("统计加载失败，点此重试")
+              : counts.data
+                ? t("{contacts} 联系人 · {messages} 消息 · {calls} 通话", { contacts: counts.data.contacts, messages: counts.data.messages, calls: counts.data.calls })
+                : t("统计中…")
+          }
+          onClick={counts.isError ? () => void counts.refetch() : undefined}
+          last
+        />
+      </Section>
+
       <Section title={t("数据与存储")}>
         <Row
           icon={I.trash(17)}
@@ -2722,86 +2940,6 @@ function GeneralPage({
         />
         <Row label={t("清除全部数据")} danger onClick={() => setConfirmClear(true)} last />
       </Section>
-
-      <MoreSettings label={t("高级设置")} sub={t("通知、隐私与本地数据统计")}>
-        <Section
-          title={t("通知")}
-          footnote={t("来电提醒打开时，App 打开期间对方来电会全屏响铃；App 未打开时的真推送需服务器支持，等部署到服务器后接入。消息推送同样尚未接入，开关先保存为本机偏好，接入后按此生效。")}
-        >
-          <Row
-            icon={I.bell(17)}
-            tint="#ff3b30"
-            label={t("新消息通知")}
-            control={
-              <Toggle
-                ariaLabel={t("新消息通知")}
-                on={s.notify_messages}
-                onChange={(v) => update({ notify_messages: v })}
-              />
-            }
-          />
-          <Row
-            icon={I.phone(17)}
-            tint="#ff9500"
-            label={t("来电提醒")}
-            control={
-              <Toggle
-                ariaLabel={t("来电提醒")}
-                on={s.notify_calls}
-                onChange={(v) => update({ notify_calls: v })}
-              />
-            }
-            last
-          />
-        </Section>
-
-        <Section title={t("隐私")} footnote={t("仅影响本应用内的显示方式。")}>
-          <Row
-            icon={I.lock(17)}
-            tint="#8e8e93"
-            label={t("在线状态")}
-            sub={t("资料卡上显示「在线」")}
-            control={
-              <Toggle
-                ariaLabel={t("在线状态")}
-                on={s.show_online}
-                onChange={(v) => update({ show_online: v })}
-              />
-            }
-          />
-          <Row
-            icon={I.checks(17)}
-            tint="#34aadc"
-            label={t("已读回执")}
-            sub={t("自己消息旁的双勾标记")}
-            control={
-              <Toggle
-                ariaLabel={t("已读回执")}
-                on={s.read_receipts}
-                onChange={(v) => update({ read_receipts: v })}
-              />
-            }
-            last
-          />
-        </Section>
-
-        <Section title={t("数据统计")}>
-          <Row
-            icon={I.database(17)}
-            tint="#34aadc"
-            label={t("本地数据")}
-            sub={
-              counts.isError
-                ? t("统计加载失败，点此重试")
-                : counts.data
-                  ? t("{contacts} 联系人 · {messages} 消息 · {calls} 通话", { contacts: counts.data.contacts, messages: counts.data.messages, calls: counts.data.calls })
-                  : t("统计中…")
-            }
-            onClick={counts.isError ? () => void counts.refetch() : undefined}
-            last
-          />
-        </Section>
-      </MoreSettings>
 
       <ConfirmSheet
         open={confirmClearTrans}
@@ -2824,12 +2962,85 @@ function GeneralPage({
   );
 }
 
+/* ---------------- 渠道日志 ----------------
+   New first-class page (v79): the two failover switch logs that
+   used to live only as sections inside 翻译 and 服务状态, now
+   side by side under 高级设置. Same queries, same rows, same
+   wording — the source pages keep their own copies too, so the
+   logs are reachable from both places. */
+
+function ChannelLogsPage({ onBack }: { onBack: () => void }) {
+  const stt = useQuery({
+    queryKey: ["stt-status"],
+    queryFn: () => api.getSttStatus({}),
+  });
+  const tr = useQuery({
+    queryKey: ["translation-status"],
+    queryFn: () => api.getTranslationStatus({}),
+  });
+  const switches = stt.data?.recent_switches ?? [];
+  const trSwitches = tr.data?.recent_switches ?? [];
+  const providerName = (p: string) =>
+    p === "groq" ? "Groq Whisper" : "Deepgram Nova-3";
+  const trChannelName = (c: string) =>
+    c === "glm" ? "GLM-4-Flash" : c === "gpt" ? "GPT" : t("应用内置引擎");
+
+  return (
+    <SubPage title={t("渠道日志")} backLabel={t("返回高级设置")} onBack={onBack}>
+      <Section
+        title={t("翻译通道切换记录")}
+        footnote={t("翻译主备通道每次自动切换都写一条：时间、从哪条切到哪条、切换原因（失败通道返回的真实错误）。没有切换过就是空的。")}
+      >
+        {trSwitches.length === 0 ? (
+          <div className="px-4 py-3">
+            <p className="text-base text-[var(--dim)]">{t("暂无切换记录")}</p>
+          </div>
+        ) : (
+          trSwitches.map((sw, i) => (
+            <Row
+              key={`${sw.at}-${i}`}
+              icon={I.flip(17)}
+              tint="#ff9500"
+              label={`${trChannelName(sw.from_channel)} → ${trChannelName(sw.to_channel)}`}
+              sub={`${new Date(sw.at).toLocaleString("zh-CN", { hour12: false })} · ${sw.reason}`}
+              last={i === trSwitches.length - 1}
+            />
+          ))
+        )}
+      </Section>
+
+      <Section
+        title={t("识别通道切换记录")}
+        footnote={t("语音识别主备通道每次自动切换都写一条：时间、方向、切换原因（失败通道返回的真实错误）。没有切换过就是空的。")}
+      >
+        {switches.length === 0 ? (
+          <div className="px-4 py-3">
+            <p className="text-base text-[var(--dim)]">{t("暂无切换记录")}</p>
+          </div>
+        ) : (
+          switches.map((sw, i) => (
+            <Row
+              key={`${sw.at}-${i}`}
+              icon={I.flip(17)}
+              tint="#ff9500"
+              label={`${providerName(sw.from_provider)} → ${providerName(sw.to_provider)}`}
+              sub={`${new Date(sw.at).toLocaleString("zh-CN", { hour12: false })} · ${sw.reason}`}
+              last={i === switches.length - 1}
+            />
+          ))
+        )}
+      </Section>
+    </SubPage>
+  );
+}
+
+
 /* ---------------- 帮助反馈 ---------------- */
 
 const FAQS: { q: string; a: string }[] = [
   {
     q: "译文是怎么生成的？",
-    a: "每条消息的译文都由 AI 实时生成并和原文一起保存，不是预置的假数据。关闭「翻译 → 消息自动翻译」后，消息只保存原文，需要时再单独翻译。",
+    a: "每条消息的译文都由 AI 实时生成并和原文一起保存，不是预置的假数据。关闭「翻译和字幕 → 消息自动翻译」后，消息只保存原文，需要时再单独翻译。",
   },
   {
     q: "视频通话能真的打给对方吗？",
@@ -2841,7 +3052,7 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "我的数据存在哪里？",
-    a: "联系人、聊天、通话记录、翻译历史和设置都保存在本应用的数据里，不会同步到其他设备。在「通用 → 数据与存储」里可以随时清除全部数据。",
+    a: "联系人、聊天、通话记录、翻译历史和设置都保存在本应用的数据里，不会同步到其他设备。在「高级设置 → 数据与存储」里可以随时清除全部数据。",
   },
 ];
 
@@ -3162,7 +3373,7 @@ function PrivacyPage({
     },
     {
       t: "你如何控制数据",
-      d: "每条联系人、会话、通话记录和翻译历史都可以单独删除；在「通用 → 数据与存储」里可以一键清除全部数据，清除后无法恢复。",
+      d: "每条联系人、会话、通话记录和翻译历史都可以单独删除；在「高级设置 → 数据与存储」里可以一键清除全部数据，清除后无法恢复。",
     },
     {
       t: "摄像头",
@@ -3212,7 +3423,7 @@ function TermsPage({ onBack }: { onBack: () => void }) {
     },
     {
       t: "你的内容归你",
-      d: "你的联系人、聊天记录和通话记录保存在本机和应用数据中；你可以随时单独删除，也可以在通用 → 数据与存储里一键清除。",
+      d: "你的联系人、聊天记录和通话记录保存在本机和应用数据中；你可以随时单独删除，也可以在高级设置 → 数据与存储里一键清除。",
     },
     {
       t: "合理使用",
@@ -3243,7 +3454,9 @@ type SettingsView =
   | "profile"
   | "security"
   | "translate"
-  | "general"
+  | "language"
+  | "advanced"
+  | "channellogs"
   | "help"
   | "about"
   | "privacy"
@@ -3273,6 +3486,9 @@ export function SettingsPage({
 }) {
   const qc = useQueryClient();
   const [view, setView] = useState<SettingsView>(null);
+  /* 口音测试 opens from two places (翻译和字幕 and 高级设置）:
+     remember which one so its back label returns there. */
+  const [accentReturn, setAccentReturn] = useState<"translate" | "advanced">("translate");
   const [confirmLogout, setConfirmLogout] = useState(false);
   /* Welcome page language menu (top-right selector): open state
      only — the preference itself lives in localStorage (see
@@ -3292,7 +3508,7 @@ export function SettingsPage({
     updateMutation.mutate(patch, opts ? { onSuccess: opts.onSuccess } : undefined);
 
   /* Welcome page language selector: the same three-way
-     preference as 设置 → 通用 → 界面语言 (see GeneralPage's
+     preference as 设置 → 界面语言 (see LanguagePage's
      changeLangPref) — localStorage first, zh/vi also synced to
      the server, 跟随系统 never sent (updateSettings accepts
      zh/vi only). */
@@ -3363,11 +3579,26 @@ export function SettingsPage({
     const langPref: UiLangPref = getUiLangPref() ?? "system";
     return (
       <div className="flex h-full flex-col">
-        <div className="min-h-0 flex-1 overflow-y-auto pb-32">
-          {/* Language selector, top-right: the current interface
-              language + ⌄; the same three options as
-              设置 → 通用 → 界面语言, switching re-renders the
-              whole UI in that language. */}
+        {/* The welcome view IS the whole screen: fixed height,
+            flex column. The compact budget (top bar, 56px icon,
+            one card, switch link, terms line, 16px bottom)
+            totals ~530px, so at normal phone heights the content
+            fits one screen exactly — scrollHeight equals the
+            viewport height and nothing scrolls. The container
+            still allows vertical scrolling for the two cases
+            where the VISIBLE area shrinks below the content:
+            the software keyboard opening over a small phone
+            (the focused field and the 注册 button must stay
+            reachable, never clipped), and the tallest combo
+            (Vietnamese + mail-unconfigured banner) on a 667px
+            screen. */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4">
+          {/* Language selector, top-right: a small plain-text
+              button (中文⌄ / Tiếng Việt⌄), no glass pill — the
+              minimal top bar of the welcome page. The menu it
+              opens carries the same three options as
+              设置 → 界面语言, and switching re-renders
+              the whole UI in that language. */}
           <div className="pt-safe flex justify-end px-5 pt-3">
             <div className="relative">
               <button
@@ -3375,11 +3606,11 @@ export function SettingsPage({
                 aria-label={t("选择语言")}
                 aria-expanded={langMenuOpen}
                 onClick={() => setLangMenuOpen((o) => !o)}
-                className="lg-press vt-card flex min-h-[36px] items-center gap-1 rounded-full px-3.5 text-sm font-medium text-[var(--text)]"
+                className="lg-press flex min-h-[36px] items-center gap-1 px-2 text-[15px] font-medium text-[var(--text)]"
               >
                 {getCurrentUiLang() === "vi" ? "Tiếng Việt" : t("中文")}
                 <span aria-hidden="true" className="text-[var(--dim)]">
-                  {I.chevD(14)}
+                  {I.chevD(13)}
                 </span>
               </button>
               {langMenuOpen ? (
@@ -3416,61 +3647,42 @@ export function SettingsPage({
               ) : null}
             </div>
           </div>
-          {/* Welcome hero: dark rounded-square YL icon, title and
-              positioning line, flat on the pearl ambient — no
-              card, no glass on the content layer, no decoration. */}
-          <div className="vt-fade-in px-5 pt-8 pb-1 text-center">
+          {/* Welcome hero: the user's own app-icon artwork at
+              56px, a 28px bold title and the grey positioning
+              line, flat on the pearl ambient — no card, no glass
+              on the content layer, no decoration, and no
+              logged-out notice (the local data simply stays; the
+              page does not announce it). The artwork is a
+              squircle baked into a square JPEG with black matte
+              corners: a 14px (≈25%) rounded crop hides the matte,
+              and the image sits a touch enlarged (scale 1.08) so
+              the squircle's fuller corners never peek black
+              slivers past the circular clip. The file itself is
+              used byte-for-byte, unredrawn and unrecoloured. */}
+          <div className="vt-fade-in px-5 pt-3 text-center">
             <div
               aria-hidden="true"
-              className="yl-app-icon mx-auto flex h-[72px] w-[72px] items-center justify-center rounded-[20px]"
+              className="mx-auto h-14 w-14 overflow-hidden rounded-[14px] shadow-[0_10px_24px_rgba(35,40,60,0.18)] ring-1 ring-black/5"
             >
-              <span className="text-[26px] leading-none font-bold tracking-tight text-white">
-                YL
-              </span>
+              <img
+                src={ylAppIcon}
+                alt=""
+                className="h-full w-full scale-[1.08] object-cover"
+                draggable={false}
+              />
             </div>
-            <h1 className="mt-5 text-[28px] leading-[36px] font-semibold tracking-tight text-[var(--text)]">
+            <h1 className="mt-3.5 text-[28px] leading-9 font-bold tracking-tight text-[var(--text)]">
               {t("欢迎来到越聊")}
             </h1>
-            <p className="mt-1.5 text-base text-[var(--dim)]">{t("让语言不再成为距离")}</p>
+            <p className="mt-1.5 text-[15px] leading-[22px] text-[var(--dim)]">{t("中越通话实时翻译")}</p>
           </div>
-          {/* Logged-out notice, same meaning as before: the local
-              data is kept, nothing was deleted. One compact flat
-              row — info icon, title, the original wording — no
-              card, no panel, straight on the pearl ambient. */}
-          <div className="mx-5 mt-6 flex gap-3">
-            <span className="mt-0.5 shrink-0 text-[var(--dim)]">{I.info(20)}</span>
-            <span className="min-w-0">
-              <span className="block text-base font-medium text-[var(--text)]">
-                {t("已退出登录")}
-              </span>
-              <span className="mt-0.5 block text-sm leading-relaxed text-[var(--dim)]">
-                {t("联系人、聊天和通话记录仍保存在本机，没有删除。用你的邮箱重新登录后可以继续使用；还没有账号可以在下面注册。")}
-              </span>
-            </span>
-          </div>
-          <div className="pt-5">
+          <div className="pt-[18px]">
             <AuthPanel
               notify={notify}
               welcome
               onOpenTerms={(w) => setView(w)}
             />
           </div>
-          {s.account_email ? null : (
-            <div className="px-6 pt-1 pb-4 text-center">
-              <button
-                type="button"
-                onClick={() =>
-                  update({ logged_out: false }, { onSuccess: () => notify(t("已进入")) })
-                }
-                className="lg-press text-base font-medium text-[var(--accent)]"
-              >
-                {t("先不登录，直接使用")}
-              </button>
-              <p className="pt-1.5 text-sm leading-relaxed text-[var(--faint)]">
-                {t("还没有账号时可以先直接使用；注册账号后，退出登录就需要用邮箱重新登录。")}
-              </p>
-            </div>
-          )}
         </div>
         {view === "terms" ? <TermsPage onBack={() => setView(null)} /> : null}
         {view === "privacy" ? (
@@ -3544,24 +3756,32 @@ export function SettingsPage({
           />
           <Row
             tight
-            icon={I.languages(17)}
-            tint="#34c759"
-            label={t("翻译")}
+            icon={I.globe(17)}
+            tint="#0088ff"
+            label={t("界面语言")}
             chevron
-            onClick={() => setView("translate")}
+            onClick={() => setView("language")}
           />
           <Row
             tight
-            icon={I.gear(17)}
-            tint="#0088ff"
-            label={t("通用")}
+            icon={I.languages(17)}
+            tint="#34c759"
+            label={t("翻译和字幕")}
             chevron
-            onClick={() => setView("general")}
+            onClick={() => setView("translate")}
             last
           />
         </Section>
 
         <Section tight>
+          <Row
+            tight
+            icon={I.gear(17)}
+            tint="#8e8e93"
+            label={t("高级设置")}
+            chevron
+            onClick={() => setView("advanced")}
+          />
           <Row
             tight
             icon={I.help(17)}
@@ -3614,30 +3834,48 @@ export function SettingsPage({
           notify={notify}
           onBack={() => setView(null)}
           onOpenGlossary={() => setView("glossary")}
-          onOpenAccent={() => setView("accent")}
+          onOpenAccent={() => {
+            setAccentReturn("translate");
+            setView("accent");
+          }}
         />
       ) : null}
       {view === "accent" ? (
-        <AccentTestPage notify={notify} onBack={() => setView("translate")} />
+        <AccentTestPage
+          notify={notify}
+          onBack={() => setView(accentReturn)}
+          backLabel={accentReturn === "advanced" ? t("返回高级设置") : undefined}
+        />
       ) : null}
       {view === "glossary" ? (
         <GlossaryPage notify={notify} onBack={() => setView("translate")} />
       ) : null}
-      {view === "general" ? (
-        <GeneralPage
+      {view === "language" ? (
+        <LanguagePage s={s} update={update} onBack={() => setView(null)} />
+      ) : null}
+      {view === "advanced" ? (
+        <AdvancedPage
           s={s}
           update={update}
           notify={notify}
           onBack={() => setView(null)}
+          onOpenAccent={() => {
+            setAccentReturn("advanced");
+            setView("accent");
+          }}
+          onOpenChannelLogs={() => setView("channellogs")}
           onOpenNetDiag={() => setView("netdiag")}
           onOpenServiceStatus={() => setView("service")}
         />
       ) : null}
+      {view === "channellogs" ? (
+        <ChannelLogsPage onBack={() => setView("advanced")} />
+      ) : null}
       {view === "netdiag" ? (
-        <NetworkDiagPage onBack={() => setView("general")} />
+        <NetworkDiagPage onBack={() => setView("advanced")} />
       ) : null}
       {view === "service" ? (
-        <ServiceStatusPage onBack={() => setView("general")} />
+        <ServiceStatusPage onBack={() => setView("advanced")} />
       ) : null}
       {view === "help" ? <HelpPage notify={notify} onBack={() => setView(null)} /> : null}
       {view === "about" ? (
@@ -3772,7 +4010,7 @@ export function DesignSystemPage({ onBack }: { onBack: () => void }) {
           </p>
           <h3 className="mt-3 text-sm font-semibold text-[var(--text)]">{t("深色与夜色")}</h3>
           <p className="vt-read mt-1 text-sm text-[var(--dim)]">
-            {t("「深色」与「夜色」只保留为可选外观，在 设置 → 通用 → 外观 里切换，不做默认，两者各有自己的色板：深色按 Telegram 深色走——面 #232E3C、聊天底 #0E1621、文字 #E9EDF1 / 次级 #93A5B5、强调蓝 #0088FF、自方气泡 #0B54D9、对方气泡 #182533，底下是加深的虹彩 Mesh（底 #1A2431）；夜色是独立的丝绸冷灰蓝——#1E2A33 → #26343F 丝绸波纹底、卡片实色冷灰 #26343F、文字 #E8EEF2 / 次级 #A9B8C2、强调 #8BBDFF、自方气泡 #285B96、对方气泡 #2E3D47、状态色压低饱和，玻璃只在功能层（冷灰透光 rgba(230,238,244,.12)）。")}
+            {t("「深色」与「夜色」只保留为可选外观，在 设置 → 界面语言 里切换，不做默认，两者各有自己的色板：深色按 Telegram 深色走——面 #232E3C、聊天底 #0E1621、文字 #E9EDF1 / 次级 #93A5B5、强调蓝 #0088FF、自方气泡 #0B54D9、对方气泡 #182533，底下是加深的虹彩 Mesh（底 #1A2431）；夜色是独立的丝绸冷灰蓝——#1E2A33 → #26343F 丝绸波纹底、卡片实色冷灰 #26343F、文字 #E8EEF2 / 次级 #A9B8C2、强调 #8BBDFF、自方气泡 #285B96、对方气泡 #2E3D47、状态色压低饱和，玻璃只在功能层（冷灰透光 rgba(230,238,244,.12)）。")}
           </p>
           <button
             type="button"

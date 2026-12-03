@@ -1,4 +1,5 @@
 declare module "*.css";
+declare module "*.jpg";
 
 // Web Speech API (SpeechRecognition) — not in the standard TS DOM lib.
 // Used by the call screen's live-translation captions; availability is

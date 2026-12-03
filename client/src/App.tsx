@@ -167,6 +167,13 @@ export function App() {
     queryFn: () => api.getSettings({}),
   });
 
+  // Root auth gate: while logged out, the ONLY surface is the
+  // SettingsPage welcome/register view (rendered below) — no tab
+  // pages, no tab bar, no call/chat overlays. There is no guest
+  // entry: a logged-out visitor can only get in by registering or
+  // logging in. Logged-in users never see this branch.
+  const loggedOut = settings.data?.settings.logged_out === true;
+
   // ---- UI language (中越双语 + 跟随系统): once settings load,
   // seed the localStorage preference from the server's stored
   // ui_language (see i18n.ts), resolve it — "system" follows
@@ -248,7 +255,7 @@ export function App() {
 
   // ---- Incoming calls: poll the signal table while the app is
   // open and not already in a call. Gated by the 来电提醒 switch
-  // (设置 → 通用 → 通知）. This reaches an OPEN app only — waking a
+  // (设置 → 高级设置 → 通知）. This reaches an OPEN app only — waking a
   // closed app needs push on a server, not connected yet, and the
   // incoming screen + settings both say so. Signals this session
   // created as the caller are skipped, so my own outgoing call can
@@ -257,6 +264,7 @@ export function App() {
     queryKey: ["incoming-call"],
     queryFn: () => api.pollIncomingCall({}),
     enabled:
+      !loggedOut &&
       !incoming &&
       !waiting &&
       settings.data?.settings.notify_calls !== false,
@@ -463,7 +471,23 @@ export function App() {
             nothing underneath can show through it or receive taps.
             Their state lives here in App (tab, chatConv, …), so
             hanging up restores exactly where the user left off. */}
-        {call ? (
+        {loggedOut ? (
+          /* Auth gate: logged out means the welcome/register view
+             is the whole app. SettingsPage renders it from its own
+             logged_out branch (hero, register card, login link,
+             language selector, terms/privacy pages). */
+          <main className="relative min-h-0 flex-1 overflow-hidden">
+            <SettingsPage
+              settings={settings.data?.settings}
+              loading={settings.isPending}
+              loadError={settings.isError}
+              onRetry={() => void settings.refetch()}
+              onOpenDesign={() => setPushView("design")}
+              onOpenAbout={() => setPushView("about")}
+              notify={notify}
+            />
+          </main>
+        ) : call ? (
           <CallScreen
             contact={call.contact}
             kind={call.kind}
@@ -584,7 +608,7 @@ export function App() {
         {/* Pre-call self-check sheet: sits over whichever tab
             started the outgoing call; confirming promotes the
             pending call into the full call screen. */}
-        {pendingCall && !call ? (
+        {pendingCall && !call && !loggedOut ? (
           <PreCallCheck
             contactName={pendingCall.contact.name}
             kind={pendingCall.kind}

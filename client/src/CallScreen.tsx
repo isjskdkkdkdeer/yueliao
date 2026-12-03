@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ConnectionQuality, ConnectionState, Room, RoomEvent, Track, createLocalVideoTrack, type Participant, type RemoteTrack, type RemoteTrackPublication, type RemoteParticipant } from "livekit-client";
-import { actionFields } from "./fields.generated";
+import { actionFields } from "./fields.generated" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { Button as GlisseButton, Glass, Switch as GlisseSwitch } from "glisse";
 import { api } from "./api";
@@ -648,11 +648,17 @@ export function CallScreen({
   };
 
   // Caption layout rule (same for speech and typed captions): the
-  // big line is the Vietnamese text, the small line the Chinese one.
-  const captionFor = (original: string, translation: string, from: "zh" | "vi") =>
-    from === "vi"
-      ? { main: original, sub: translation }
-      : { main: translation, sub: original };
+  // TRANSLATION is the big line, the ORIGINAL the small line —
+  // whichever language each is in. The reader's own language is
+  // the original half the time, so a fixed "Vietnamese always big"
+  // rule would bury the translation exactly when the peer is
+  // speaking. While a translation is still in flight liveLines()
+  // below keeps the original big with a 翻译中… second line.
+  const captionFor = (
+    original: string,
+    translation: string,
+    _from: "zh" | "vi",
+  ) => ({ main: translation, sub: original });
 
   // Push one finished bilingual caption to the peer over the LiveKit
   // data channel (topic "subtitle"); the peer renders it as-is.
@@ -2307,6 +2313,32 @@ export function CallScreen({
   const subCls =
     subSize === "small" ? "text-sm" : subSize === "large" ? "text-lg" : "text-base";
 
+  /* The caption feed window is a FIXED height (by subtitle size),
+     so the rail never grows or collapses as captions appear,
+     update or leave — the video area and the hang-up button below
+     never move. Heights are measured in a real browser at 375px
+     width (the narrowest phone) against the theme's real type
+     tokens (text-lg 22px, text-base 17px, text-2xl 28px, all at
+     leading-snug 1.375): the longest test caption (a ~120-char
+     Vietnamese sentence, 6 main lines + 2 sub lines) is 248px at
+     standard size and 173px at small, so those windows fit it
+     whole with the py-1 padding (260 / 184). Large is capped at
+     272px: a 392px window would fit the same extreme there, but
+     top bar + rail + controls would pass 667px height and push
+     the hang-up button off small screens — so in large mode a
+     typical-long caption still fits whole and only an extreme
+     one clips its top lines. The feed is bottom-anchored
+     (justify-end) with older captions clipping at the top, so the
+     newest caption is always fully visible; the empty state
+     centres its hint in the same box, so even the first caption
+     causes no shift. */
+  const feedH =
+    subSize === "small"
+      ? "h-[184px]"
+      : subSize === "large"
+        ? "h-[272px]"
+        : "h-[260px]";
+
   // Network status text for the status line: the worse of the two
   // legs decides the tier, and when the peer's leg is the weak one
   // (and the tier isn't 良好) the label names them — 对方网络一般 /
@@ -2392,7 +2424,7 @@ export function CallScreen({
         className="absolute inset-0"
         style={{
           background: mainHasVideo
-            ? "linear-gradient(180deg, #0B1B2A 0%, #13293D 54%, #0A141D 100%)"
+            ? "#13293D"
             : "var(--ambient)",
         }}
       />
@@ -2803,47 +2835,55 @@ export function CallScreen({
             and over the bright waiting mesh alike. Provisional
             captions (interim speech / just-sent typed text) sit
             one opacity notch lower with a · 临时 marker and an
-            ellipsis until the final translation replaces them. */}
-        {captions.length ? (
-          <div className="flex flex-col gap-2.5 px-1 py-1" aria-live="polite">
-            {captions.map((c) => (
-              <div
-                key={c.id}
-                role={c.provisional || c.pending ? undefined : "button"}
-                aria-label={c.provisional || c.pending ? undefined : t("修改这条字幕的译文")}
-                onClick={() => {
-                  if (c.provisional || c.pending || !c.original) return;
-                  setCapEditToGlossary(true);
-                  setCapEdit({ id: c.id, draft: c.translation ?? "" });
-                }}
-                className={`vt-pop max-w-[82%] ${
-                  c.who === "me" ? "self-end text-right" : "self-start text-left"
-                } ${c.provisional ? "opacity-70" : ""} ${c.provisional || c.pending ? "" : "cursor-pointer"}`}
-              >
-                <p className="mb-0.5 text-xs font-medium" style={{ color: "var(--tr-orig)", opacity: 0.8, textShadow: "var(--tr-halo)" }}>
-                  {c.who === "me" ? t("我 · 双语字幕") : t("{contact_name} · 双语字幕", { contact_name: contact.name })}
-                  {c.provisional ? ` ${t("· 临时")}` : ""}
-                  {c.corrected ? ` ${t("· 已更正")}` : ""}
-                </p>
-                <p className={`${mainCls} leading-snug font-semibold`} style={{ color: "var(--tr-text)", textShadow: "var(--tr-halo)" }}>
-                  {c.main}
-                  {c.provisional ? "…" : ""}
-                </p>
-                <p className={`${subCls} mt-0.5 leading-snug`} style={{ color: "var(--tr-orig)", textShadow: "var(--tr-halo)" }}>{c.sub}</p>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className={`call-adapt-dim px-4 py-2 text-center text-sm text-white/60 ${chromeFade}`} style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>
-            {liveOn
-              ? peerJoined
-                ? t("说话即可生成双语字幕，也可以打字")
-                : configured
-                  ? t("对方加入后开始显示字幕")
-                  : t("对方未接入，暂不生成字幕")
-              : t("输入一句话，生成双语字幕")}
-          </div>
-        )}
+            ellipsis until the final translation replaces them.
+            The window is FIXED height (see feedH): captions never
+            push the composer or the hang-up button, and no popup
+            or overlay ever appears over the call for a caption. */}
+        <div
+          className={`flex ${feedH} flex-col justify-end overflow-hidden px-1 py-1`}
+          aria-live="polite"
+        >
+          {captions.length ? (
+            <div className="flex flex-col gap-2.5">
+              {captions.map((c) => (
+                <div
+                  key={c.id}
+                  role={c.provisional || c.pending ? undefined : "button"}
+                  aria-label={c.provisional || c.pending ? undefined : t("修改这条字幕的译文")}
+                  onClick={() => {
+                    if (c.provisional || c.pending || !c.original) return;
+                    setCapEditToGlossary(true);
+                    setCapEdit({ id: c.id, draft: c.translation ?? "" });
+                  }}
+                  className={`vt-cap-in max-w-[82%] ${
+                    c.who === "me" ? "self-end text-right" : "self-start text-left"
+                  } ${c.provisional ? "opacity-70" : ""} ${c.provisional || c.pending ? "" : "cursor-pointer"}`}
+                >
+                  <p className="mb-0.5 text-xs font-medium" style={{ color: "var(--tr-orig)", opacity: 0.8, textShadow: "var(--tr-halo)" }}>
+                    {c.who === "me" ? t("我 · 双语字幕") : t("{contact_name} · 双语字幕", { contact_name: contact.name })}
+                    {c.provisional ? ` ${t("· 临时")}` : ""}
+                    {c.corrected ? ` ${t("· 已更正")}` : ""}
+                  </p>
+                  <p className={`${mainCls} leading-snug font-semibold`} style={{ color: "var(--tr-text)", textShadow: "var(--tr-halo)" }}>
+                    {c.main}
+                    {c.provisional ? "…" : ""}
+                  </p>
+                  <p className={`${subCls} mt-0.5 leading-snug`} style={{ color: "var(--tr-orig)", textShadow: "var(--tr-halo)" }}>{c.sub}</p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className={`call-adapt-dim flex flex-1 items-center justify-center px-4 text-center text-sm text-white/60 ${chromeFade}`} style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>
+              {liveOn
+                ? peerJoined
+                  ? t("说话即可生成双语字幕，也可以打字")
+                  : configured
+                    ? t("对方加入后开始显示字幕")
+                    : t("对方未接入，暂不生成字幕")
+                : t("输入一句话，生成双语字幕")}
+            </div>
+          )}
+        </div>
 
         {/* Subtitle composer */}
         {subError ? (
@@ -2892,7 +2932,7 @@ export function CallScreen({
 
       {/* Controls — floating chrome over the video */}
       <div data-chrome className={`vt-controls-rise relative z-10 shrink-0 px-4 pt-4 pb-safe min-[400px]:px-8 ${chromeFade}`} style={{ animationDelay: "180ms" }}>
-        <div className="mx-auto flex max-w-[360px] items-center justify-between pb-4">
+        <div className="mx-auto flex max-w-[384px] items-center justify-between pb-4">
           <ControlButton
             label={muted ? t("取消静音") : t("静音")}
             tone={muted ? "off" : "glass"}
@@ -3455,8 +3495,6 @@ function ControlButton({
       : {
           background: "rgba(122,42,36,0.92)",
           border: "0.5px solid rgba(255,255,255,0.30)",
-          backdropFilter: "blur(20px)",
-          WebkitBackdropFilter: "blur(20px)",
           boxShadow: "0 8px 20px rgba(0,0,0,0.30)",
         };
   return (

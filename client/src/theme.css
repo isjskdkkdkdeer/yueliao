@@ -123,17 +123,8 @@
      saturation lift, so page content visibly refracts through it.
      Sheets use the stronger variant so text stays readable. Content
      surfaces themselves never get glass. */
-  --glass-bg: linear-gradient(
-    165deg,
-    rgba(255, 255, 255, 0.48),
-    rgba(255, 255, 255, 0.3) 55%,
-    rgba(255, 255, 255, 0.4)
-  );
-  --glass-bg-strong: linear-gradient(
-    165deg,
-    rgba(255, 255, 255, 0.86),
-    rgba(250, 250, 252, 0.78)
-  );
+  --glass-bg: rgba(255, 255, 255, 0.55);
+  --glass-bg-strong: rgba(255, 255, 255, 0.82);
   --glass-rim: rgba(255, 255, 255, 0.55);
   --glass-highlight: rgba(255, 255, 255, 0.6);
   --glass-shadow: 0 1px 2px rgba(23, 33, 43, 0.1),
@@ -146,7 +137,7 @@
      profile card), which is the point of pairing the two. */
   --ambient:
     radial-gradient(rgba(94, 84, 74, 0.13) 1px, transparent 1.4px) 0 0 / 15px 15px,
-    linear-gradient(118deg, #fbe7df 0%, #fdeee6 24%, #e7f5ec 52%, #e6effa 80%, #e8e7f8 100%);
+    #f4f1ed;
   /* Secondary text tone from the reference: a warm mid-grey. */
   --pastel-ink-dim: #6f6a63;
   --sheet-shadow: 0 -6px 8px -4px rgba(23, 33, 43, 0.16);
@@ -200,17 +191,8 @@
   --date-pill: rgba(35, 46, 60, 0.88);
   --tabbar: rgba(23, 33, 43, 0.55);
   --navbar: rgba(23, 33, 43, 0.72);
-  --glass-bg: linear-gradient(
-    165deg,
-    rgba(35, 46, 60, 0.44),
-    rgba(23, 33, 43, 0.3) 55%,
-    rgba(35, 46, 60, 0.38)
-  );
-  --glass-bg-strong: linear-gradient(
-    165deg,
-    rgba(35, 46, 60, 0.88),
-    rgba(27, 38, 51, 0.82)
-  );
+  --glass-bg: rgba(35, 46, 60, 0.66);
+  --glass-bg-strong: rgba(35, 46, 60, 0.78);
   --glass-rim: rgba(255, 255, 255, 0.14);
   --glass-highlight: rgba(255, 255, 255, 0.16);
   --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 4px 8px -4px rgba(0, 0, 0, 0.5);
@@ -218,7 +200,7 @@
      mint, deep blue-lavender, with a faint light dot grid. */
   --ambient:
     radial-gradient(rgba(233, 237, 241, 0.07) 1px, transparent 1.4px) 0 0 / 15px 15px,
-    linear-gradient(118deg, #2b2126 0%, #26302a 26%, #1e2a30 52%, #1d2735 80%, #232233 100%);
+    #1a2431;
   --pastel-ink-dim: #a49e97;
   --sheet-shadow: 0 -6px 8px -4px rgba(0, 0, 0, 0.55);
 }
@@ -308,6 +290,15 @@
 .vt-sheet-up { animation: vt-sheet-up 0.32s var(--ease) both; }
 .vt-push-in { animation: vt-push-in 0.24s var(--ease) both; }
 .vt-pop { animation: vt-pop 0.16s var(--ease) both; }
+/* A new call caption fades up gently (240ms) instead of popping:
+   the first translated sentence arrives softly, and because the
+   bubble is keyed by caption id, interim updates to the same
+   caption do not replay it. */
+@keyframes vt-cap-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.vt-cap-in { animation: vt-cap-in 0.24s var(--ease) both; }
 .vt-pulse-ring { position: relative; }
 .vt-pulse-ring::after {
   content: "";
@@ -467,7 +458,7 @@
 /* Black glossy primary button, from the reference image: near-black
    face, a lit top edge, a soft drop shadow, white label. */
 .btn-gloss {
-  background: linear-gradient(180deg, #45454d 0%, #232329 48%, #121215 100%);
+  background: #17171d;
   color: #fff;
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow:
@@ -513,7 +504,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .vt-fade-in, .vt-sheet-up, .vt-push-in, .vt-pop,
+  .vt-fade-in, .vt-sheet-up, .vt-push-in, .vt-pop, .vt-cap-in,
   .vt-pulse-ring, .vt-blink, .vt-skeleton,
   .vt-tab-from-right, .vt-tab-from-left, .vt-tab-icon-active,
   .vt-profile-card-in, .vt-profile-card-out,
@@ -561,20 +552,10 @@
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.14),
-    rgba(255, 255, 255, 0.02) 42%,
-    transparent 62%
-  );
+  background: none;
 }
 [data-theme="dark"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.06),
-    rgba(255, 255, 255, 0.01) 42%,
-    transparent 62%
-  );
+  background: none;
 }
 /* The one press recipe: squeeze to .97 over 150ms on the tactile
    curve. Smaller targets squeeze further via their own classes. */
@@ -631,7 +612,7 @@
      12px with the dots at .22 strength (the token bakes the alpha). */
   --ambient:
     radial-gradient(rgba(94, 84, 74, 0.22) 1px, transparent 1.4px) 0 0 / 12px 12px,
-    linear-gradient(135deg, #f5ebe9 0%, #f5f3ef 32%, #e8f1ee 62%, #e8edf5 100%);
+    #f5f3ef;
 }
 [data-theme="dark"] {
   --accent: #8bbdff;
@@ -646,7 +627,7 @@
   --glass-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
   --ambient:
     radial-gradient(rgba(233, 237, 241, 0.07) 1px, transparent 1.4px) 0 0 / 12px 12px,
-    linear-gradient(118deg, #2b2126 0%, #26302a 26%, #1e2a30 52%, #1d2735 80%, #232233 100%);
+    #1d2735;
 }
 /* Glass material, pearl cut: blur 20px / saturate 125%, one inner
    highlight plus one outer drop. */
@@ -684,7 +665,7 @@
 }
 /* Black gloss primary, pearl cut: 155deg face, lit inner edge, one drop. */
 .btn-gloss {
-  background: linear-gradient(155deg, #45454e 0%, #29292f 48%, #202026 100%);
+  background: #17171d;
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.32),
     inset 0 0 0 1px rgba(255, 255, 255, 0.12),
@@ -780,7 +761,7 @@ a:focus-visible {
      order and dot grid as light. */
   --ambient:
     radial-gradient(rgba(233, 237, 241, 0.07) 1px, transparent 1.4px) 0 0 / 12px 12px,
-    linear-gradient(135deg, #33262b 0%, #2c2a33 32%, #22302a 62%, #232c3d 100%);
+    #22302a;
 }
 /* Pearl white is the card face: light cards take a pearl-tinted glass
    fill instead of plain white glass (same alpha family as before). */
@@ -1005,23 +986,12 @@ a:focus-visible {
   border-color: rgba(255, 255, 255, 0.2);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
-/* Sheen: a clearly visible sweep of light across the top of the
-   tab bar and profile heroes — part of why the eye reads glass. */
+/* Sheen removed (v79): no gradients — the glass inset highlight carries the light. */
 .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.5),
-    rgba(255, 255, 255, 0.12) 42%,
-    transparent 65%
-  );
+  background: none;
 }
 [data-theme="dark"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.16),
-    rgba(255, 255, 255, 0.04) 42%,
-    transparent 65%
-  );
+  background: none;
 }
 /* Call-screen glass over the dark stage: same heavy recipe, dark
    fill at .68 so the stage glow refracts through controls, subtitle
@@ -1125,22 +1095,12 @@ div[class*="0b0b10"] .lg-glass-strong {
 }
 .lg-glass:active,
 .lg-glass-strong:active { filter: brightness(1.06); }
-/* Sheen returns to a whisper — one specular sweep, not a frost coat. */
+/* Sheen removed (v79): see above — the ::before stays, with no fill. */
 .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.16),
-    rgba(255, 255, 255, 0.03) 42%,
-    transparent 62%
-  );
+  background: none;
 }
 [data-theme="dark"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.07),
-    rgba(255, 255, 255, 0.01) 42%,
-    transparent 62%
-  );
+  background: none;
 }
 /* CONTENT cards are solid again: contact cards, settings groups, chat
    list cards, translation rows, entry cards, the profile overlay card,
@@ -1526,7 +1486,7 @@ body {
     radial-gradient(150% 65% at 50% 72%, rgba(160, 190, 208, 0.1) 0%, transparent 60%),
     radial-gradient(110% 55% at 95% 104%, rgba(80, 105, 125, 0.18) 0%, transparent 55%),
     radial-gradient(100% 45% at 0% 108%, rgba(96, 125, 148, 0.12) 0%, transparent 55%),
-    linear-gradient(158deg, #26343f 0%, #222f3b 42%, #1e2a33 78%, #1b2833 100%);
+    #222f3b;
 }
 /* Night component shadows: black drops and weakened white insets,
    mirroring the dark theme's rules in the HIG block above. */
@@ -1538,12 +1498,7 @@ body {
     var(--glass-shadow);
 }
 [data-theme="night"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.07),
-    rgba(255, 255, 255, 0.01) 42%,
-    transparent 62%
-  );
+  background: none;
 }
 [data-theme="night"] .vt-dialog {
   box-shadow:
@@ -1621,17 +1576,18 @@ body {
   -webkit-backdrop-filter: blur(24px) saturate(160%);
   backdrop-filter: blur(24px) saturate(160%);
 }
-/* Form wells inside the glass sheets: translucent themselves, so a
-   sheet reads as one layered material; the focus ring is unchanged. */
+/* Form wells are content (v79): solid sunk wells, no blur, even
+   inside a glass sheet — no glass on glass. The focus ring is
+   unchanged. */
 [data-theme="light"] .vt-well {
-  background: rgba(255, 255, 255, 0.55);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  backdrop-filter: blur(24px) saturate(160%);
-  border: 0.5px solid rgba(255, 255, 255, 0.85);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  background: var(--well);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0.5px solid transparent;
+  box-shadow: inset 0 1px 2px rgba(23, 33, 43, 0.05);
 }
 [data-theme="light"] .vt-well:focus {
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--well-focus);
   box-shadow: 0 0 0 2px var(--accent);
 }
 /* Quick-call buttons, profile action tiles, entry icon chips. */
@@ -1664,16 +1620,9 @@ body {
   border: 0.5px solid rgba(255, 255, 255, 0.6);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
-/* Specular sheen at full strength in light mode — the sweep of light
-   across the tab capsule and glass heroes is part of why the eye
-   reads the material as glass. */
+/* Sheen removed (v79) in light mode too — no gradients anywhere. */
 [data-theme="light"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.5),
-    rgba(255, 255, 255, 0.12) 42%,
-    transparent 65%
-  );
+  background: none;
 }
 /* Reduced transparency still falls back to a SOLID material in light
    mode — the generic fallback paints var(--surface), which is
@@ -1934,7 +1883,6 @@ body {
   --bg: #f4f1ed;
   --ambient:
     radial-gradient(circle, rgba(71, 76, 86, 0.04) 1px, rgba(71, 76, 86, 0) 1.4px) 0 0 / 12px 12px,
-    linear-gradient(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.5)),
     radial-gradient(88% 64% at 0% 36%, #ffebf1 0%, rgba(255, 235, 241, 0) 72%),
     radial-gradient(72% 56% at 10% 102%, #fdecec 0%, rgba(253, 236, 236, 0) 72%),
     radial-gradient(78% 62% at 42% 30%, #e7fbf3 0%, rgba(231, 251, 243, 0) 74%),
@@ -1948,7 +1896,6 @@ body {
   --bg: #171e26;
   --ambient:
     radial-gradient(circle, rgba(255, 255, 255, 0.04) 1px, rgba(255, 255, 255, 0) 1.4px) 0 0 / 12px 12px,
-    linear-gradient(rgba(10, 15, 20, 0.32), rgba(10, 15, 20, 0.32)),
     radial-gradient(88% 64% at 0% 36%, #2e242a 0%, rgba(46, 36, 42, 0) 72%),
     radial-gradient(72% 56% at 10% 102%, #2c2524 0%, rgba(44, 37, 36, 0) 72%),
     radial-gradient(78% 62% at 42% 30%, #22302a 0%, rgba(34, 48, 42, 0) 74%),
@@ -1964,7 +1911,7 @@ body {
    single source of truth for --bg / --ambient / --call-ambient and
    for the functional-layer glass recipe.
    MESH, not stripes: the ambient is built ONLY from radial
-   gradients — there is no linear-gradient anywhere in it, so no
+   colour ramps — there is no colour ramp anywhere in it, so no
    horizontal band or colour boundary can form. Six colour fields
    (浅粉 left, 奶油黄 bottom-left, 薄荷绿 mid, 冰川蓝 right, 淡紫
    top-right, 青瓷 centre), each painted TWICE — a brighter core
@@ -2131,7 +2078,6 @@ body {
   border-bottom: none;
 }
 [data-theme="light"] .vt-card,
-[data-theme="light"] .vt-well,
 [data-theme="light"] .glass-chip,
 [data-theme="light"] .glass-track,
 [data-theme="light"] .tint-lavender,
@@ -2302,7 +2248,7 @@ body {
     radial-gradient(150% 65% at 50% 72%, rgba(160, 190, 208, 0.1) 0%, transparent 60%),
     radial-gradient(110% 55% at 95% 104%, rgba(80, 105, 125, 0.18) 0%, transparent 55%),
     radial-gradient(100% 45% at 0% 108%, rgba(96, 125, 148, 0.12) 0%, transparent 55%),
-    linear-gradient(158deg, #26343f 0%, #222f3b 42%, #1e2a33 78%, #1b2833 100%);
+    #222f3b;
   --call-ambient: var(--ambient);
 }
 

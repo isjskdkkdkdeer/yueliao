@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { actionFields } from "./fields.generated";
+import { actionFields } from "./fields.generated" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import { t } from "./i18n";
@@ -1327,7 +1327,7 @@ export function TranslationHistorySheet({
   });
   const [copiedId, setCopiedId] = useState<number | null>(null);
   // Clearing history is destructive and was the one clear action
-  // without a confirmation (设置 → 通用 has one for the same data).
+  // without a confirmation (设置 → 高级设置 has one for the same data).
   const [confirmClear, setConfirmClear] = useState(false);
   const rows = history.data?.translations ?? [];
 

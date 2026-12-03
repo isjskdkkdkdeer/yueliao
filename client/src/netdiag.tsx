@@ -11,7 +11,7 @@ import { I, copyText, vibrate } from "./ui";
    labelled as such — packet loss is reported as the request
    failure rate it actually is, and proxy state is an inference
    from reachability, never a fake "detected" claim. Used by
-   设置 → 通用 → 网络诊断 and by the call screen's failure banner. */
+   设置 → 高级设置 → 网络诊断 and by the call screen's failure banner. */
 
 interface DiagRow {
   label: string;
