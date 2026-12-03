@@ -125,3 +125,35 @@ Whole staged tree excluding `node_modules/` and `dist/`:
   **microphone echo**: need real people and real devices.
 - **Mobile-device UI walkthrough**: no physical phone walkthrough was
   performed in this verification.
+
+## 8. Fresh-clone verification (2026-12-03, after the push)
+
+The user explicitly confirmed this step ("可以，验证那份克隆").
+Fresh `git clone https://github.com/isjskdkkdkdeer/yueliao.git` into
+`/tmp/yueliao-fresh`: HEAD `a9ffc95e4f574ad7381598b91cee078544d5d5ac`,
+877 files, branch `main`. (The clone directory made by the push run
+had already been cleaned from `/tmp`, so the clone was re-run from
+the pushed repo — same commit.) Environment: Node v24.22.1,
+npm 10.9.4. No provider keys set; temp database only
+(`/tmp/yueliao-fresh-test.db`, deleted after the run).
+
+- **Install** (`npm run install:all`): **PASS** — client 118 packages,
+  server 109 packages, no errors.
+- **Typecheck** (`npm run typecheck`): **PASS** — client + server,
+  zero errors.
+- **Build** (`npm run build`): **PASS** — Vite `✓ 152 modules
+  transformed`, `✓ built in 8.03s`; JS `1,346.19 kB` (gzip 382.51 kB),
+  CSS `81.22 kB`; server `tsc` exit 0.
+- **Server + smoke** (`PORT=3101 DB_PATH=/tmp/yueliao-fresh-test.db
+  node server/dist/host.js`, `node server/src/smoke.mjs
+  http://localhost:3101`): **PASS — SMOKE: ALL PASS** (14/14),
+  same 14 checks as §4 (account ID `VT305386091` — generated per
+  fresh database, as designed). `GET /` → 200 serving the built SPA.
+- **Subtitle-gate fix present in the clone**, confirmed by grep:
+  `client/src/mic.ts:183` `export class MicGateMonitor {`;
+  `client/src/CallScreen.tsx:1908` `new MicGateMonitor()`, `:1945`
+  `gateMon.takeUtteranceVoiced()`, `:1955` `gateMon.isVoiced()`.
+
+Conclusion: the pushed commit builds and passes the full smoke test
+from a clean clone with no keys set. The honest gaps in §7 are
+unchanged.
