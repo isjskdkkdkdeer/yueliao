@@ -3091,7 +3091,7 @@ export function SettingsPage({
               {s.profile_name}
             </span>
             <span className="max-w-full truncate text-sm text-[var(--dim)]">
-              {s.email ? s.email : s.account_id}
+              越聊号：{s.account_id}
             </span>
             <span
               className={`mt-0.5 flex items-center gap-1.5 text-sm font-medium ${
@@ -3113,7 +3113,6 @@ export function SettingsPage({
             icon={I.user(17)}
             tint="#65aadd"
             label="个人资料"
-            sub={s.email ? s.email : "名字、性别、地区、邮箱、签名"}
             chevron
             onClick={() => setView("profile")}
           />
@@ -3122,7 +3121,6 @@ export function SettingsPage({
             icon={I.shield(17)}
             tint="#ff9500"
             label="账号安全"
-            sub={s.account_email ? s.account_email : "邮箱注册、登录与改邮箱"}
             chevron
             onClick={() => setView("security")}
           />
@@ -3131,7 +3129,6 @@ export function SettingsPage({
             icon={I.languages(17)}
             tint="#34c759"
             label="翻译"
-            sub={s.auto_translate ? "自动翻译已开启" : "自动翻译已关闭"}
             chevron
             onClick={() => setView("translate")}
           />
@@ -3140,7 +3137,6 @@ export function SettingsPage({
             icon={I.gear(17)}
             tint="#0088ff"
             label="通用"
-            sub="外观、语言、通知与数据"
             chevron
             onClick={() => setView("general")}
             last
@@ -3153,7 +3149,6 @@ export function SettingsPage({
             icon={I.help(17)}
             tint="#34aadc"
             label="帮助反馈"
-            sub="常见问题与意见反馈"
             chevron
             onClick={() => setView("help")}
           />
