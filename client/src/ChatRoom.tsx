@@ -214,7 +214,7 @@ export function ChatRoom({
 
   const jumpToBottom = () => {
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion() ? "instant" : "smooth" });
   };
 
   const send = useMutation({
@@ -246,7 +246,7 @@ export function ChatRoom({
               (m) => m.id !== newId && m.translation,
             );
             if (!hadEarlier && ahaClaim("translation")) {
-              celebrate("第一条消息翻译成功 — 对方能看懂了");
+              celebrate("已保存第一条双语消息");
             }
           })
           .catch(() => {});
@@ -421,7 +421,7 @@ export function ChatRoom({
               (m) => m.id !== id && m.translation,
             );
             if (!hadEarlier && ahaClaim("translation")) {
-              celebrate("第一条消息翻译成功 — 对方能看懂了");
+              celebrate("这条消息已附上译文");
             }
           })
           .catch(() => {});
@@ -597,7 +597,16 @@ export function ChatRoom({
         </div>
       ) : null}
 
-      {/* Messages — Telegram wallpaper field */}
+      {messages.isError && messages.data ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 bg-[var(--surface-2)] px-4 text-sm text-[var(--dim)]">
+          <p role="status" className="min-w-0">暂未同步新消息，仍可阅读已加载内容。</p>
+          <button type="button" onClick={() => void messages.refetch()} className="min-h-11 shrink-0 px-2 font-medium text-[var(--accent)]">
+            重试
+          </button>
+        </div>
+      ) : null}
+
+      {/* Keep the scroll container mounted across refreshes. */}
       <div className="relative min-h-0 flex-1">
         <div
           ref={scrollRef}
@@ -606,7 +615,7 @@ export function ChatRoom({
         >
           {messages.isPending ? (
             <SkeletonRows count={4} />
-          ) : messages.isError ? (
+          ) : messages.isError && !messages.data ? (
             <ErrorState
               message="消息加载失败：记录还在，只是暂时读不到，请检查网络后重试。"
               onRetry={() => void messages.refetch()}
@@ -707,7 +716,7 @@ export function ChatRoom({
                         : "vt-bubble-them rounded-bl-[6px] text-[var(--text)] opacity-70"
                     }`}
                   >
-                    <p className="text-base leading-relaxed">{send.variables?.text ?? ""}</p>
+                    <p dir="auto" className="whitespace-pre-wrap [overflow-wrap:anywhere] text-base leading-relaxed">{send.variables?.text ?? ""}</p>
                     <p className="mt-0.5 flex items-center justify-end gap-1 text-xs tabular-nums opacity-80">
                       {I.clock(11)} {autoTranslate ? "翻译中…" : "发送中…"}
                     </p>
@@ -812,7 +821,7 @@ export function ChatRoom({
               e.target.style.height = `${Math.min(e.target.scrollHeight, 110)}px`;
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 submitSend();
               }
@@ -1109,7 +1118,7 @@ function Bubble({
             both sides. Own bubbles sit on the saturated blue
             fill — a dark surface — where theme.css lifts the
             same pair to its bright end; bubble fills unchanged. */}
-        <p className="text-base leading-relaxed whitespace-pre-wrap text-[var(--tr-orig)]">{m.original}</p>
+        <p dir="auto" className="text-base leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-[var(--tr-orig)]">{m.original}</p>
         {m.translation ? (
           <>
             {/* No divider line between original and translation:
@@ -1126,7 +1135,7 @@ function Bubble({
               onClick={onEditTranslation}
               className="block w-full text-left"
             >
-              <span className="text-sm leading-relaxed whitespace-pre-wrap text-[var(--tr-text)]">
+              <span dir="auto" lang={m.corrected ? undefined : me ? "vi" : "zh"} className="block text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-[var(--tr-text)]">
                 {m.translation}
               </span>
               {m.corrected ? (
