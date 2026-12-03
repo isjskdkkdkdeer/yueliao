@@ -1121,8 +1121,21 @@ async function logSttSwitch(
    helper (directly or through readSettings) declares
    privileged.livekitEnvCreds. */
 async function readLiveKitEnv(ctx: Ctx): Promise<{ wsUrl: string; apiKey: string; apiSecret: string }> {
-  const env = await ctx.executePrivileged(privileged.livekitEnvCreds, {});
-  return { wsUrl: env.ws_url, apiKey: env.api_key, apiSecret: env.api_secret };
+  // The .env fallback is an OPTIONAL enhancement to credential
+  // resolution — it must never take down the caller. readSettings
+  // routes through here, so a throw here (privileged contract
+  // missing or mismatched in a deployment, handler error) would
+  // fail getSettings, listContacts and every other settings
+  // reader at once, surfacing as a bare "加载失败" on pages that
+  // have nothing to do with LiveKit. On any failure, degrade to
+  // "no env creds": stored settings still apply, and LiveKit
+  // simply resolves as unconfigured-from-env.
+  try {
+    const env = await ctx.executePrivileged(privileged.livekitEnvCreds, {});
+    return { wsUrl: env.ws_url, apiKey: env.api_key, apiSecret: env.api_secret };
+  } catch {
+    return { wsUrl: "", apiKey: "", apiSecret: "" };
+  }
 }
 
 function mergeLiveKitCreds(
@@ -1200,10 +1213,22 @@ export const Actions = {
       // never appear in my own list. Applies only while signed
       // in; signed out nothing is filtered, and rows with no
       // yueliao_id (hand-added entries) always show.
-      const settings = await readSettings(ctx, args.session_token);
-      const signedIn = settings.account_provider !== "none" && !settings.logged_out;
+      // The filter is a refinement, not the list itself: if
+      // identity resolution fails on a deployment (a settings /
+      // session read error), the contacts page must still render
+      // its rows — degrade to the unfiltered list rather than
+      // failing the whole page with a bare load error.
+      let signedIn = false;
+      let myAccountId = "";
+      try {
+        const settings = await readSettings(ctx, args.session_token);
+        signedIn = settings.account_provider !== "none" && !settings.logged_out;
+        myAccountId = settings.account_id;
+      } catch {
+        signedIn = false;
+      }
       const visible = signedIn
-        ? rows.filter((r) => r.yueliaoId !== settings.account_id)
+        ? rows.filter((r) => r.yueliaoId !== myAccountId)
         : rows;
       return {
         contacts: visible.map((r) => ({
