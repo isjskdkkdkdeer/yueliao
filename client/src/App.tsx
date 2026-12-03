@@ -159,7 +159,7 @@ export function App() {
   const systemDark = useSystemDark();
   const online = useOnline();
 
-  const themePref = settings.data?.settings.theme ?? "system";
+  const themePref = settings.data?.settings.theme ?? "light";
   const effectiveTheme =
     themePref === "system" ? (systemDark ? "dark" : "light") : themePref;
 
@@ -404,11 +404,7 @@ export function App() {
       style={{ background: "var(--bg)" }}
     >
       <div className="relative mx-auto flex h-full w-full max-w-[430px] flex-col overflow-hidden sm:border-x sm:border-[var(--hairline)]">
-        {/* Pearlescent backdrop layer — the app's ambient mesh,
-            unchanged, now on its own layer marked
-            data-glisse-backdrop so Glisse glass (tab bar, sheets,
-            toasts, call chrome) refracts THIS surface in Chromium
-            instead of sitting flat over it. */}
+        {/* One solid canvas behind floating chrome. */}
         <div
           aria-hidden="true"
           data-glisse-backdrop=""
@@ -445,8 +441,8 @@ export function App() {
         {/* Offline banner — in-flow strip so it never covers page titles */}
         {!online ? (
           <div className="pt-safe relative shrink-0">
-            <p className="flex items-center justify-center gap-1.5 bg-[var(--red)]/10 px-4 py-2 text-center text-sm font-medium text-[var(--red)]">
-              {I.alert(15)} 当前离线，翻译与保存不可用
+            <p role="status" className="flex items-center justify-center gap-2 bg-[var(--red)]/10 px-4 py-2 text-center text-sm font-medium text-[var(--red)]">
+              {I.alert(15)} 当前离线。连接网络后可重试翻译和保存。
             </p>
           </div>
         ) : null}
