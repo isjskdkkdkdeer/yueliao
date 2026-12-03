@@ -2708,7 +2708,7 @@ html canvas {
 }
 [data-theme] .vt-tabbar .lg-tab-bar {
   --lg-tab-selected: var(--accent);
-  --lg-tab-selection: var(--accent-soft);
+  --lg-tab-selection: color-mix(in srgb, var(--accent) 15%, transparent);
   --lg-tab-width: clamp(62px, calc((100vw - 61px) / 4), 88px);
 }
 /* The selection lens stays transparent; Glisse paints the tint behind its copy. */
