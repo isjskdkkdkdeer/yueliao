@@ -20,6 +20,7 @@ import express, {
   type Response,
 } from "express";
 import { Actions } from "./actions.js";
+import { createFriendsRouter, revokeFriendSession } from "./friends.js";
 import { openDb, runMigrations, type Db } from "./db.js";
 import { createInferenceClient } from "./inference.js";
 import { privilegedHandlers } from "./privileged.js";
@@ -185,6 +186,8 @@ function main(): void {
     res.json({ ok: true });
   });
 
+  app.use("/api/friends", createFriendsRouter(db));
+
   app.post("/actions", async (req, res) => {
     const body = req.body as
       | { action?: unknown; args?: unknown; actionCallId?: unknown }
@@ -206,6 +209,9 @@ function main(): void {
       const ctx = makeCtx(action.privileged);
       const result = await action.handler(ctx, parsedArgs);
       const data = action.response.parse(result);
+      if (name === "updateSettings" && (parsedArgs as { logged_out?: boolean }).logged_out === true) {
+        await revokeFriendSession(db, req, res);
+      }
       res.json({ data });
     } catch (e) {
       res.status(500).json({ error: errorMessage(e) });
