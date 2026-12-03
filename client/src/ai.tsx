@@ -141,12 +141,13 @@ export function AssistantPage({
   // enters the history sent to the assistant.
   const [failed, setFailed] = useState<{ text: string; history: ChatMsg[] } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const followLatestRef = useRef(true);
   const revealRef = useRef<number | null>(null);
   const idRef = useRef(0);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && followLatestRef.current) el.scrollTop = el.scrollHeight;
   }, [msgs, waiting]);
 
   useEffect(
@@ -195,6 +196,7 @@ export function AssistantPage({
     const text = (raw ?? draft).trim();
     if (!text || ask.isPending || waiting || revealing) return;
     vibrate(8);
+    followLatestRef.current = true;
     const history = msgs;
     setMsgs((m) => [...m, { id: ++idRef.current, role: "user", content: text }]);
     setDraft("");
@@ -224,7 +226,14 @@ export function AssistantPage({
     >
       <ToolHeader title="AI 助手" onBack={requestClose} />
 
-      <div ref={scrollRef} className="vt-content-late min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-2">
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          const node = e.currentTarget;
+          followLatestRef.current = node.scrollHeight - node.clientHeight - node.scrollTop < 72;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-2"
+      >
         {msgs.length === 0 && !waiting ? (
           <div className="vt-fade-in px-2 pt-10 text-center">
             <span className="tint-lavender inline-flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
