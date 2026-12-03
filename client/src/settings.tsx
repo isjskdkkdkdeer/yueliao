@@ -845,7 +845,12 @@ export function AuthPanel({
     queryKey: ["mail-status"],
     queryFn: () => api.getMailStatus({}),
   });
-  const [tab, setTab] = useState<"login" | "register">("login");
+  // The logged-out welcome page opens on the register form (the
+  // user's 首页注册 request); the settings card and the 账号安全
+  // sheet keep opening on login.
+  const [tab, setTab] = useState<"login" | "register">(
+    welcome ? "register" : "login",
+  );
   const [method, setMethod] = useState<"password" | "code">("password");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
