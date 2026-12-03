@@ -3,6 +3,20 @@
 // derivation as @hatch/space-sdk/fields' actionFields macro).
 export const FIELDS = {
   "listContacts": {},
+  "addFriendById": {
+    "yueliao_id": {
+      "name": "yueliao_id",
+      "minLength": 1,
+      "required": true,
+      "maxLength": 20
+    },
+    "name": {
+      "name": "name",
+      "minLength": 1,
+      "required": true,
+      "maxLength": 40
+    }
+  },
   "addContact": {
     "name": {
       "name": "name",
@@ -40,18 +54,6 @@ export const FIELDS = {
     "note": {
       "name": "note",
       "maxLength": 80
-    }
-  },
-  "addFriendById": {
-    "yueliao_id": {
-      "name": "yueliao_id",
-      "maxLength": 12
-    },
-    "name": {
-      "name": "name",
-      "minLength": 1,
-      "required": true,
-      "maxLength": 40
     }
   },
   "deleteContact": {
@@ -655,7 +657,35 @@ export const FIELDS = {
       "required": true,
       "maxLength": 64
     }
-  }
+  },
+  "getTelegramAuthConfig": {},
+  "loginWithTelegram": {
+    "code": {
+      "name": "code",
+      "minLength": 1,
+      "required": true,
+      "maxLength": 2048
+    },
+    "code_verifier": {
+      "name": "code_verifier",
+      "minLength": 43,
+      "required": true,
+      "maxLength": 128
+    },
+    "redirect_uri": {
+      "name": "redirect_uri",
+      "minLength": 1,
+      "required": true,
+      "maxLength": 500
+    },
+    "nonce": {
+      "name": "nonce",
+      "minLength": 8,
+      "required": true,
+      "maxLength": 128
+    }
+  },
+  "deleteAccount": {}
 } as const;
 
 export type FieldProps = {

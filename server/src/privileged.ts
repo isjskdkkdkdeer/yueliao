@@ -19,6 +19,7 @@ import {
   definePrivilegedHandlers,
   z,
 } from "./sdk.js";
+import { OidcError, verifyIdToken, type Jwks } from "./oidc.js";
 
 export const privileged = definePrivilegedContracts({
   mailStatus: {
@@ -160,6 +161,46 @@ export const privileged = definePrivilegedContracts({
       error: z.string(),
     }),
   },
+  // ---- Telegram Login (OpenID Connect) ----
+  // The client ID is public by design (it rides in the authorize
+  // URL every browser sees), so it may be handed to the client to
+  // build that URL; `configured` additionally requires the secret
+  // to be present server-side. The secret itself NEVER crosses
+  // this boundary — it is read from the server environment inside
+  // the exchange handler only.
+  telegramConfig: {
+    request: z.object({}),
+    response: z.object({
+      client_id: z.string(),
+      configured: z.boolean(),
+    }),
+  },
+  // Authorization Code Flow + PKCE, server side: exchanges the
+  // one-time code (with the client's code_verifier and the exact
+  // redirect_uri the client used, so native iOS/Android clients
+  // can pass their own) at Telegram's token endpoint under HTTP
+  // Basic client authentication, then fully verifies the ID
+  // token (RS256 signature against Telegram's JWKS, iss, aud,
+  // exp, nonce) before returning the profile claims. `error` is a
+  // stable machine code, "" on success; the action layer maps it
+  // to user-facing wording.
+  telegramExchangeCode: {
+    request: z.object({
+      code: z.string(),
+      code_verifier: z.string(),
+      redirect_uri: z.string(),
+      nonce: z.string(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      configured: z.boolean(),
+      error: z.string(),
+      sub: z.string(),
+      name: z.string(),
+      username: z.string(),
+      picture: z.string(),
+    }),
+  },
 });
 
 /* ---- Translation channel helpers (voice chain task 05) ----
@@ -296,6 +337,59 @@ function groqKey(stored: string): string {
   return stored.trim() || process.env.GROQ_API_KEY?.trim() || "";
 }
 
+/* ---- Telegram Login (OIDC) helpers ----
+   Client ID and Client Secret come from @BotFather → Bot
+   Settings → Web Login and live ONLY in the server environment
+   (TELEGRAM_CLIENT_ID / TELEGRAM_CLIENT_SECRET). Neither value
+   is ever returned to the client — telegramConfig hands out the
+   client ID alone (public: it appears in every authorize URL)
+   plus a configured flag that also requires the secret. */
+const TELEGRAM_ISSUER = "https://oauth.telegram.org";
+const TELEGRAM_TOKEN_URL = "https://oauth.telegram.org/token";
+const TELEGRAM_JWKS_URL = "https://oauth.telegram.org/.well-known/jwks.json";
+
+function telegramClientId(): string {
+  return process.env.TELEGRAM_CLIENT_ID?.trim() ?? "";
+}
+function telegramClientSecret(): string {
+  return process.env.TELEGRAM_CLIENT_SECRET?.trim() ?? "";
+}
+
+/* Telegram's JWKS, cached in-process: signing keys rotate rarely,
+   so a fetched document is reused until a token arrives whose kid
+   it does not carry — that miss forces exactly one refetch before
+   verification gives up (see telegramExchangeCode). */
+let telegramJwksCache: Jwks | null = null;
+
+async function fetchTelegramJwks(): Promise<Jwks> {
+  const res = await fetch(TELEGRAM_JWKS_URL, {
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`JWKS fetch failed: ${res.status}`);
+  const data: unknown = await res.json();
+  const keys = (data as { keys?: unknown })?.keys;
+  if (!Array.isArray(keys)) throw new Error("JWKS document has no keys");
+  telegramJwksCache = { keys: keys as Jwks["keys"] };
+  return telegramJwksCache;
+}
+
+type TelegramExchangeResult = {
+  ok: boolean;
+  configured: boolean;
+  error: string;
+  sub: string;
+  name: string;
+  username: string;
+  picture: string;
+};
+
+function telegramExchangeFailure(
+  configured: boolean,
+  error: string,
+): TelegramExchangeResult {
+  return { ok: false, configured, error, sub: "", name: "", username: "", picture: "" };
+}
+
 export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   mailStatus() {
     return { configured: Boolean(process.env.RESEND_API_KEY?.trim()) };
@@ -303,6 +397,9 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   async sendMail(args) {
     const apiKey = process.env.RESEND_API_KEY?.trim();
     if (!apiKey) return { sent: false, configured: false };
+    // The sender defaults to Resend's shared onboarding address;
+    // it can be overridden by RESEND_FROM in the server
+    // environment (e.g. once a sending domain is verified).
     const from =
       process.env.RESEND_FROM?.trim() || "越聊 <onboarding@resend.dev>";
     try {
@@ -319,6 +416,8 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           text: args.text,
         }),
       });
+      // Resend answers 200 with the message id on success; res.ok
+      // covers it.
       return { sent: res.ok, configured: true };
     } catch {
       return { sent: false, configured: true };
@@ -672,5 +771,81 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       fast: args.fast,
       timeoutMs: args.fast ? 20_000 : 30_000,
     });
+  },
+  telegramConfig() {
+    const clientId = telegramClientId();
+    return {
+      client_id: clientId,
+      configured: Boolean(clientId && telegramClientSecret()),
+    };
+  },
+  async telegramExchangeCode(args) {
+    const clientId = telegramClientId();
+    const clientSecret = telegramClientSecret();
+    if (!clientId || !clientSecret) {
+      return telegramExchangeFailure(false, "not_configured");
+    }
+    // 1. Code exchange: authorization_code grant with the PKCE
+    // verifier, the client authenticated by HTTP Basic. Telegram
+    // checks the verifier against the challenge it saw at
+    // authorize time and the redirect_uri against the one the
+    // authorization request used.
+    let idToken = "";
+    try {
+      const basic = Buffer.from(`${clientId}:${clientSecret}`).toString(
+        "base64",
+      );
+      const res = await fetch(TELEGRAM_TOKEN_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${basic}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: args.code,
+          redirect_uri: args.redirect_uri,
+          code_verifier: args.code_verifier,
+        }).toString(),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) return telegramExchangeFailure(true, "exchange_failed");
+      const data: unknown = await res.json();
+      const token = (data as { id_token?: unknown })?.id_token;
+      if (typeof token !== "string" || !token) {
+        return telegramExchangeFailure(true, "exchange_failed");
+      }
+      idToken = token;
+    } catch {
+      return telegramExchangeFailure(true, "network");
+    }
+    // 2. ID token verification: signature against Telegram's
+    // JWKS (one forced refetch when the token's kid is unknown —
+    // key rotation), then iss / aud / exp / nonce. Telegram has
+    // no UserInfo endpoint; the verified claims are the profile.
+    const expected = {
+      issuer: TELEGRAM_ISSUER,
+      audience: clientId,
+      nonce: args.nonce,
+    };
+    try {
+      let jwks = telegramJwksCache ?? (await fetchTelegramJwks());
+      try {
+        const claims = await verifyIdToken(idToken, jwks, expected);
+        return { ok: true, configured: true, error: "", ...claims };
+      } catch (e) {
+        if (e instanceof OidcError && e.code === "bad_signature") {
+          jwks = await fetchTelegramJwks();
+          const claims = await verifyIdToken(idToken, jwks, expected);
+          return { ok: true, configured: true, error: "", ...claims };
+        }
+        throw e;
+      }
+    } catch (e) {
+      if (e instanceof OidcError) {
+        return telegramExchangeFailure(true, e.code);
+      }
+      return telegramExchangeFailure(true, "network");
+    }
   },
 });

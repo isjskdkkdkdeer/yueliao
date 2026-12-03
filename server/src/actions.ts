@@ -7,7 +7,8 @@
 // engine as the no-key-configured fallback.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./sdk.js";
-import { and, asc, desc, eq, gt, gte, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, sql } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import { AccessToken } from "livekit-server-sdk";
 import { privileged } from "./privileged.contract.js";
 import * as schema from "./schema.js";
@@ -479,9 +480,9 @@ const contactOut = z.object({
   name: z.string(),
   phone: z.string(),
   note: z.string(),
-  // Verified YueLiao ID when this contact was added by ID; null
-  // for hand-added or older contacts.
-  yueliao_id: z.string().nullable(),
+  // The verified YueLiao ID this contact is friends with (""
+  // for hand-added address-book entries).
+  yueliao_id: z.string(),
   created_at: z.string(),
 });
 
@@ -517,10 +518,24 @@ const settingsOut = z.object({
   // ("none" = translate everything). Telegram-style exclusion.
   no_translate_lang: z.enum(["none", "zh", "vi"]),
   logged_out: z.boolean(),
-  // The signed-in account's email ("" when no account is bound).
-  // The account row itself lives in the accounts table and
+  // The signed-in account's email ("" when no account is bound,
+  // and "" for Telegram accounts, which have no email). The
+  // account row itself lives in the accounts table and
   // survives logout; this is only the session marker.
   account_email: z.string(),
+  // Which login provider the signed-in account is bound to:
+  // "email" (code / password login), "telegram" (Telegram OIDC)
+  // or "none" (signed out). The provider abstraction lives here:
+  // the session and the account core are provider-agnostic, each
+  // provider only proves an identity and binds it to an account.
+  account_provider: z.enum(["email", "telegram", "none"]),
+  // The signed-in account's Telegram username without "@"
+  // ("" unless the account is Telegram-bound and the ID token
+  // carried a preferred_username).
+  telegram_username: z.string(),
+  // Profile picture URL taken from the Telegram ID token at
+  // first authorization ("" for email accounts / no picture).
+  profile_picture: z.string(),
   // LiveKit credentials never leave the server — not the secret,
   // and not the API key or WS URL either. The client learns only
   // whether the service is configured; the call token (which
@@ -532,46 +547,20 @@ const settingsOut = z.object({
 
 type SettingsRow = z.infer<typeof settingsOut>;
 
+/* YueLiao IDs are pure 9-digit numbers (the old VT-prefixed form
+   was retired 2026-12-04: stored IDs were migrated by stripping
+   the prefix, and addFriendById still accepts the VT form on
+   input so an old shared ID keeps working). */
 function generateAccountId(): string {
-  return `VT${Math.floor(100000000 + Math.random() * 900000000)}`;
+  return `${Math.floor(100000000 + Math.random() * 900000000)}`;
 }
 
-/* Lazily claims a YueLiao ID for an account that predates the
-   yueliao_id column (or was created before it was assigned).
-   Claims with a guarded update so two concurrent claims cannot
-   overwrite each other; a unique-index collision just retries
-   with a fresh ID. Returns the account's ID. */
-async function ensureAccountYueliaoId(
-  ctx: Ctx,
-  account: { id: number; yueliaoId: string | null },
-): Promise<string> {
-  if (account.yueliaoId) return account.yueliaoId;
-  const db = ctx.db<typeof schema>();
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const candidate = generateAccountId();
-    try {
-      const [updated] = await db
-        .update(schema.accounts)
-        .set({ yueliaoId: candidate })
-        .where(
-          and(
-            eq(schema.accounts.id, account.id),
-            isNull(schema.accounts.yueliaoId),
-          ),
-        )
-        .returning({ yueliaoId: schema.accounts.yueliaoId });
-      if (updated?.yueliaoId) return updated.yueliaoId;
-    } catch {
-      // Unique-index collision (or a concurrent claim): retry.
-    }
-    const [fresh] = await db
-      .select()
-      .from(schema.accounts)
-      .where(eq(schema.accounts.id, account.id))
-      .limit(1);
-    if (fresh?.yueliaoId) return fresh.yueliaoId;
-  }
-  throw new Error("分配越聊 ID 失败，请重试");
+/* Normalizes a YueLiao ID typed or pasted by a user: trims,
+   uppercases and strips one legacy VT prefix, so both the pure
+   9-digit form and the old VT form resolve to the same account. */
+function normalizeYueliaoId(raw: string): string {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
+  return cleaned.startsWith("VT") ? cleaned.slice(2) : cleaned;
 }
 
 async function readSettings(ctx: Ctx): Promise<SettingsRow> {
@@ -593,16 +582,16 @@ async function readSettings(ctx: Ctx): Promise<SettingsRow> {
     const freshMap = new Map(fresh.map((r) => [r.key, r.value]));
     accountId = freshMap.get("account_id") ?? accountId;
   }
-  // Signed in: my YueLiao ID is my ACCOUNT's ID, not the shared
-  // device ID above — two accounts on one server have different
-  // IDs, which is what makes adding by ID resolvable at all.
-  // Logged out, the device ID above stays as-is.
-  const sessionEmail = map.get("account_email") ?? "";
-  if (sessionEmail && map.get("logged_out") !== "1") {
-    const account = await findAccount(ctx, sessionEmail);
-    if (account) {
-      accountId = await ensureAccountYueliaoId(ctx, account);
-    }
+  // Signed in: the ID shown (profile, QR, invite) is the ACCOUNT's
+  // own YueLiao ID — the handle friends add each other by — not
+  // the device ID above. Accounts created before yueliao_id
+  // existed are backfilled here, on first use. Signed out, the
+  // device ID stands unchanged. The session account is resolved
+  // provider-agnostically (see resolveSessionAccount): email and
+  // Telegram accounts both land here.
+  const sessionAccount = await resolveSessionAccount(ctx, map);
+  if (sessionAccount) {
+    accountId = await ensureAccountYueliaoId(ctx, sessionAccount);
   }
   const theme = map.get("theme");
   const subtitle = map.get("subtitle_size");
@@ -642,6 +631,13 @@ async function readSettings(ctx: Ctx): Promise<SettingsRow> {
     default_to: to === "zh" || to === "vi" ? to : defFrom === "zh" ? "vi" : "zh",
     logged_out: map.get("logged_out") === "1",
     account_email: map.get("account_email") ?? "",
+    account_provider: !sessionAccount
+      ? "none"
+      : sessionAccount.telegramId
+        ? "telegram"
+        : "email",
+    telegram_username: map.get("telegram_username") ?? "",
+    profile_picture: map.get("profile_picture") ?? "",
     // The credentials themselves never leave the server; the client
     // only learns whether they are stored.
     livekit_api_secret_set: Boolean(map.get("livekit_api_secret")),
@@ -769,17 +765,76 @@ async function findAccount(ctx: Ctx, email: string) {
   return row ?? null;
 }
 
-/* The session is the settings pair (account_email, logged_out):
-   signing in binds the profile email to the account email and
-   clears the logged-out flag; the account row itself is never
-   touched by logout, so signing back in restores everything. */
-async function startSession(ctx: Ctx, email: string): Promise<SettingsRow> {
+/* The Telegram provider's account lookup: the ID token's `sub`
+   (Telegram's unique user ID) is the binding key. */
+async function findAccountByTelegram(ctx: Ctx, telegramId: string) {
   const db = ctx.db<typeof schema>();
-  const writes = [
-    { key: "account_email", value: email },
-    { key: "email", value: email },
-    { key: "logged_out", value: "0" },
-  ];
+  const [row] = await db
+    .select()
+    .from(schema.accounts)
+    .where(eq(schema.accounts.telegramId, telegramId))
+    .limit(1);
+  return row ?? null;
+}
+
+/* Mints a YueLiao ID (9 digits) that no account holds yet.
+   Candidates are checked against the accounts table; the unique
+   index is the backstop if a checked candidate still loses a
+   race at write time (the writer's retry loop mints another). */
+async function mintYueliaoId(ctx: Ctx): Promise<string> {
+  const db = ctx.db<typeof schema>();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const candidate = generateAccountId();
+    const [clash] = await db
+      .select({ id: schema.accounts.id })
+      .from(schema.accounts)
+      .where(eq(schema.accounts.yueliaoId, candidate))
+      .limit(1);
+    if (!clash) return candidate;
+  }
+  throw new Error("越聊 ID 生成失败，请稍后重试");
+}
+
+/* Returns the account's YueLiao ID, generating and persisting one
+   first when the account predates the yueliao_id column (the
+   lazy backfill for existing accounts). Once set it never
+   changes — it is the account's permanent public handle. */
+async function ensureAccountYueliaoId(
+  ctx: Ctx,
+  account: { id: number; yueliaoId: string | null },
+): Promise<string> {
+  if (account.yueliaoId) return account.yueliaoId;
+  const db = ctx.db<typeof schema>();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = await mintYueliaoId(ctx);
+    try {
+      await db
+        .update(schema.accounts)
+        .set({ yueliaoId: candidate })
+        .where(eq(schema.accounts.id, account.id));
+      return candidate;
+    } catch {
+      // The write lost a race: either this account already got an
+      // ID (keep that one) or another account took the candidate
+      // (mint a fresh one and retry).
+      const [fresh] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.id, account.id))
+        .limit(1);
+      if (fresh?.yueliaoId) return fresh.yueliaoId;
+    }
+  }
+  throw new Error("越聊 ID 生成失败，请稍后重试");
+}
+
+type AccountRow = typeof schema.accounts.$inferSelect;
+
+async function setSettingKeys(
+  ctx: Ctx,
+  writes: { key: string; value: string }[],
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
   for (const w of writes) {
     await db
       .insert(schema.settings)
@@ -789,16 +844,89 @@ async function startSession(ctx: Ctx, email: string): Promise<SettingsRow> {
         set: { value: w.value },
       });
   }
+}
+
+/* Resolves the account the current session is signed in as, or
+   null when signed out. The session is provider-agnostic: the
+   primary marker is `session_account_id` (the account row's PK,
+   written by every provider's sign-in), and `account_email` is
+   kept as the legacy fallback for sessions opened before the
+   marker existed. Logout only flips `logged_out` — the account
+   row itself is never touched by logout, so signing back in
+   restores everything. */
+async function resolveSessionAccount(
+  ctx: Ctx,
+  map?: Map<string, string>,
+): Promise<AccountRow | null> {
+  const db = ctx.db<typeof schema>();
+  let settingsMap = map;
+  if (!settingsMap) {
+    const rows = await db.select().from(schema.settings);
+    settingsMap = new Map(rows.map((r) => [r.key, r.value]));
+  }
+  if (settingsMap.get("logged_out") === "1") return null;
+  const pkRaw = settingsMap.get("session_account_id") ?? "";
+  const pk = Number(pkRaw);
+  if (pkRaw && Number.isInteger(pk) && pk > 0) {
+    const [byPk] = await db
+      .select()
+      .from(schema.accounts)
+      .where(eq(schema.accounts.id, pk))
+      .limit(1);
+    if (byPk) return byPk;
+  }
+  const email = settingsMap.get("account_email") ?? "";
+  if (email) {
+    const [byEmail] = await db
+      .select()
+      .from(schema.accounts)
+      .where(eq(schema.accounts.email, email))
+      .limit(1);
+    if (byEmail) return byEmail;
+  }
+  return null;
+}
+
+/* Opens the session for an account, whichever provider proved
+   it. Email accounts also bind the profile email; Telegram
+   accounts have no email, so the profile email is cleared
+   instead of inheriting a previous account's. */
+async function startAccountSession(
+  ctx: Ctx,
+  account: AccountRow,
+): Promise<SettingsRow> {
+  await setSettingKeys(ctx, [
+    { key: "session_account_id", value: String(account.id) },
+    { key: "account_email", value: account.email ?? "" },
+    { key: "email", value: account.email ?? "" },
+    { key: "logged_out", value: "0" },
+  ]);
   ctx.invalidateQueries();
   return readSettings(ctx);
 }
 
+async function startSession(ctx: Ctx, email: string): Promise<SettingsRow> {
+  const account = await findAccount(ctx, email);
+  if (!account) throw new Error("账号不存在");
+  return startAccountSession(ctx, account);
+}
+
+async function requireSessionAccount(ctx: Ctx): Promise<AccountRow> {
+  const account = await resolveSessionAccount(ctx);
+  if (!account) throw new Error("请先登录");
+  return account;
+}
+
+/* For the email-only flows (change email, change password,
+   send-a-change-code): the session account must be an email
+   account. A Telegram account has no email credential to change
+   and gets a clear refusal instead of a confusing failure. */
 async function requireSessionEmail(ctx: Ctx): Promise<string> {
-  const settings = await readSettings(ctx);
-  if (!settings.account_email || settings.logged_out) {
-    throw new Error("请先登录");
+  const account = await requireSessionAccount(ctx);
+  if (!account.email) {
+    throw new Error("当前账号通过 Telegram 登录，没有绑定邮箱");
   }
-  return settings.account_email;
+  return account.email;
 }
 
 /* Verifies (and consumes) the freshest outstanding code for an
@@ -930,20 +1058,16 @@ export const Actions = {
         .select()
         .from(schema.contacts)
         .orderBy(asc(schema.contacts.id));
-      // I never appear in my own contacts: when signed in, hide
-      // the reciprocal row that addFriendById created for the
-      // other side's view of me. Logged out, nothing is hidden.
-      let ownId = "";
-      try {
-        const settings = await readSettings(ctx);
-        if (settings.account_email && !settings.logged_out) {
-          ownId = settings.account_id;
-        }
-      } catch {
-        ownId = "";
-      }
-      const visible = ownId
-        ? rows.filter((r) => r.yueliaoId !== ownId)
+      // A friend relation is stored as a pair of contact rows,
+      // one per side (see addFriendById). The row carrying MY OWN
+      // YueLiao ID is the other side's entry for me — it must
+      // never appear in my own list. Applies only while signed
+      // in; signed out nothing is filtered, and rows with no
+      // yueliao_id (hand-added entries) always show.
+      const settings = await readSettings(ctx);
+      const signedIn = settings.account_provider !== "none" && !settings.logged_out;
+      const visible = signedIn
+        ? rows.filter((r) => r.yueliaoId !== settings.account_id)
         : rows;
       return {
         contacts: visible.map((r) => ({
@@ -951,10 +1075,106 @@ export const Actions = {
           name: r.name,
           phone: r.phone,
           note: r.note,
-          yueliao_id: r.yueliaoId ?? null,
+          yueliao_id: r.yueliaoId,
           created_at: r.createdAt.toISOString(),
         })),
       };
+    },
+  }),
+
+  addFriendById: defineAction({
+    description:
+      "Adds a friend by their YueLiao ID: the ID is verified against the accounts table (it must belong to a real account, and not to the caller), then the contact is created on this side and the reverse contact for the other side in one atomic batch, so both accounts see each other as contacts.",
+    request: z.object({
+      yueliao_id: z.string().trim().min(1).max(20),
+      name: z.string().trim().min(1).max(40),
+    }),
+    response: z.object({
+      contact: contactOut,
+      // True when the two accounts were already friends: the
+      // existing contact is returned and nothing was created.
+      already_friend: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      // Pure 9-digit IDs are the current form; the legacy VT
+      // prefix is stripped so an old shared ID still resolves.
+      const targetId = normalizeYueliaoId(args.yueliao_id);
+      if (!/^\d{9}$/.test(targetId)) {
+        throw new Error("越聊 ID 格式不对：应为 9 位数字");
+      }
+      const settings = await readSettings(ctx);
+      const me = await resolveSessionAccount(ctx);
+      if (!me || settings.logged_out) {
+        throw new Error("请先登录越聊账号，再用 ID 添加好友");
+      }
+      const myId = await ensureAccountYueliaoId(ctx, me);
+      if (targetId === myId) throw new Error("这是你自己的 ID");
+      const [target] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.yueliaoId, targetId))
+        .limit(1);
+      if (!target) throw new Error("该越聊 ID 不存在，请确认后重试");
+      const toOut = (r: typeof schema.contacts.$inferSelect) => ({
+        id: r.id,
+        name: r.name,
+        phone: r.phone,
+        note: r.note,
+        yueliao_id: r.yueliaoId,
+        created_at: r.createdAt.toISOString(),
+      });
+      // Already friends (judged by the verified ID): hand back
+      // the existing contact, create nothing.
+      const [existing] = await db
+        .select()
+        .from(schema.contacts)
+        .where(eq(schema.contacts.yueliaoId, targetId))
+        .orderBy(asc(schema.contacts.id))
+        .limit(1);
+      if (existing) {
+        return { contact: toOut(existing), already_friend: true };
+      }
+      // The pair, atomically: my contact for them (the name I
+      // chose, their verified ID on the note and the yueliao_id
+      // column) and their contact for me (named by my profile
+      // name, carrying my ID the same way). The reverse row is
+      // skipped if one already exists (e.g. the forward row was
+      // deleted by hand and the friendship is being re-added).
+      const [reverse] = await db
+        .select({ id: schema.contacts.id })
+        .from(schema.contacts)
+        .where(eq(schema.contacts.yueliaoId, myId))
+        .limit(1);
+      const statements: BatchItem<"sqlite">[] = [
+        db.insert(schema.contacts).values({
+          name: args.name,
+          phone: "",
+          note: `越聊 ID：${targetId}`,
+          yueliaoId: targetId,
+        }),
+      ];
+      if (!reverse) {
+        statements.push(
+          db.insert(schema.contacts).values({
+            name: settings.profile_name,
+            phone: "",
+            note: `越聊 ID：${myId}`,
+            yueliaoId: myId,
+          }),
+        );
+      }
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      const [created] = await db
+        .select()
+        .from(schema.contacts)
+        .where(eq(schema.contacts.yueliaoId, targetId))
+        .orderBy(desc(schema.contacts.id))
+        .limit(1);
+      if (!created) throw new Error("添加失败，请稍后重试");
+      ctx.invalidateQueries();
+      return { contact: toOut(created), already_friend: false };
     },
   }),
 
@@ -995,112 +1215,6 @@ export const Actions = {
         .where(eq(schema.contacts.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
-    },
-  }),
-
-  /* Add a friend by YueLiao ID — the real version of the
-     InviteSheet's add-by-ID. Unlike addContact (a local
-     address-book row), this VERIFIES the ID: it must belong to
-     a real account on this server. The friendship is mutual:
-     the friend's side gets a reciprocal contact row carrying
-     my ID, so after they sign in they see me too. Adding is
-     idempotent by ID — re-adding returns the existing contact
-     (and repairs a missing reciprocal row). Requires sign-in:
-     a verified two-sided friendship needs both sides to have
-     real accounts, and my own ID is my account's ID. */
-  addFriendById: defineAction({
-    description:
-      "Adds a friend by their YueLiao ID (VT + 9 digits): verifies the ID belongs to a real account on this server, creates the contact, and creates the reciprocal contact for the other side so both sides see each other. Idempotent by ID; requires sign-in.",
-    request: z.object({
-      yueliao_id: z.string().trim().max(12),
-      name: z.string().trim().min(1).max(40),
-    }),
-    response: z.object({
-      id: z.number(),
-      reciprocal_id: z.number(),
-      // True when the friendship already existed (re-add or the
-      // other side added me first): no new rows were created.
-      already_friend: z.boolean(),
-    }),
-    async handler(ctx, args) {
-      const friendId = args.yueliao_id.trim().toUpperCase();
-      if (!/^VT\d{9}$/.test(friendId)) {
-        throw new Error("越聊 ID 格式不对：应为 VT 加 9 位数字");
-      }
-      const settings = await readSettings(ctx);
-      if (!settings.account_email || settings.logged_out) {
-        throw new Error("请先登录越聊账号，再用 ID 添加好友");
-      }
-      const myId = settings.account_id;
-      if (friendId === myId) {
-        throw new Error("这是你自己的 ID，请输入对方的 ID");
-      }
-      const db = ctx.db<typeof schema>();
-      const [friend] = await db
-        .select()
-        .from(schema.accounts)
-        .where(eq(schema.accounts.yueliaoId, friendId))
-        .limit(1);
-      if (!friend?.yueliaoId) {
-        throw new Error("该越聊 ID 不存在，请确认后重试");
-      }
-      // Idempotent: already friends — return the existing row
-      // (and repair a missing reciprocal row, if any).
-      const [existing] = await db
-        .select()
-        .from(schema.contacts)
-        .where(eq(schema.contacts.yueliaoId, friendId))
-        .limit(1);
-      let reciprocalId = 0;
-      const [reciprocal] = await db
-        .select()
-        .from(schema.contacts)
-        .where(eq(schema.contacts.yueliaoId, myId))
-        .limit(1);
-      if (reciprocal) {
-        reciprocalId = reciprocal.id;
-      } else {
-        const [created] = await db
-          .insert(schema.contacts)
-          .values({
-            name: settings.profile_name || "越聊好友",
-            phone: "",
-            note: `越聊 ID：${myId}`,
-            yueliaoId: myId,
-          })
-          .returning({ id: schema.contacts.id });
-        if (!created) throw new Error("添加失败，请重试");
-        reciprocalId = created.id;
-      }
-      if (existing) {
-        // Already friends: keep my chosen name for them (the row
-        // may be the reciprocal one the other side created under
-        // their profile name).
-        if (existing.name !== args.name) {
-          await db
-            .update(schema.contacts)
-            .set({ name: args.name })
-            .where(eq(schema.contacts.id, existing.id));
-        }
-        ctx.invalidateQueries();
-        return {
-          id: existing.id,
-          reciprocal_id: reciprocalId,
-          already_friend: true,
-        };
-      }
-      const [mine] = await db
-        .insert(schema.contacts)
-        .values({
-          name: args.name,
-          phone: "",
-          note: `越聊 ID：${friendId}`,
-          yueliaoId: friendId,
-        })
-        .returning({ id: schema.contacts.id });
-      if (!mine) throw new Error("添加失败，请重试");
-      ctx.invalidateQueries();
-      return { id: mine.id, reciprocal_id: reciprocalId, already_friend: false };
     },
   }),
 
@@ -2979,6 +3093,9 @@ export const Actions = {
       await db.insert(schema.accounts).values({
         email,
         passwordHash: await hashPassword(args.password),
+        // Every account is born with its own YueLiao ID — the
+        // handle other accounts add it by.
+        yueliaoId: await mintYueliaoId(ctx),
       });
       return { settings: await startSession(ctx, email) };
     },
@@ -3064,6 +3181,156 @@ export const Actions = {
         .update(schema.accounts)
         .set({ passwordHash: await hashPassword(args.new_password) })
         .where(eq(schema.accounts.email, current));
+      return { settings: await readSettings(ctx) };
+    },
+  }),
+
+  // ---------- Telegram provider (OpenID Connect) ----------
+  getTelegramAuthConfig: defineAction({
+    description:
+      "Reports whether Telegram login is configured on the server and the public client ID the web client needs to build the Telegram authorize URL. The client secret never leaves the server.",
+    request: z.object({}),
+    response: z.object({
+      configured: z.boolean(),
+      client_id: z.string(),
+    }),
+    privileged: [privileged.telegramConfig],
+    async handler(ctx) {
+      const cfg = await ctx.executePrivileged(privileged.telegramConfig, {});
+      return { configured: cfg.configured, client_id: cfg.client_id };
+    },
+  }),
+
+  loginWithTelegram: defineAction({
+    description:
+      "Completes a Telegram OIDC login: the server exchanges the authorization code (Authorization Code Flow + PKCE) and verifies the ID token's signature, issuer, audience, expiry and nonce before binding the Telegram identity (sub) to an account — creating the account with a fresh numeric YueLiao ID and the Telegram name / picture on first authorization, signing in directly afterwards. Accepts the caller's redirect_uri so native iOS/Android clients can reuse the same exchange with their own callback.",
+    request: z.object({
+      code: z.string().trim().min(1).max(2048),
+      code_verifier: z.string().trim().min(43).max(128),
+      redirect_uri: z.string().trim().min(1).max(500),
+      nonce: z.string().trim().min(8).max(128),
+    }),
+    response: z.object({ settings: settingsOut }),
+    privileged: [privileged.telegramExchangeCode],
+    async handler(ctx, args) {
+      const result = await ctx.executePrivileged(
+        privileged.telegramExchangeCode,
+        {
+          code: args.code,
+          code_verifier: args.code_verifier,
+          redirect_uri: args.redirect_uri,
+          nonce: args.nonce,
+        },
+      );
+      if (!result.ok) {
+        // Stable machine codes from the exchange handler map to
+        // user-facing wording here; nothing about the failure
+        // beyond this reaches the client.
+        switch (result.error) {
+          case "not_configured":
+            throw new Error("Telegram 登录未配置：服务器缺少机器人凭据");
+          case "exchange_failed":
+            throw new Error("Telegram 授权已失效，请重新登录");
+          case "expired":
+            throw new Error("Telegram 登录已过期，请重新登录");
+          case "bad_nonce":
+            throw new Error("Telegram 登录校验失败，请重新登录");
+          case "bad_signature":
+          case "bad_issuer":
+          case "bad_audience":
+          case "malformed":
+            throw new Error("Telegram 登录凭证无效，请重新登录");
+          default:
+            throw new Error("Telegram 登录失败，请检查网络后重试");
+        }
+      }
+      const db = ctx.db<typeof schema>();
+      let account = await findAccountByTelegram(ctx, result.sub);
+      const isNewAccount = !account;
+      if (!account) {
+        // First authorization: register automatically, bound to
+        // the Telegram sub (unique) with a fresh numeric YueLiao
+        // ID. The unique index is the backstop — if a concurrent
+        // first login won the insert race, fall back to its row.
+        try {
+          const [created] = await db
+            .insert(schema.accounts)
+            .values({
+              email: null,
+              passwordHash: "",
+              telegramId: result.sub,
+              yueliaoId: await mintYueliaoId(ctx),
+            })
+            .returning();
+          account = created ?? null;
+        } catch {
+          account = await findAccountByTelegram(ctx, result.sub);
+        }
+        if (!account) throw new Error("Telegram 登录失败，请稍后重试");
+      }
+      if (isNewAccount) {
+        // First registration fills the profile from the ID token:
+        // the Telegram display name becomes the profile name and
+        // the picture URL is kept for the profile surfaces. Later
+        // logins never overwrite a profile the user has edited.
+        const writes: { key: string; value: string }[] = [];
+        const displayName = result.name.trim().slice(0, 20);
+        if (displayName) {
+          writes.push({ key: "profile_name", value: displayName });
+        }
+        if (result.picture) {
+          writes.push({ key: "profile_picture", value: result.picture });
+        }
+        if (writes.length > 0) await setSettingKeys(ctx, writes);
+      }
+      await setSettingKeys(ctx, [
+        { key: "telegram_username", value: result.username },
+      ]);
+      return { settings: await startAccountSession(ctx, account) };
+    },
+  }),
+
+  deleteAccount: defineAction({
+    description:
+      "Permanently deletes the signed-in account (email or Telegram provider alike) together with its related data: the account row, its outstanding email codes, and the friend-pair contact rows that carry its YueLiao ID. The session is closed; local chats and call logs on this device are not account data and stay, exactly as after a logout.",
+    request: z.object({}),
+    response: z.object({ settings: settingsOut }),
+    async handler(ctx) {
+      const account = await requireSessionAccount(ctx);
+      const db = ctx.db<typeof schema>();
+      const myId = account.yueliaoId;
+      const statements: BatchItem<"sqlite">[] = [];
+      if (account.email) {
+        statements.push(
+          db
+            .delete(schema.emailCodes)
+            .where(eq(schema.emailCodes.email, account.email)),
+        );
+      }
+      if (myId) {
+        // The friend-pair rows carrying MY ID are the other
+        // accounts' contact entries for me (and any stale local
+        // row keyed by it) — they die with the account.
+        statements.push(
+          db
+            .delete(schema.contacts)
+            .where(eq(schema.contacts.yueliaoId, myId)),
+        );
+      }
+      statements.push(
+        db.delete(schema.accounts).where(eq(schema.accounts.id, account.id)),
+      );
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      await setSettingKeys(ctx, [
+        { key: "session_account_id", value: "" },
+        { key: "account_email", value: "" },
+        { key: "email", value: "" },
+        { key: "telegram_username", value: "" },
+        { key: "profile_picture", value: "" },
+        { key: "logged_out", value: "1" },
+      ]);
+      ctx.invalidateQueries();
       return { settings: await readSettings(ctx) };
     },
   }),

@@ -18,6 +18,13 @@ import { CallScreen, IncomingCallScreen, ownSignalIds } from "./CallScreen";
 import { AssistantPage } from "./ai";
 import { PreCallCheck } from "./precall";
 import { AboutPage, DesignSystemPage, SettingsPage } from "./settings";
+import {
+  clearTelegramCallbackFromUrl,
+  completeTelegramLogin,
+  readTelegramCallback,
+  type TelegramCallbackParams,
+} from "./telegram";
+import { mapAuthError } from "./authErrors";
 
 setFailureNoticeText((_error, message) =>
   /[一-鿿]/.test(message) ? message : t("操作失败，请检查网络后重试"),
@@ -114,6 +121,48 @@ export function App() {
     kind: "video" | "voice";
   } | null>(null);
   const qc = useQueryClient();
+  // Telegram OIDC callback: when Telegram redirects back to
+  // /auth/telegram/callback?code=…&state=…, the app opens on this
+  // branch before anything else — the callback screen owns the
+  // surface until the server exchange settles, then control falls
+  // through to the normal tree (signed in on success, back at the
+  // welcome page on failure). The ref guard keeps a StrictMode
+  // double-effect from consuming the one-time flow twice.
+  const [tgParams] = useState<TelegramCallbackParams | null>(() =>
+    typeof window !== "undefined" ? readTelegramCallback() : null,
+  );
+  const [tgPhase, setTgPhase] = useState<"working" | "error" | "done">(
+    tgParams ? "working" : "done",
+  );
+  const [tgError, setTgError] = useState("");
+  const tgStarted = useRef(false);
+  useEffect(() => {
+    if (!tgParams || tgStarted.current) return;
+    tgStarted.current = true;
+    void (async () => {
+      try {
+        const outcome = await completeTelegramLogin(tgParams);
+        clearTelegramCallbackFromUrl();
+        if (outcome.status === "ok") {
+          await qc.invalidateQueries({ queryKey: ["settings"] });
+          setTgPhase("done");
+          notify(t("已通过 Telegram 登录"));
+        } else if (outcome.status === "cancelled") {
+          setTgPhase("done");
+          notify(t("已取消 Telegram 登录"), "error");
+        } else {
+          setTgError(t("Telegram 登录校验失败，请重新登录"));
+          setTgPhase("error");
+        }
+      } catch (e) {
+        clearTelegramCallbackFromUrl();
+        setTgError(mapAuthError(e).message);
+        setTgPhase("error");
+      }
+    })();
+    // Runs once for the callback this page was opened with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [pushView, setPushView] = useState<"design" | "about" | null>(null);
   const [tool, setTool] = useState<"assistant" | null>(null);
   const [toast, setToast] = useState<{
@@ -471,7 +520,45 @@ export function App() {
             nothing underneath can show through it or receive taps.
             Their state lives here in App (tab, chatConv, …), so
             hanging up restores exactly where the user left off. */}
-        {loggedOut ? (
+        {tgPhase !== "done" ? (
+          /* Telegram callback screen: the exchange is in flight
+             (or failed) — nothing else is reachable until it
+             settles. Failure lands back on the welcome page via
+             the button, never on a half-signed-in state. */
+          <main className="relative flex min-h-0 flex-1 flex-col items-center justify-center px-8">
+            {tgPhase === "working" ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="h-9 w-9 animate-spin rounded-full border-[3px] border-[var(--border)] border-t-[#229ed9]"
+                />
+                <p className="mt-5 text-center text-base font-medium text-[var(--text)]">
+                  {t("正在通过 Telegram 登录…")}
+                </p>
+                <p className="mt-1.5 text-center text-sm text-[var(--dim)]">
+                  {t("正在验证授权，请稍候")}
+                </p>
+              </>
+            ) : (
+              <>
+                <span className="text-[var(--red)]">{I.alert(36)}</span>
+                <p className="mt-4 text-center text-base font-medium text-[var(--text)]">
+                  {t("Telegram 登录失败")}
+                </p>
+                <p className="mt-1.5 text-center text-sm leading-relaxed text-[var(--dim)]">
+                  {tgError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setTgPhase("done")}
+                  className="btn-ink lg-press mt-6 flex h-[48px] items-center justify-center rounded-full px-8 text-base font-semibold"
+                >
+                  {t("返回登录")}
+                </button>
+              </>
+            )}
+          </main>
+        ) : loggedOut ? (
           /* Auth gate: logged out means the welcome/register view
              is the whole app. SettingsPage renders it from its own
              logged_out branch (hero, register card, login link,

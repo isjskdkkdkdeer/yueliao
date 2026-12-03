@@ -37,6 +37,7 @@ import {
 } from "./ui";
 import { TranslationHistorySheet } from "./pages";
 import { NetworkDiagnostics } from "./netdiag";
+import { startTelegramLogin } from "./telegram";
 /* The welcome hero icon: the user's own uploaded app-icon artwork
    (YL letters + speech bubble on a pastel squircle), used as-is —
    never redrawn or recoloured. The JPEG carries black matte
@@ -73,9 +74,44 @@ const FALLBACK_SETTINGS: AppSettings = {
   no_translate_lang: "none",
   logged_out: false,
   account_email: "",
+  account_provider: "none",
+  telegram_username: "",
+  profile_picture: "",
   livekit_api_secret_set: false,
   livekit_configured: false,
 };
+
+/* Profile avatar: the Telegram picture (taken from the verified
+   ID token at first authorization) when the account has one,
+   otherwise the initial-letter avatar. The picture is a remote
+   Telegram CDN URL — if it fails to load the letter avatar takes
+   over, so a dead link never leaves a blank circle. */
+function ProfileAvatar({
+  s,
+  size,
+  fontSize,
+}: {
+  s: AppSettings;
+  size: number;
+  fontSize: number;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  if (s.profile_picture && !imgFailed) {
+    return (
+      <img
+        src={s.profile_picture}
+        alt=""
+        width={size}
+        height={size}
+        onError={() => setImgFailed(true)}
+        className="shrink-0 rounded-full object-cover select-none"
+        style={{ width: size, height: size }}
+        draggable={false}
+      />
+    );
+  }
+  return <Avatar name={s.profile_name} size={size} fontSize={fontSize} />;
+}
 
 function Section({
   title,
@@ -386,7 +422,7 @@ function ProfilePage({
           container's top edge. */}
       <div className="mx-4 mt-6">
         <div className="vt-card flex w-full flex-col items-center rounded-[24px] px-4 pt-8 pb-6">
-          <Avatar name={s.profile_name} size={88} fontSize={36} />
+          <ProfileAvatar s={s} size={88} fontSize={36} />
           <span className="mt-3 max-w-full truncate text-xl font-semibold text-[var(--text)]">
             {s.profile_name}
           </span>
@@ -917,6 +953,48 @@ export function AuthPanel({
   const [agreed, setAgreed] = useState(false);
   const loginCode = useEmailCode("login");
   const registerCode = useEmailCode("register");
+  /* Telegram login: the config query only ever returns the
+     public client ID plus a configured flag — the secret stays
+     on the server. When the server has no bot credentials the
+     button still renders, and tapping it explains the situation
+     instead of starting a flow that cannot finish. */
+  const tgConfig = useQuery({
+    queryKey: ["telegram-config"],
+    queryFn: () => api.getTelegramAuthConfig({}),
+  });
+  const startTelegram = async () => {
+    setError("");
+    const cfg = tgConfig.data;
+    if (!cfg?.configured || !cfg.client_id) {
+      setError(t("Telegram 登录暂未配置，请稍后再试"));
+      return;
+    }
+    try {
+      await startTelegramLogin(cfg.client_id);
+    } catch {
+      setError(t("无法打开 Telegram 授权页，请检查网络后重试"));
+    }
+  };
+  const telegramBlock = (
+    <>
+      <div className="mt-5 flex items-center gap-3" aria-hidden="true">
+        <span className="h-px flex-1 bg-[var(--hairline)]" />
+        <span className="text-[13px] text-[var(--faint)]">{t("或")}</span>
+        <span className="h-px flex-1 bg-[var(--hairline)]" />
+      </div>
+      <button
+        type="button"
+        onClick={() => void startTelegram()}
+        className="lg-press mt-4 flex h-[50px] w-full items-center justify-center gap-2 rounded-full bg-[#229ed9] text-base font-semibold text-white disabled:opacity-50"
+      >
+        <span aria-hidden="true" className="-ml-0.5 flex">{I.send(19)}</span>
+        {t("使用 Telegram 登录")}
+      </button>
+      <p className="pt-2.5 text-center text-[13px] leading-relaxed text-[var(--faint)]">
+        {t("首次授权会自动注册，之后直接登录")}
+      </p>
+    </>
+  );
 
   const applySession = (res: { settings: AppSettings }, msg: string) => {
     qc.setQueryData(["settings"], res);
@@ -1204,6 +1282,7 @@ export function AuthPanel({
           )}
         </>
       )}
+      {telegramBlock}
     </>
   );
 
@@ -1439,56 +1518,102 @@ function SecurityPage({
     setPwOpen(true);
   };
 
-  const hasAccount = Boolean(s.account_email);
+  const hasAccount = s.account_provider !== "none";
+  const isTelegram = s.account_provider === "telegram";
+  /* Account deletion: two sequential confirmations (the second
+     spells out exactly what is lost), then the server deletes
+     the account and its related data and closes the session —
+     the returned settings are the logged-out ones, so the app
+     falls back to the welcome page on its own. */
+  const [deleteStep, setDeleteStep] = useState<0 | 1 | 2>(0);
+  const deleteMutation = useMutation({
+    mutationFn: async () => await api.deleteAccount({}),
+    onSuccess: (res) => {
+      qc.setQueryData(["settings"], res);
+      setDeleteStep(0);
+      notify(t("账号已注销"));
+    },
+    onError: () => {
+      setDeleteStep(0);
+      notify(t("注销失败，请检查网络后重试"), "error");
+    },
+  });
 
   return (
     <SubPage title={t("账号安全")} backLabel={t("返回设置")} onBack={onBack}>
-      <Section title={t("账号")} footnote={t("账号只用邮箱：注册、登录和改邮箱都用邮箱验证码确认，密码只保存哈希。")}>
-        <Row
-          icon={I.user(17)}
-          tint="#65aadd"
-          label={t("登录邮箱")}
-          value={hasAccount ? s.account_email : t("未注册")}
-          last={!hasAccount}
-        />
-        {hasAccount ? (
+      <Section
+        title={t("账号")}
+        footnote={
+          isTelegram
+            ? t("当前账号通过 Telegram 登录：授权由 Telegram 完成，越聊不保存你的 Telegram 密码。")
+            : t("账号只用邮箱：注册、登录和改邮箱都用邮箱验证码确认，密码只保存哈希。")
+        }
+      >
+        {isTelegram ? (
           <Row
-            icon={I.mail(17)}
-            tint="#34c759"
-            label={t("修改邮箱")}
-            sub={t("向新邮箱发验证码，验证通过才换")}
-            chevron
-            onClick={() => setChangeEmailOpen(true)}
+            icon={I.send(17)}
+            tint="#229ed9"
+            label={t("登录方式")}
+            value={
+              s.telegram_username
+                ? `Telegram @${s.telegram_username}`
+                : "Telegram"
+            }
             last
           />
         ) : (
-          <div className="flex gap-2.5 px-4 py-3">
-            <button
-              type="button"
-              onClick={() => setAuthOpen(true)}
-              className="btn-gloss lg-press flex-1 rounded-2xl py-3 text-base font-semibold"
-            >
-              {t("注册 / 登录")}
-            </button>
-          </div>
+          <>
+            <Row
+              icon={I.user(17)}
+              tint="#65aadd"
+              label={t("登录邮箱")}
+              value={hasAccount ? s.account_email : t("未注册")}
+              last={!hasAccount}
+            />
+            {hasAccount ? (
+              <Row
+                icon={I.mail(17)}
+                tint="#34c759"
+                label={t("修改邮箱")}
+                sub={t("向新邮箱发验证码，验证通过才换")}
+                chevron
+                onClick={() => setChangeEmailOpen(true)}
+                last
+              />
+            ) : (
+              <div className="flex gap-2.5 px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => setAuthOpen(true)}
+                  className="btn-gloss lg-press flex-1 rounded-2xl py-3 text-base font-semibold"
+                >
+                  {t("注册 / 登录")}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </Section>
 
       {/* 修改密码 and the device list are occasional, not daily —
           they drop behind 更多设置； the account itself (login email,
-          change email, register/login) stays on the surface. */}
-      <MoreSettings sub={t("修改密码、登录设备")}>
-        <Section title={t("密码")}>
-          <Row
-            icon={I.lock(17)}
-            tint="#ff9500"
-            label={t("修改密码")}
-            sub={hasAccount ? t("用当前密码验证后设置新密码") : t("先注册或登录账号")}
-            chevron
-            onClick={() => (hasAccount ? openPw() : setAuthOpen(true))}
-            last
-          />
-        </Section>
+          change email, register/login) stays on the surface. The
+          password section only exists for email accounts — a
+          Telegram account has no password to change. */}
+      <MoreSettings sub={isTelegram ? t("登录设备") : t("修改密码、登录设备")}>
+        {isTelegram ? null : (
+          <Section title={t("密码")}>
+            <Row
+              icon={I.lock(17)}
+              tint="#ff9500"
+              label={t("修改密码")}
+              sub={hasAccount ? t("用当前密码验证后设置新密码") : t("先注册或登录账号")}
+              chevron
+              onClick={() => (hasAccount ? openPw() : setAuthOpen(true))}
+              last
+            />
+          </Section>
+        )}
 
         <Section title={t("登录设备")} footnote={t("设备列表为本地记录，目前只有这台设备，没有其他设备的登录记录。")}>
           <Row
@@ -1501,6 +1626,21 @@ function SecurityPage({
           />
         </Section>
       </MoreSettings>
+
+      {hasAccount ? (
+        <Section title={t("注销账号")}>
+          <Row
+            icon={I.trash(17)}
+            tint="#ff3b30"
+            label={t("注销账号")}
+            sub={t("删除账号及相关数据，无法恢复")}
+            danger
+            chevron
+            onClick={() => setDeleteStep(1)}
+            last
+          />
+        </Section>
+      ) : null}
 
       <Sheet open={authOpen} onClose={() => setAuthOpen(false)} title={t("账号")}>
         <div className="pb-4">
@@ -1590,6 +1730,23 @@ function SecurityPage({
           </div>
         </div>
       </Sheet>
+
+      <ConfirmSheet
+        open={deleteStep === 1}
+        title={t("注销账号？")}
+        message={t("注销后，你的越聊号会被删除，好友将无法再通过越聊号找到你。这个操作无法恢复。")}
+        confirmLabel={t("继续注销")}
+        onClose={() => setDeleteStep(0)}
+        onConfirm={() => setDeleteStep(2)}
+      />
+      <ConfirmSheet
+        open={deleteStep === 2}
+        title={t("确认注销账号")}
+        message={t("账号及相关数据将被永久删除，并立即退出登录。本机的聊天与通话记录会保留，与退出登录时一样。")}
+        confirmLabel={t("注销并删除")}
+        onClose={() => setDeleteStep(0)}
+        onConfirm={() => deleteMutation.mutate()}
+      />
     </SubPage>
   );
 }
@@ -3716,7 +3873,7 @@ export function SettingsPage({
             onClick={() => setView("profile")}
             className="vt-card lg-press flex w-full flex-col items-center rounded-[24px] px-4 pt-4 pb-3.5"
           >
-            <Avatar name={s.profile_name} size={60} fontSize={25} />
+            <ProfileAvatar s={s} size={60} fontSize={25} />
             <span className="mt-2 max-w-full truncate text-lg font-semibold text-[var(--text)]">
               {s.profile_name}
             </span>

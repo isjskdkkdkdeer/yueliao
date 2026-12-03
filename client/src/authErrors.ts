@@ -29,6 +29,9 @@ export type AuthErrorKind =
   | "tooManyAttempts"
   | "noCode"
   | "badPassword"
+  | "telegramNotConfigured"
+  | "telegramExpired"
+  | "telegramInvalid"
   | "unknown";
 
 export interface MappedAuthError {
@@ -136,6 +139,33 @@ export function mapAuthError(
     return {
       kind: "badPassword",
       message: t("邮箱或密码不正确，请检查后重试。"),
+    };
+  }
+  if (msg.includes("Telegram 登录未配置")) {
+    return {
+      kind: "telegramNotConfigured",
+      message: t("Telegram 登录暂未配置，请稍后再试"),
+    };
+  }
+  if (msg.includes("Telegram 授权已失效") || msg.includes("Telegram 登录已过期")) {
+    return {
+      kind: "telegramExpired",
+      message: t("Telegram 授权已失效，请重新登录。"),
+    };
+  }
+  if (
+    msg.includes("Telegram 登录校验失败") ||
+    msg.includes("Telegram 登录凭证无效")
+  ) {
+    return {
+      kind: "telegramInvalid",
+      message: t("Telegram 登录校验失败，请重新登录"),
+    };
+  }
+  if (msg.includes("Telegram 登录失败")) {
+    return {
+      kind: "unknown",
+      message: t("Telegram 登录失败，请检查网络后重试"),
     };
   }
   return {

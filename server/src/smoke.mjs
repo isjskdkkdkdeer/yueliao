@@ -82,7 +82,7 @@ await check('log a call', async () => {
 await check('settings + profile ID (no credential fields)', async () => {
   const d = await call('getSettings');
   const s = d.settings;
-  if (!/^VT\d{9}$/.test(s.account_id)) throw new Error('bad account_id ' + s.account_id);
+  if (!/^\d{9}$/.test(s.account_id)) throw new Error('bad account_id ' + s.account_id);
   // No field may BE a credential: a key ending in _api_key / _api_secret,
   // or a string value shaped like a key. (livekit_api_secret_set is a
   // boolean presence flag, not a secret, so it is allowed — assert that.)

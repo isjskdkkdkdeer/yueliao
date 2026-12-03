@@ -141,4 +141,44 @@ export const privileged = definePrivilegedContracts({
       error: z.string(),
     }),
   },
+  // ---- Telegram Login (OpenID Connect) ----
+  // The client ID is public by design (it rides in the authorize
+  // URL every browser sees), so it may be handed to the client to
+  // build that URL; `configured` additionally requires the secret
+  // to be present server-side. The secret itself NEVER crosses
+  // this boundary — it is read from the server environment inside
+  // the exchange handler only.
+  telegramConfig: {
+    request: z.object({}),
+    response: z.object({
+      client_id: z.string(),
+      configured: z.boolean(),
+    }),
+  },
+  // Authorization Code Flow + PKCE, server side: exchanges the
+  // one-time code (with the client's code_verifier and the exact
+  // redirect_uri the client used, so native iOS/Android clients
+  // can pass their own) at Telegram's token endpoint under HTTP
+  // Basic client authentication, then fully verifies the ID
+  // token (RS256 signature against Telegram's JWKS, iss, aud,
+  // exp, nonce) before returning the profile claims. `error` is a
+  // stable machine code, "" on success; the action layer maps it
+  // to user-facing wording.
+  telegramExchangeCode: {
+    request: z.object({
+      code: z.string(),
+      code_verifier: z.string(),
+      redirect_uri: z.string(),
+      nonce: z.string(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      configured: z.boolean(),
+      error: z.string(),
+      sub: z.string(),
+      name: z.string(),
+      username: z.string(),
+      picture: z.string(),
+    }),
+  },
 });

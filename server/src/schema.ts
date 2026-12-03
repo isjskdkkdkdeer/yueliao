@@ -5,11 +5,13 @@ export const contacts = sqliteTable("contacts", {
   name: text("name").notNull(),
   phone: text("phone").notNull().default(""),
   note: text("note").notNull().default(""),
-  // Verified YueLiao ID of this contact when added by ID
-  // (addFriendById); NULL for contacts added by hand or before
-  // this column existed. Drives dedupe and the self-exclusion
-  // in listContacts (my own reciprocal row never shows to me).
-  yueliaoId: text("yueliao_id"),
+  // The verified YueLiao ID (9 digits) of the account this
+  // contact is friends with, set only by addFriendById after the
+  // ID was looked up in the accounts table. "" for contacts added
+  // by hand (name/phone form) and for rows from before this column
+  // existed — those are plain address-book entries, not verified
+  // friend relations.
+  yueliaoId: text("yueliao_id").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -110,13 +112,29 @@ export const callSignals = sqliteTable("call_signals", {
    this table is the durable account record that survives logout. */
 export const accounts = sqliteTable("accounts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  email: text("email").notNull().unique(),
+  // Login providers (the provider abstraction): an account is
+  // bound to an email (email provider: code / password login) OR
+  // to a Telegram identity (telegram provider: OIDC login), so
+  // both credential columns are nullable and each carries its own
+  // unique index — SQLite unique indexes admit any number of
+  // NULLs, so unbound sides never collide. New providers (Google,
+  // Apple, …) add their own nullable unique column the same way
+  // without touching the session or account core.
+  email: text("email").unique(),
   passwordHash: text("password_hash").notNull().default(""),
-  // The account's own immutable YueLiao ID (VT + 9 digits), used
-  // to add friends by ID. Assigned at registration; accounts that
-  // predate this column get one lazily on first use. Unique when
-  // set; NULL only until assigned (SQLite lets several NULLs share
-  // a unique index).
+  // The Telegram user's unique ID (the ID token's `sub`),
+  // bound at the first Telegram authorization; the unique index
+  // is what makes a second registration for the same Telegram
+  // user impossible — later authorizations find this row and
+  // simply sign in.
+  telegramId: text("telegram_id").unique(),
+  // The account's own YueLiao ID (9 digits, unique) — the
+  // public handle friends add each other by. Minted at
+  // registration; accounts created before this column existed get
+  // one lazily on first use (readSettings / addFriendById backfill
+  // through ensureAccountYueliaoId). Nullable so pre-existing rows
+  // stay valid until their backfill lands; the unique index still
+  // guarantees no two accounts ever share an ID.
   yueliaoId: text("yueliao_id").unique(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()

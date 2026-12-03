@@ -506,7 +506,9 @@ function ContactProfile({
    sides are contacts, dialling the contact lands in the same room.
    The missing link was getting the other side INTO the app and
    added as a friend — done by sharing my own immutable YueLiao ID
-   (VT + 9 digits, the same one on my profile / QR code). Copy puts
+   (9 digits, the same one on my profile / QR code; IDs shared
+   before the numeric switch still carry the old VT prefix and
+   are accepted too — see submitAddFriend). Copy puts
    just the ID on the clipboard; 分享 goes through the system share
    sheet with the full invite text, falling back to copying that
    text when the browser has no share sheet. No download URL is
@@ -583,9 +585,13 @@ function InviteSheet({
     },
   });
   const submitAddFriend = () => {
-    const id = friendId.trim().toUpperCase();
-    if (!/^VT\d{9}$/.test(id)) {
-      setAddError(t("越聊 ID 格式不对：应为 VT 加 9 位数字"));
+    // Pure 9-digit IDs are the current form; an old VT-prefixed
+    // ID (shared before the switch) is normalized by stripping
+    // the prefix, here and again on the server.
+    const raw = friendId.trim().toUpperCase().replace(/\s+/g, "");
+    const id = raw.startsWith("VT") ? raw.slice(2) : raw;
+    if (!/^\d{9}$/.test(id)) {
+      setAddError(t("越聊 ID 格式不对：应为 9 位数字"));
       return;
     }
     if (myId && id === myId) {
@@ -686,7 +692,7 @@ function InviteSheet({
               aria-label={t("对方的越聊 ID")}
               value={friendId}
               onChange={(e) => setFriendId(e.target.value)}
-              placeholder={t("VT + 9 位数字")}
+              placeholder={t("9 位数字")}
               autoCapitalize="characters"
               autoCorrect="off"
               className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] tabular-nums outline-none placeholder:text-[var(--faint)]"
