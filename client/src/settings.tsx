@@ -685,12 +685,66 @@ function CodeField({
   tools,
   email,
   fieldProps,
+  welcome = false,
 }: {
   id: string;
   tools: CodeTools;
   email: string;
   fieldProps: Record<string, unknown>;
+  /* Welcome (logged-out) page: the code input carries its key icon
+     and the send button goes full-width underneath, so the Vietnamese
+     countdown ("Gửi lại sau 59 giây") never squeezes the input.
+     Everywhere else the field renders exactly as before. */
+  welcome?: boolean;
 }) {
+  const sendLabel =
+    tools.countdown > 0
+      ? t("{countdown} 秒后重发", { countdown: tools.countdown })
+      : tools.sending
+        ? t("发送中…")
+        : t("发送验证码");
+  if (welcome) {
+    return (
+      <>
+        <label htmlFor={id} className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
+          {t("邮箱验证码")}
+        </label>
+        <div className="relative">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-[var(--faint)]"
+          >
+            {I.key(20)}
+          </span>
+          <input
+            id={id}
+            {...fieldProps}
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            value={tools.code}
+            onChange={(e) => tools.setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            className="vt-well w-full rounded-2xl py-3 pr-3.5 pl-11 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
+            placeholder={t("6 位验证码")}
+          />
+        </div>
+        <button
+          type="button"
+          disabled={tools.sending || tools.countdown > 0}
+          onClick={() => tools.send(email)}
+          className="lg-press mt-2.5 min-h-[44px] w-full rounded-2xl bg-[var(--surface-2)] py-3 text-base font-medium text-[var(--accent)] disabled:opacity-40"
+        >
+          {sendLabel}
+        </button>
+        {tools.unconfigured ? (
+          <p role="alert" className="pt-2 text-sm text-[var(--red)]">
+            {t("邮件服务未配置，请联系管理员")}
+          </p>
+        ) : tools.notice ? (
+          <p className="pt-2 text-sm text-[var(--dim)]">{tools.notice}</p>
+        ) : null}
+      </>
+    );
+  }
   return (
     <>
       <label htmlFor={id} className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
@@ -713,11 +767,7 @@ function CodeField({
           onClick={() => tools.send(email)}
           className="lg-press shrink-0 rounded-xl bg-[var(--surface-2)] px-4 py-2.5 text-base font-medium text-[var(--accent)] disabled:opacity-40"
         >
-          {tools.countdown > 0
-            ? t("{countdown} 秒后重发", { countdown: tools.countdown })
-            : tools.sending
-              ? t("发送中…")
-              : t("发送验证码")}
+          {sendLabel}
         </button>
       </div>
       {tools.unconfigured ? (
@@ -731,6 +781,42 @@ function CodeField({
   );
 }
 
+/* Auth text field with a leading AI Canvas Line icon inside the well
+   (welcome page only). The icon is decorative; the input keeps its
+   field props, placeholder and behaviour — only the chrome changes.
+   Outside the welcome page the plain well input renders as before. */
+function AuthField({
+  welcome,
+  icon,
+  ...inputProps
+}: {
+  welcome: boolean;
+  icon: React.ReactNode;
+} & React.InputHTMLAttributes<HTMLInputElement>) {
+  if (!welcome) {
+    return (
+      <input
+        {...inputProps}
+        className="vt-well w-full rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
+      />
+    );
+  }
+  return (
+    <div className="relative">
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-[var(--faint)]"
+      >
+        {icon}
+      </span>
+      <input
+        {...inputProps}
+        className="vt-well w-full rounded-2xl py-3 pr-3.5 pl-11 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
+      />
+    </div>
+  );
+}
+
 /* Login / register panel. Login is email + password OR email +
    code (both real, user's choice); registration is email + code
    + a password for later password logins. On success the server
@@ -739,6 +825,7 @@ function CodeField({
 export function AuthPanel({
   notify,
   embedded = false,
+  welcome = false,
 }: {
   notify: (m: string, tone?: "ok" | "error") => void;
   /* Inside the 账号安全 sheet the panel must not wear its page
@@ -747,6 +834,11 @@ export function AuthPanel({
      drawer. Embedded renders the same form flat, ruled by the
      sheet's padding alone. */
   embedded?: boolean;
+  /* Logged-out welcome page: no Section card, no 登录/注册 title
+     (the segmented control is the switcher), fields carry their
+     leading icons. State, mutations and validation are shared —
+     only the chrome differs. */
+  welcome?: boolean;
 }) {
   const qc = useQueryClient();
   const mailStatus = useQuery({
@@ -833,139 +925,175 @@ export function AuthPanel({
     loginCodeMutation.isPending ||
     registerMutation.isPending;
 
-  return (
-    <div>
-      {mailStatus.data && !mailStatus.data.configured ? (
-        <div
-          className={`vt-card flex gap-2.5 rounded-[20px] px-4 py-3 ${
-            embedded ? "mb-4" : "mx-4 mt-4"
-          }`}
-        >
-          <span className="mt-0.5 shrink-0 text-[var(--orange)]">{I.alert(18)}</span>
-          <p className="text-sm leading-relaxed text-[var(--dim)]">
-            {t("邮件服务未配置，请联系管理员。验证码邮件暂时发不出去，注册和验证码登录不可用；已有账号可以用密码登录。")}
-          </p>
-        </div>
-      ) : null}
+  /* The one primary button: on the welcome page it is the flat
+     near-black ink button (#17171D); the settings card and the
+     embedded sheet keep the app's gloss primary. */
+  const primaryBtn = welcome
+    ? "btn-ink lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50"
+    : "btn-gloss lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50";
 
-      <Section plain={embedded} title={tab === "login" ? t("登录") : t("注册")}>
-        <div className={embedded ? "py-1" : "px-4 py-3"}>
-          <Segmented
-            ariaLabel={t("登录或注册")}
-            value={tab}
-            onChange={(v) => {
-              setTab(v);
-              setError("");
-            }}
-            options={[
-              { value: "login", label: t("登录") },
-              { value: "register", label: t("注册") },
-            ]}
-          />
-          <label htmlFor="auth-email" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-            {t("邮箱")}
-          </label>
-          <input
-            id="auth-email"
-            {...FIELDS.registerAccount.email}
-            type="email"
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="vt-well w-full rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
-            placeholder="name@example.com"
-          />
+  /* The form body is written once and shared by the welcome page,
+     the settings card and the embedded sheet — only the wrapper
+     differs, so the three surfaces can never drift apart. */
+  const mailBanner =
+    mailStatus.data && !mailStatus.data.configured ? (
+      <div
+        className={
+          welcome
+            ? "mb-4 flex gap-2.5 px-5"
+            : `vt-card flex gap-2.5 rounded-[20px] px-4 py-3 ${
+                embedded ? "mb-4" : "mx-4 mt-4"
+              }`
+        }
+      >
+        <span className="mt-0.5 shrink-0 text-[var(--orange)]">{I.alert(18)}</span>
+        <p className="text-sm leading-relaxed text-[var(--dim)]">
+          {t("邮件服务未配置，请联系管理员。验证码邮件暂时发不出去，注册和验证码登录不可用；已有账号可以用密码登录。")}
+        </p>
+      </div>
+    ) : null;
 
-          {tab === "login" ? (
+  const formBody = (
+    <>
+      <Segmented
+        ariaLabel={t("登录或注册")}
+        value={tab}
+        onChange={(v) => {
+          setTab(v);
+          setError("");
+        }}
+        options={[
+          { value: "login", label: t("登录") },
+          { value: "register", label: t("注册") },
+        ]}
+      />
+      <label htmlFor="auth-email" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
+        {t("邮箱")}
+      </label>
+      <AuthField
+        welcome={welcome}
+        icon={I.mail(20)}
+        id="auth-email"
+        {...FIELDS.registerAccount.email}
+        type="email"
+        autoComplete="email"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        placeholder="name@example.com"
+      />
+
+      {tab === "login" ? (
+        <>
+          <div className="mt-4">
+            <Segmented
+              ariaLabel={t("登录方式")}
+              value={method}
+              onChange={(v) => {
+                setMethod(v);
+                setError("");
+              }}
+              options={[
+                { value: "password", label: t("密码登录") },
+                { value: "code", label: t("验证码登录") },
+              ]}
+            />
+          </div>
+          {method === "password" ? (
             <>
-              <div className="mt-4">
-                <Segmented
-                  ariaLabel={t("登录方式")}
-                  value={method}
-                  onChange={(v) => {
-                    setMethod(v);
-                    setError("");
-                  }}
-                  options={[
-                    { value: "password", label: t("密码登录") },
-                    { value: "code", label: t("验证码登录") },
-                  ]}
-                />
-              </div>
-              {method === "password" ? (
-                <>
-                  <label htmlFor="auth-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-                    {t("密码")}
-                  </label>
-                  <input
-                    id="auth-password"
-                    {...FIELDS.loginWithPassword.password}
-                    type="password"
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="vt-well w-full rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
-                    placeholder={t("注册时设置的密码")}
-                  />
-                </>
-              ) : (
-                <CodeField
-                  id="auth-login-code"
-                  tools={loginCode}
-                  email={email}
-                  fieldProps={FIELDS.loginWithCode.code}
-                />
-              )}
-              {error ? (
-                <p role="alert" className="pt-2 text-sm text-[var(--red)]">{error}</p>
-              ) : null}
-              <button
-                type="button"
-                disabled={busy}
-                onClick={submitLogin}
-                className="btn-gloss lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50"
-              >
-                {t("登录")}
-              </button>
-            </>
-          ) : (
-            <>
-              <CodeField
-                id="auth-register-code"
-                tools={registerCode}
-                email={email}
-                fieldProps={FIELDS.registerAccount.code}
-              />
-              <label htmlFor="auth-new-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-                {t("设置密码")}
+              <label htmlFor="auth-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
+                {t("密码")}
               </label>
-              <input
-                id="auth-new-password"
-                {...FIELDS.registerAccount.password}
+              <AuthField
+                welcome={welcome}
+                icon={I.lock(20)}
+                id="auth-password"
+                {...FIELDS.loginWithPassword.password}
                 type="password"
-                autoComplete="new-password"
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="vt-well w-full rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
-                placeholder={t("至少 6 位，之后可用密码登录")}
+                placeholder={t("注册时设置的密码")}
               />
-              {error ? (
-                <p role="alert" className="pt-2 text-sm text-[var(--red)]">{error}</p>
-              ) : null}
-              <button
-                type="button"
-                disabled={busy}
-                onClick={submitRegister}
-                className="btn-gloss lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50"
-              >
-                {t("注册并登录")}
-              </button>
-              <p className="pt-3 text-sm leading-relaxed text-[var(--faint)]">
-                {t("注册要用邮箱验证码确认这个邮箱是你的；密码只存哈希，验证码 10 分钟内有效。")}
-              </p>
             </>
+          ) : (
+            <CodeField
+              id="auth-login-code"
+              tools={loginCode}
+              email={email}
+              fieldProps={FIELDS.loginWithCode.code}
+              welcome={welcome}
+            />
           )}
-        </div>
+          {error ? (
+            <p role="alert" className="pt-2 text-sm text-[var(--red)]">{error}</p>
+          ) : null}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={submitLogin}
+            className={primaryBtn}
+          >
+            {t("登录")}
+          </button>
+        </>
+      ) : (
+        <>
+          <CodeField
+            id="auth-register-code"
+            tools={registerCode}
+            email={email}
+            fieldProps={FIELDS.registerAccount.code}
+            welcome={welcome}
+          />
+          <label htmlFor="auth-new-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
+            {t("设置密码")}
+          </label>
+          <AuthField
+            welcome={welcome}
+            icon={I.lock(20)}
+            id="auth-new-password"
+            {...FIELDS.registerAccount.password}
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder={t("至少 6 位，之后可用密码登录")}
+          />
+          {error ? (
+            <p role="alert" className="pt-2 text-sm text-[var(--red)]">{error}</p>
+          ) : null}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={submitRegister}
+            className={primaryBtn}
+          >
+            {t("注册并登录")}
+          </button>
+          <p className="pt-3 text-sm leading-relaxed text-[var(--faint)]">
+            {t("注册要用邮箱验证码确认这个邮箱是你的；密码只存哈希，验证码 10 分钟内有效。")}
+          </p>
+        </>
+      )}
+    </>
+  );
+
+  /* Welcome page: flat on the pearl ambient — no card, no title.
+     The segmented control is the 登录/注册 switcher. */
+  if (welcome) {
+    return (
+      <div className="vt-fade-in">
+        {mailBanner}
+        <div className="px-5">{formBody}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {mailBanner}
+      <Section plain={embedded} title={tab === "login" ? t("登录") : t("注册")}>
+        <div className={embedded ? "py-1" : "px-4 py-3"}>{formBody}</div>
       </Section>
     </div>
   );
@@ -3054,18 +3182,34 @@ export function SettingsPage({
   if (s.logged_out) {
     return (
       <div className="flex h-full flex-col">
-        <header className="pt-safe shrink-0">
-          <div className="px-4 pt-4 pb-3">
-            <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">{t("设置")}</h1>
-          </div>
-        </header>
         <div className="min-h-0 flex-1 overflow-y-auto pb-32">
-          <EmptyState
-            icon={I.user(34)}
-            title={t("已退出登录")}
-            hint={t("联系人、聊天和通话记录仍保存在本机，没有删除。用你的邮箱重新登录后可以继续使用；还没有账号可以在下面注册。")}
-          />
-          <AuthPanel notify={notify} />
+          {/* Welcome hero: brand wordmark + positioning line, flat on
+              the pearl ambient — no card, no glass on the content
+              layer, no decoration. */}
+          <div className="vt-fade-in px-5 pt-16 pb-1 text-center">
+            <p className="text-[28px] leading-[36px] font-semibold tracking-tight text-[var(--text)]">
+              越聊
+            </p>
+            <p className="mt-1.5 text-base text-[var(--dim)]">{t("中越视频通话翻译")}</p>
+          </div>
+          {/* Logged-out notice, same meaning as before: the local
+              data is kept, nothing was deleted. One compact flat
+              row — info icon, title, the original wording — no
+              card, no panel, straight on the pearl ambient. */}
+          <div className="mx-5 mt-6 flex gap-3">
+            <span className="mt-0.5 shrink-0 text-[var(--dim)]">{I.info(20)}</span>
+            <span className="min-w-0">
+              <span className="block text-base font-medium text-[var(--text)]">
+                {t("已退出登录")}
+              </span>
+              <span className="mt-0.5 block text-sm leading-relaxed text-[var(--dim)]">
+                {t("联系人、聊天和通话记录仍保存在本机，没有删除。用你的邮箱重新登录后可以继续使用；还没有账号可以在下面注册。")}
+              </span>
+            </span>
+          </div>
+          <div className="pt-5">
+            <AuthPanel notify={notify} welcome />
+          </div>
           {s.account_email ? null : (
             <div className="px-6 pt-1 pb-4 text-center">
               <button

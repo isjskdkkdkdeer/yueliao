@@ -55,6 +55,7 @@ import { Sparkle } from "./icons/sparkle";
 import { Bell } from "./icons/bell";
 import { BellOff } from "./icons/bell-off";
 import { Lock } from "./icons/lock";
+import { Key } from "./icons/key";
 import { Database } from "./icons/database";
 import { Moon } from "./icons/moon";
 import { Info } from "./icons/info";
@@ -115,6 +116,7 @@ export const I = {
   bell: (s = 24) => <Bell size={s} />,
   bellOff: (s = 24) => <BellOff size={s} />,
   lock: (s = 24) => <Lock size={s} />,
+  key: (s = 24) => <Key size={s} />,
   database: (s = 24) => <Database size={s} />,
   moon: (s = 24) => <Moon size={s} />,
   info: (s = 24) => <Info size={s} />,

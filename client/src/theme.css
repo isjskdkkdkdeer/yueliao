@@ -481,6 +481,21 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
+/* Flat ink primary (welcome / logged-out page only): one solid
+   near-black face, white label, no gloss, no gradient — the single
+   primary action on that surface. In dark mode a hairline light
+   ring keeps the black face readable against the dark ambient. */
+.btn-ink {
+  background: #17171d;
+  color: #fff;
+}
+[data-theme="dark"] .btn-ink {
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.28);
+}
+.btn-ink:disabled {
+  opacity: 0.5;
+}
+
 .vt-skeleton {
   background: var(--surface-3);
   animation: vt-skeleton-pulse 1.4s ease-in-out infinite;
