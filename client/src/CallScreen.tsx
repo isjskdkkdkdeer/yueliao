@@ -731,6 +731,16 @@ export function CallScreen({
     uid?: string;
   }
   const [captions, setCaptions] = useState<Caption[]>([]);
+  const captionRailRef = useRef<HTMLDivElement>(null);
+  const captionRailAtEnd = useRef(true);
+  useLayoutEffect(() => {
+    const rail = captionRailRef.current;
+    if (!rail) {
+      captionRailAtEnd.current = true;
+    } else if (captionRailAtEnd.current) {
+      rail.scrollTop = rail.scrollHeight;
+    }
+  }, [captions, settings?.subtitle_size]);
   const capIdRef = useRef(0);
   /* Synchronous mirror of the caption feed: the caption
      pipeline (recognition callbacks, the sync-poll loop) reads
@@ -2279,7 +2289,9 @@ export function CallScreen({
     },
     onError: (_err, vars) => {
       updateCaption(vars.capId, { sub: "翻译失败，请检查网络后重试", pending: false });
-      setSubError("字幕生成失败，请检查网络后重试");
+      // Restore the failed input without overwriting anything typed meanwhile.
+      setDraft((current) => current || vars.text);
+      setSubError("字幕生成失败，原文仍在，可重试");
     },
   });
 
@@ -2374,26 +2386,12 @@ export function CallScreen({
        creates no lens at all, so nothing on this screen repaints
        per frame and a tap is handled at once. */
     <div ref={rootRef} onClick={toggleChrome} onPointerDown={() => { lastInteractRef.current = Date.now(); }} data-glisse-refraction="off" className={`vt-fade-in absolute inset-0 z-40 flex flex-col overflow-hidden text-white ${mainHasVideo ? "" : "call-waiting"}`} style={{ backgroundColor: mainHasVideo ? "#0A141D" : "var(--bg)" }}>
-      {/* Opaque stage backdrop — its own layer, painted before
-          anything else: the pearlescent iridescent mesh (var(--ambient)
-          referenced DIRECTLY — the old var(--call-ambient) alias was
-          a second var() hop that WebKit dropped, leaving the stage
-          transparent over the page beneath) over the root's solid
-          backgroundColor base, so the stage is opaque even if a
-          gradient layer ever fails to paint. The .call-waiting
-          class flips the waiting ink (identity, status, capsules)
-          to dark in light theme via theme.css. Once the main-stage
-          video arrives it covers all of this and the deep stage
-          returns. */}
+      {/* Keep the stage opaque behind both local and remote video. */}
       <div
         aria-hidden="true"
         data-glisse-backdrop=""
         className="absolute inset-0"
-        style={{
-          background: mainHasVideo
-            ? "linear-gradient(180deg, #0B1B2A 0%, #13293D 54%, #0A141D 100%)"
-            : "var(--ambient)",
-        }}
+        style={{ backgroundColor: mainHasVideo ? "#0A141D" : "var(--bg)" }}
       />
 
       {/* Main-stage video: edge-to-edge across the WHOLE screen,
@@ -2484,7 +2482,7 @@ export function CallScreen({
           identity block centres in the space between the top chrome
           and the caption rail, so the avatar never rides up under
           the status capsule. */}
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center px-6">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6">
         {!mainHasVideo ? (
           <>
             <div ref={stageAvRef} className={phase === "connecting" ? "vt-pulse-ring rounded-full" : ""}>
@@ -2534,15 +2532,9 @@ export function CallScreen({
                 {netText ? <> · {netText}</> : null}
               </>
             )
-          ) : phase === "connecting" ? (
-            <>
-              <span className="vt-blink inline-block h-2 w-2 rounded-full bg-[var(--green)]" />
-              正在接通…
-            </>
           ) : (
-            /* Demo mode never connects anyone: the line says so
-               instead of running a fake 通话中 timer. */
-            <>演示通话 · 对方未接入</>
+            /* The local preview never dials or connects to another device. */
+            <>本地预览 · 通话服务未配置</>
           )}
         </p>
         {configured && hasRemote && lkState === "connected" && kind === "voice" ? (
@@ -2555,7 +2547,7 @@ export function CallScreen({
           <p className="call-adapt-dim mt-2 text-sm text-white/60">对方加入后开始显示字幕</p>
         ) : null}
         {kind === "video" && cam === "denied" ? (
-          <p className="call-adapt-dim mt-3 text-center text-sm whitespace-nowrap text-white/55">
+          <p className="call-adapt-dim mt-3 text-center text-sm text-white/75">
             摄像头未授权，本地预览不可用
           </p>
         ) : null}
@@ -2624,11 +2616,10 @@ export function CallScreen({
         </div>
       ) : null}
 
-      {/* Subtitle rail — floats over the video. The caption itself
-          is bare text (no card, no fill, no border) in the
-          app-wide translation colours with a faint halo outline.
-          The switch row and composer are chrome and fade with it. */}
-      <div data-chrome className="vt-controls-rise relative z-10 shrink-0 px-4" style={{ animationDelay: "300ms" }}>
+      {/* The rail can shrink and scroll on short screens. The composer
+          and the independent hang-up dock are never pushed away by text. */}
+      <div data-chrome className="vt-controls-rise relative z-10 flex max-h-[62%] min-h-0 shrink flex-col px-4" style={{ animationDelay: "220ms" }}>
+        <div className="min-h-0 overflow-y-auto overscroll-contain">
         {/* Live-translation switch + recognition status */}
         <div className={`mb-2 flex items-center gap-2 ${chromeFade}`}>
           {/* One permanently mounted pill: the Glass wrapper and
@@ -2651,7 +2642,7 @@ export function CallScreen({
               className="glisse-surface call-adapt flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-medium"
               style={
                 liveOn
-                  ? { backgroundColor: "var(--accent)", color: "#fff" }
+                  ? { backgroundColor: "var(--accent)", color: "var(--yl-on-accent)" }
                   : { color: "rgba(255,255,255,0.85)" }
               }
             >
@@ -2715,7 +2706,7 @@ export function CallScreen({
               className="glisse-surface call-adapt flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-medium"
               style={
                 ttsOn && ttsAvailable
-                  ? { backgroundColor: "var(--accent)", color: "#fff" }
+                  ? { backgroundColor: "var(--accent)", color: "var(--yl-on-accent)" }
                   : { color: "rgba(255,255,255,0.85)" }
               }
             >
@@ -2791,46 +2782,55 @@ export function CallScreen({
             点字幕可改译文
           </span>
         </div>
-        {/* Caption feed — a conversation, not a centred overlay:
-            my captions hug the right edge, the peer's the left,
-            each capped at 82% width so both sides keep a safe
-            margin clear of the controls and the PiP. Bare text
-            only (transparent background); the ink is the app-wide
-            translation pair — translation line in --tr-text blue,
-            original line in --tr-orig grey — with the faint
-            --tr-halo outline keeping both readable over video
-            and over the bright waiting mesh alike. Provisional
-            captions (interim speech / just-sent typed text) sit
-            one opacity notch lower with a · 临时 marker and an
-            ellipsis until the final translation replaces them. */}
+        {/* Caption bubbles keep original/translation ordering and contrast
+            on bright video. A reader who scrolls up is not dragged back. */}
         {captions.length ? (
-          <div className="flex flex-col gap-2.5 px-1 py-1" aria-live="polite">
-            {captions.map((c) => (
-              <div
-                key={c.id}
-                role={c.provisional || c.pending ? undefined : "button"}
-                aria-label={c.provisional || c.pending ? undefined : "修改这条字幕的译文"}
-                onClick={() => {
-                  if (c.provisional || c.pending || !c.original) return;
+          <div
+            ref={captionRailRef}
+            role="log"
+            aria-label="双语字幕"
+            aria-live="polite"
+            onScroll={(event) => {
+              const rail = event.currentTarget;
+              captionRailAtEnd.current = rail.scrollHeight - rail.clientHeight - rail.scrollTop < 16;
+            }}
+            className="max-h-[min(25dvh,12rem)] overflow-y-auto overscroll-contain px-1 py-1"
+          >
+            <div className="flex flex-col gap-2">
+              {captions.map((c) => {
+                const editable = !c.provisional && !c.pending && !!c.original;
+                const edit = () => {
+                  if (!editable) return;
                   setCapEditToGlossary(true);
                   setCapEdit({ id: c.id, draft: c.translation ?? "" });
-                }}
-                className={`vt-pop max-w-[82%] ${
-                  c.who === "me" ? "self-end text-right" : "self-start text-left"
-                } ${c.provisional ? "opacity-70" : ""} ${c.provisional || c.pending ? "" : "cursor-pointer"}`}
-              >
-                <p className="mb-0.5 text-xs font-medium" style={{ color: "var(--tr-orig)", opacity: 0.8, textShadow: "var(--tr-halo)" }}>
-                  {c.who === "me" ? "我 · 双语字幕" : `${contact.name} · 双语字幕`}
-                  {c.provisional ? " · 临时" : ""}
-                  {c.corrected ? " · 已更正" : ""}
-                </p>
-                <p className={`${mainCls} leading-snug font-semibold`} style={{ color: "var(--tr-text)", textShadow: "var(--tr-halo)" }}>
-                  {c.main}
-                  {c.provisional ? "…" : ""}
-                </p>
-                <p className={`${subCls} mt-0.5 leading-snug`} style={{ color: "var(--tr-orig)", textShadow: "var(--tr-halo)" }}>{c.sub}</p>
-              </div>
-            ))}
+                };
+                return (
+                  <div
+                    key={c.id}
+                    role={editable ? "button" : undefined}
+                    tabIndex={editable ? 0 : undefined}
+                    aria-label={editable ? "修改这条字幕的译文" : undefined}
+                    onClick={editable ? edit : undefined}
+                    onKeyDown={editable ? (event) => {
+                      if (event.key !== "Enter" && event.key !== " ") return;
+                      event.preventDefault();
+                      edit();
+                    } : undefined}
+                    className={`max-w-[86%] [overflow-wrap:anywhere] rounded-xl border border-white/15 bg-[#172335] px-3 py-2 text-[#E7EEF6] shadow-sm ${c.who === "me" ? "self-end text-right" : "self-start text-left"} ${editable ? "cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" : ""}`}
+                  >
+                    <p className="mb-0.5 text-xs font-medium text-[#B8C7D8]">
+                      {c.who === "me" ? "我 · 双语字幕" : `${contact.name} · 双语字幕`}
+                      {c.provisional ? " · 临时" : ""}
+                      {c.corrected ? " · 已更正" : ""}
+                    </p>
+                    <p lang={c.translation ? "vi" : c.from} className={`${mainCls} leading-snug font-semibold text-[#C5E5FF]`}>
+                      {c.main}{c.provisional ? "…" : ""}
+                    </p>
+                    <p lang={c.from ? "zh" : undefined} className={`${subCls} mt-0.5 leading-snug`}>{c.sub}</p>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         ) : (
           <div className={`call-adapt-dim px-4 py-2 text-center text-sm text-white/60 ${chromeFade}`} style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>
@@ -2843,14 +2843,15 @@ export function CallScreen({
               : "输入一句话，生成双语字幕"}
           </div>
         )}
-
-        {/* Subtitle composer */}
         {subError ? (
           <p role="alert" className={`call-adapt-err pt-1 text-sm text-[#ff6961] ${chromeFade}`} style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>
             {subError}
           </p>
         ) : null}
-        <div className={`flex items-center gap-2 pt-2 ${chromeFade}`}>
+        </div>
+
+        {/* Subtitle composer stays outside the scrolling rail. */}
+        <div className={`flex shrink-0 items-center gap-2 pt-2 ${chromeFade}`} inert={!effChrome}>
           <GlisseButton
             size="lg"
             aria-label="切换字幕翻译方向"
@@ -2871,7 +2872,10 @@ export function CallScreen({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") sendTypedCaption();
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  sendTypedCaption();
+                }
               }}
               placeholder={dir === "zh2vi" ? "输入中文，生成越南语字幕…" : "Nhập tiếng Việt…"}
               className="call-adapt min-w-0 flex-1 bg-transparent px-4 text-base text-white outline-none placeholder:text-white/40"
@@ -2890,7 +2894,7 @@ export function CallScreen({
       </div>
 
       {/* Controls — floating chrome over the video */}
-      <div data-chrome className={`vt-controls-rise relative z-10 shrink-0 px-4 pt-4 pb-safe min-[400px]:px-8 ${chromeFade}`} style={{ animationDelay: "180ms" }}>
+      <div data-chrome className={`vt-controls-rise relative z-10 shrink-0 px-4 pt-2 pb-safe min-[400px]:px-8 ${chromeFade}`} inert={!effChrome} style={{ animationDelay: "180ms" }}>
         <div className="mx-auto flex max-w-[360px] items-center justify-between pb-4">
           <ControlButton
             label={muted ? "取消静音" : "静音"}
@@ -3331,7 +3335,7 @@ export function IncomingCallScreen({
         </Glass>
       </div>
 
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center px-6">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6">
         <div className="vt-pulse-ring rounded-full">
           <Avatar name={contact.name} size={104} fontSize={42} />
         </div>
