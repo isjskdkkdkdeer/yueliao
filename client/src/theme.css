@@ -123,17 +123,8 @@
      saturation lift, so page content visibly refracts through it.
      Sheets use the stronger variant so text stays readable. Content
      surfaces themselves never get glass. */
-  --glass-bg: linear-gradient(
-    165deg,
-    rgba(255, 255, 255, 0.48),
-    rgba(255, 255, 255, 0.3) 55%,
-    rgba(255, 255, 255, 0.4)
-  );
-  --glass-bg-strong: linear-gradient(
-    165deg,
-    rgba(255, 255, 255, 0.86),
-    rgba(250, 250, 252, 0.78)
-  );
+  --glass-bg: var(--yl-glass);
+  --glass-bg-strong: var(--yl-glass-strong);
   --glass-rim: rgba(255, 255, 255, 0.55);
   --glass-highlight: rgba(255, 255, 255, 0.6);
   --glass-shadow: 0 1px 2px rgba(23, 33, 43, 0.1),
@@ -145,8 +136,7 @@
      shows through the translucent glass chrome (tab bar, sheets,
      profile card), which is the point of pairing the two. */
   --ambient:
-    radial-gradient(rgba(94, 84, 74, 0.13) 1px, transparent 1.4px) 0 0 / 15px 15px,
-    linear-gradient(118deg, #fbe7df 0%, #fdeee6 24%, #e7f5ec 52%, #e6effa 80%, #e8e7f8 100%);
+    var(--bg);
   /* Secondary text tone from the reference: a warm mid-grey. */
   --pastel-ink-dim: #6f6a63;
   --sheet-shadow: 0 -6px 8px -4px rgba(23, 33, 43, 0.16);
@@ -200,25 +190,15 @@
   --date-pill: rgba(35, 46, 60, 0.88);
   --tabbar: rgba(23, 33, 43, 0.55);
   --navbar: rgba(23, 33, 43, 0.72);
-  --glass-bg: linear-gradient(
-    165deg,
-    rgba(35, 46, 60, 0.44),
-    rgba(23, 33, 43, 0.3) 55%,
-    rgba(35, 46, 60, 0.38)
-  );
-  --glass-bg-strong: linear-gradient(
-    165deg,
-    rgba(35, 46, 60, 0.88),
-    rgba(27, 38, 51, 0.82)
-  );
+  --glass-bg: var(--yl-glass);
+  --glass-bg-strong: var(--yl-glass-strong);
   --glass-rim: rgba(255, 255, 255, 0.14);
   --glass-highlight: rgba(255, 255, 255, 0.16);
   --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 4px 8px -4px rgba(0, 0, 0, 0.5);
   /* Dark mode keeps the same pastel idea, deepened: dusky rose, deep
      mint, deep blue-lavender, with a faint light dot grid. */
   --ambient:
-    radial-gradient(rgba(233, 237, 241, 0.07) 1px, transparent 1.4px) 0 0 / 15px 15px,
-    linear-gradient(118deg, #2b2126 0%, #26302a 26%, #1e2a30 52%, #1d2735 80%, #232233 100%);
+    var(--bg);
   --pastel-ink-dim: #a49e97;
   --sheet-shadow: 0 -6px 8px -4px rgba(0, 0, 0, 0.55);
 }
@@ -467,7 +447,7 @@
 /* Black glossy primary button, from the reference image: near-black
    face, a lit top edge, a soft drop shadow, white label. */
 .btn-gloss {
-  background: linear-gradient(180deg, #45454d 0%, #232329 48%, #121215 100%);
+  background: var(--yl-action);
   color: #fff;
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow:
@@ -535,20 +515,10 @@
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.14),
-    rgba(255, 255, 255, 0.02) 42%,
-    transparent 62%
-  );
+  background: transparent;
 }
 [data-theme="dark"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.06),
-    rgba(255, 255, 255, 0.01) 42%,
-    transparent 62%
-  );
+  background: transparent;
 }
 /* The one press recipe: squeeze to .97 over 150ms on the tactile
    curve. Smaller targets squeeze further via their own classes. */
@@ -604,8 +574,7 @@
   /* Pearl backdrop: pink -> warm white -> mint -> blue, dot grid at
      12px with the dots at .22 strength (the token bakes the alpha). */
   --ambient:
-    radial-gradient(rgba(94, 84, 74, 0.22) 1px, transparent 1.4px) 0 0 / 12px 12px,
-    linear-gradient(135deg, #f5ebe9 0%, #f5f3ef 32%, #e8f1ee 62%, #e8edf5 100%);
+    var(--bg);
 }
 [data-theme="dark"] {
   --accent: #8bbdff;
@@ -619,8 +588,7 @@
   --glass-highlight: rgba(255, 255, 255, 0.18);
   --glass-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
   --ambient:
-    radial-gradient(rgba(233, 237, 241, 0.07) 1px, transparent 1.4px) 0 0 / 12px 12px,
-    linear-gradient(118deg, #2b2126 0%, #26302a 26%, #1e2a30 52%, #1d2735 80%, #232233 100%);
+    var(--bg);
 }
 /* Glass material, pearl cut: blur 20px / saturate 125%, one inner
    highlight plus one outer drop. */
@@ -658,7 +626,7 @@
 }
 /* Black gloss primary, pearl cut: 155deg face, lit inner edge, one drop. */
 .btn-gloss {
-  background: linear-gradient(155deg, #45454e 0%, #29292f 48%, #202026 100%);
+  background: var(--yl-action);
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.32),
     inset 0 0 0 1px rgba(255, 255, 255, 0.12),
@@ -753,8 +721,7 @@ a:focus-visible {
   /* Dark ambient rebuilt from the darkened first four colours, same
      order and dot grid as light. */
   --ambient:
-    radial-gradient(rgba(233, 237, 241, 0.07) 1px, transparent 1.4px) 0 0 / 12px 12px,
-    linear-gradient(135deg, #33262b 0%, #2c2a33 32%, #22302a 62%, #232c3d 100%);
+    var(--bg);
 }
 /* Pearl white is the card face: light cards take a pearl-tinted glass
    fill instead of plain white glass (same alpha family as before). */
@@ -982,20 +949,10 @@ a:focus-visible {
 /* Sheen: a clearly visible sweep of light across the top of the
    tab bar and profile heroes — part of why the eye reads glass. */
 .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.5),
-    rgba(255, 255, 255, 0.12) 42%,
-    transparent 65%
-  );
+  background: transparent;
 }
 [data-theme="dark"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.16),
-    rgba(255, 255, 255, 0.04) 42%,
-    transparent 65%
-  );
+  background: transparent;
 }
 /* Call-screen glass over the dark stage: same heavy recipe, dark
    fill at .68 so the stage glow refracts through controls, subtitle
@@ -1101,20 +1058,10 @@ div[class*="0b0b10"] .lg-glass-strong {
 .lg-glass-strong:active { filter: brightness(1.06); }
 /* Sheen returns to a whisper — one specular sweep, not a frost coat. */
 .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.16),
-    rgba(255, 255, 255, 0.03) 42%,
-    transparent 62%
-  );
+  background: transparent;
 }
 [data-theme="dark"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.07),
-    rgba(255, 255, 255, 0.01) 42%,
-    transparent 62%
-  );
+  background: transparent;
 }
 /* CONTENT cards are solid again: contact cards, settings groups, chat
    list cards, translation rows, entry cards, the profile overlay card,
@@ -1495,12 +1442,7 @@ body {
      well before its edge, so the field flows with no hard block and
      no purple anywhere. */
   --ambient:
-    radial-gradient(130% 55% at 12% -6%, rgba(148, 178, 198, 0.2) 0%, transparent 55%),
-    radial-gradient(90% 50% at 88% 16%, rgba(110, 140, 160, 0.15) 0%, transparent 55%),
-    radial-gradient(150% 65% at 50% 72%, rgba(160, 190, 208, 0.1) 0%, transparent 60%),
-    radial-gradient(110% 55% at 95% 104%, rgba(80, 105, 125, 0.18) 0%, transparent 55%),
-    radial-gradient(100% 45% at 0% 108%, rgba(96, 125, 148, 0.12) 0%, transparent 55%),
-    linear-gradient(158deg, #26343f 0%, #222f3b 42%, #1e2a33 78%, #1b2833 100%);
+    var(--bg);
 }
 /* Night component shadows: black drops and weakened white insets,
    mirroring the dark theme's rules in the HIG block above. */
@@ -1512,12 +1454,7 @@ body {
     var(--glass-shadow);
 }
 [data-theme="night"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.07),
-    rgba(255, 255, 255, 0.01) 42%,
-    transparent 62%
-  );
+  background: transparent;
 }
 [data-theme="night"] .vt-dialog {
   box-shadow:
@@ -1642,12 +1579,7 @@ body {
    across the tab capsule and glass heroes is part of why the eye
    reads the material as glass. */
 [data-theme="light"] .lg-sheen::before {
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.5),
-    rgba(255, 255, 255, 0.12) 42%,
-    transparent 65%
-  );
+  background: transparent;
 }
 /* Reduced transparency still falls back to a SOLID material in light
    mode — the generic fallback paints var(--surface), which is
@@ -1907,29 +1839,13 @@ body {
 [data-theme="light"] {
   --bg: #f4f1ed;
   --ambient:
-    radial-gradient(circle, rgba(71, 76, 86, 0.04) 1px, rgba(71, 76, 86, 0) 1.4px) 0 0 / 12px 12px,
-    linear-gradient(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.5)),
-    radial-gradient(88% 64% at 0% 36%, #ffebf1 0%, rgba(255, 235, 241, 0) 72%),
-    radial-gradient(72% 56% at 10% 102%, #fdecec 0%, rgba(253, 236, 236, 0) 72%),
-    radial-gradient(78% 62% at 42% 30%, #e7fbf3 0%, rgba(231, 251, 243, 0) 74%),
-    radial-gradient(88% 72% at 100% 54%, #dcebfe 0%, rgba(220, 235, 254, 0) 74%),
-    radial-gradient(62% 46% at 90% -2%, #e5e4fc 0%, rgba(229, 228, 252, 0) 72%),
-    radial-gradient(64% 52% at 50% 52%, #e3f7f8 0%, rgba(227, 247, 248, 0) 74%),
-    #f4f1ed;
+    var(--bg);
 }
 [data-theme="dark"],
 [data-theme="night"] {
   --bg: #171e26;
   --ambient:
-    radial-gradient(circle, rgba(255, 255, 255, 0.04) 1px, rgba(255, 255, 255, 0) 1.4px) 0 0 / 12px 12px,
-    linear-gradient(rgba(10, 15, 20, 0.32), rgba(10, 15, 20, 0.32)),
-    radial-gradient(88% 64% at 0% 36%, #2e242a 0%, rgba(46, 36, 42, 0) 72%),
-    radial-gradient(72% 56% at 10% 102%, #2c2524 0%, rgba(44, 37, 36, 0) 72%),
-    radial-gradient(78% 62% at 42% 30%, #22302a 0%, rgba(34, 48, 42, 0) 74%),
-    radial-gradient(88% 72% at 100% 54%, #22303f 0%, rgba(34, 48, 63, 0) 74%),
-    radial-gradient(62% 46% at 90% -2%, #292839 0%, rgba(41, 40, 57, 0) 72%),
-    radial-gradient(64% 52% at 50% 52%, #20302f 0%, rgba(32, 48, 47, 0) 74%),
-    #171e26;
+    var(--bg);
 }
 
 /* ---- 珍珠虹彩 Pearlescent Iridescent Mesh Gradient (2026-12-02) ---------
@@ -1982,48 +1898,14 @@ body {
 [data-theme="light"] {
   --bg: #f4f1ed;
   --ambient:
-    radial-gradient(circle, rgba(74, 72, 84, 0.025) 1px, rgba(74, 72, 84, 0) 1.4px) 0 0 / 16px 16px,
-    radial-gradient(55% 40% at 28% 18%, rgba(255, 183, 213, 0.14) 0%, rgba(255, 183, 213, 0) 70%),
-    radial-gradient(50% 38% at 72% 26%, rgba(167, 243, 208, 0.12) 0%, rgba(167, 243, 208, 0) 70%),
-    radial-gradient(60% 45% at 50% 84%, rgba(165, 205, 255, 0.12) 0%, rgba(165, 205, 255, 0) 70%),
-    radial-gradient(48% 36% at 50% 12%, rgba(255, 255, 255, 0.75) 0%, rgba(255, 255, 255, 0) 72%),
-    radial-gradient(115% 58% at 50% -8%, rgba(255, 246, 214, 0.55) 0%, rgba(255, 246, 214, 0) 62%),
-    radial-gradient(95% 72% at 6% 34%, rgba(255, 214, 228, 0.38) 0%, rgba(255, 214, 228, 0) 68%),
-    radial-gradient(68% 52% at 4% 30%, #ffdce8 0%, rgba(255, 220, 232, 0) 72%),
-    radial-gradient(90% 68% at 14% 96%, rgba(255, 238, 186, 0.36) 0%, rgba(255, 238, 186, 0) 68%),
-    radial-gradient(62% 48% at 10% 100%, #ffefc0 0%, rgba(255, 239, 192, 0) 72%),
-    radial-gradient(95% 70% at 44% 34%, rgba(190, 246, 220, 0.34) 0%, rgba(190, 246, 220, 0) 68%),
-    radial-gradient(66% 50% at 42% 30%, #d8f7e6 0%, rgba(216, 247, 230, 0) 72%),
-    radial-gradient(100% 74% at 96% 52%, rgba(191, 219, 254, 0.36) 0%, rgba(191, 219, 254, 0) 68%),
-    radial-gradient(70% 54% at 100% 50%, #cfe4fe 0%, rgba(207, 228, 254, 0) 72%),
-    radial-gradient(80% 55% at 92% 2%, rgba(216, 210, 254, 0.34) 0%, rgba(216, 210, 254, 0) 68%),
-    radial-gradient(55% 40% at 90% -2%, #ddd9fc 0%, rgba(221, 217, 252, 0) 72%),
-    radial-gradient(60% 48% at 50% 55%, rgba(211, 244, 246, 0.5) 0%, rgba(211, 244, 246, 0) 74%),
-    #f4f1ed;
+    var(--bg);
   --call-ambient: var(--ambient);
 }
 [data-theme="dark"],
 [data-theme="night"] {
   --bg: #1a2431;
   --ambient:
-    radial-gradient(circle, rgba(255, 255, 255, 0.025) 1px, rgba(255, 255, 255, 0) 1.4px) 0 0 / 16px 16px,
-    radial-gradient(55% 40% at 28% 18%, rgba(255, 150, 190, 0.1) 0%, rgba(255, 150, 190, 0) 70%),
-    radial-gradient(50% 38% at 72% 26%, rgba(110, 231, 183, 0.09) 0%, rgba(110, 231, 183, 0) 70%),
-    radial-gradient(60% 45% at 50% 84%, rgba(125, 180, 255, 0.1) 0%, rgba(125, 180, 255, 0) 70%),
-    radial-gradient(48% 36% at 50% 12%, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0) 72%),
-    radial-gradient(115% 58% at 50% -8%, rgba(255, 240, 200, 0.07) 0%, rgba(255, 240, 200, 0) 62%),
-    radial-gradient(95% 72% at 6% 34%, rgba(190, 110, 145, 0.2) 0%, rgba(190, 110, 145, 0) 68%),
-    radial-gradient(68% 52% at 4% 30%, #4a3340 0%, rgba(74, 51, 64, 0) 72%),
-    radial-gradient(90% 68% at 14% 96%, rgba(190, 155, 90, 0.16) 0%, rgba(190, 155, 90, 0) 68%),
-    radial-gradient(62% 48% at 10% 100%, #4a4030 0%, rgba(74, 64, 48, 0) 72%),
-    radial-gradient(95% 70% at 44% 34%, rgba(80, 160, 120, 0.18) 0%, rgba(80, 160, 120, 0) 68%),
-    radial-gradient(66% 50% at 42% 30%, #2e4a3a 0%, rgba(46, 74, 58, 0) 72%),
-    radial-gradient(100% 74% at 96% 52%, rgba(90, 135, 190, 0.2) 0%, rgba(90, 135, 190, 0) 68%),
-    radial-gradient(70% 54% at 100% 50%, #2e4258 0%, rgba(46, 66, 88, 0) 72%),
-    radial-gradient(80% 55% at 92% 2%, rgba(130, 115, 200, 0.18) 0%, rgba(130, 115, 200, 0) 68%),
-    radial-gradient(55% 40% at 90% -2%, #3e3a56 0%, rgba(62, 58, 86, 0) 72%),
-    radial-gradient(60% 48% at 50% 55%, rgba(60, 120, 120, 0.22) 0%, rgba(60, 120, 120, 0) 74%),
-    #1a2431;
+    var(--bg);
   --call-ambient: var(--ambient);
 }
 /* ---- 翻译文字颜色 Translation text colours (2026-12-02) ----------------
@@ -2271,12 +2153,7 @@ body {
   --c-sand: #33322b;
   --c-apricot: #342c28;
   --ambient:
-    radial-gradient(130% 55% at 12% -6%, rgba(148, 178, 198, 0.2) 0%, transparent 55%),
-    radial-gradient(90% 50% at 88% 16%, rgba(110, 140, 160, 0.15) 0%, transparent 55%),
-    radial-gradient(150% 65% at 50% 72%, rgba(160, 190, 208, 0.1) 0%, transparent 60%),
-    radial-gradient(110% 55% at 95% 104%, rgba(80, 105, 125, 0.18) 0%, transparent 55%),
-    radial-gradient(100% 45% at 0% 108%, rgba(96, 125, 148, 0.12) 0%, transparent 55%),
-    linear-gradient(158deg, #26343f 0%, #222f3b 42%, #1e2a33 78%, #1b2833 100%);
+    var(--bg);
   --call-ambient: var(--ambient);
 }
 
@@ -2728,3 +2605,227 @@ html canvas {
 [data-generated-space-root]::-webkit-scrollbar {
   display: none;
 }
+
+/* YueLiao 2.0 · porcelain palette. No gradient color fills.
+   Canvas, content and floating chrome have separate paint and depth tokens. */
+:root,
+[data-theme="light"] {
+  --bg: #f1f3f7;
+  --ambient: var(--bg);
+  --surface: #ffffff;
+  --surface-2: #edf1f6;
+  --surface-3: #dce4ee;
+  --text: #18243a;
+  --dim: #475872;
+  --faint: #596980;
+  --pastel-ink-dim: var(--dim);
+  --accent: #145ab2;
+  --accent-pressed: #104986;
+  --accent-soft: #dbe9fb;
+  --red: #b02532;
+  --border: #d5deea;
+  --hairline: #e3e9f2;
+  --yl-glass: #ffffffc2;
+  --yl-glass-strong: #ffffffed;
+  --yl-rim: #ffffff;
+  --yl-outline: #55729b2e;
+  --yl-shadow: #20385525;
+  --yl-action: #19273e;
+  --yl-action-text: #ffffff;
+  --yl-focus: #145ab2;
+  --yl-tile: #e4edfa;
+  --yl-alert-tile: #fce9eb;
+  --bubble-me: #245a9e;
+  --bubble-them: #ffffff;
+  --chat-bg: #f5f7fa;
+}
+[data-theme="dark"], [data-theme="night"] {
+  --bg: #171e2b;
+  --ambient: var(--bg);
+  --surface: #202b3c;
+  --surface-2: #293649;
+  --surface-3: #34455f;
+  --text: #f1f5fa;
+  --dim: #bdcce0;
+  --faint: #aabbd2;
+  --pastel-ink-dim: var(--dim);
+  --accent: #9ac8ff;
+  --accent-soft: #304867;
+  --red: #ffacb2;
+  --border: #3a4c67;
+  --hairline: #344258;
+  --yl-glass: #243146dd;
+  --yl-glass-strong: #253249f5;
+  --yl-rim: #d7e6ff4d;
+  --yl-outline: #a6c5f35a;
+  --yl-shadow: #03091180;
+  --yl-action: #bddeff;
+  --yl-action-text: #142239;
+  --yl-focus: #b6d9ff;
+  --yl-tile: #334966;
+  --yl-alert-tile: #532e3a;
+  --bubble-me: #245a9e;
+  --bubble-them: #223147;
+  --chat-bg: #161f2e;
+}
+[data-theme="night"] {
+  --bg: #101624;
+  --surface: #1a2435;
+  --chat-bg: #111a28;
+  --yl-glass: #202b40df;
+}
+[data-theme] {
+  --glass-bg: var(--yl-glass);
+  --glass-bg-strong: var(--yl-glass-strong);
+  --yl-card-shadow: 0 1px 2px #2038550d, 0 7px 18px -11px var(--yl-shadow);
+  --yl-hover-shadow: inset 0 1px 0 var(--yl-rim), inset 0 0 0 1px var(--yl-outline),
+    0 4px 9px -5px var(--yl-shadow), 0 12px 24px -10px var(--yl-shadow);
+  --yl-motion: cubic-bezier(.22, 1, .36, 1);
+  --yl-retry: var(--yl-action);
+}
+[data-theme] .vt-card:not(.tint-lavender, .tint-sand, .tint-apricot, .tint-pink, .lg-glass) {
+  background: var(--surface);
+  border-color: var(--hairline);
+  box-shadow: var(--yl-card-shadow);
+}
+[data-theme] .btn-gloss,
+[data-theme] .btn-gloss:active {
+  background: var(--yl-action);
+  color: var(--yl-action-text);
+  border-color: transparent;
+  box-shadow: 0 6px 13px -8px var(--yl-shadow);
+}
+[data-theme] .vt-tabbar .lg-glass.lg-tab-bar-glass,
+[data-theme] .vt-dialog.lg-glass.glisse-surface,
+[data-theme] .glass-bar {
+  background: var(--yl-glass-strong);
+  box-shadow: var(--yl-hover-shadow);
+  -webkit-backdrop-filter: blur(14px) saturate(1.18);
+  backdrop-filter: blur(14px) saturate(1.18);
+}
+[data-theme] .vt-tabbar .lg-glass.lg-tab-bar-glass {
+  background: var(--yl-glass);
+}
+[data-theme] .vt-tabbar .lg-tab-bar {
+  --lg-tab-selected: var(--accent);
+  --lg-tab-selection: var(--accent-soft);
+  --lg-tab-width: clamp(62px, calc((100vw - 61px) / 4), 88px);
+}
+[data-theme] .vt-tabbar .lg-glass.lg-tab-lens {
+  background-color: var(--accent-soft);
+  background-image: none;
+}
+[data-theme] .vt-well {
+  border-color: var(--border);
+}
+[data-theme] :where(button, [role="button"], [role="tab"], input, textarea, select, summary):focus-visible {
+  outline: 2px solid var(--yl-focus);
+  outline-offset: 2px;
+}
+[data-theme] .yl-page-heading h1 {
+  font-size: clamp(26px, 7.2vw, 31px);
+  line-height: 1.25;
+  letter-spacing: -.02em;
+}
+[data-theme] .yl-state {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--hairline);
+  border-radius: 24px;
+  box-shadow: var(--yl-card-shadow);
+  padding: clamp(1.35rem, 6vw, 2.5rem);
+}
+[data-theme] .yl-state-icon {
+  background: var(--yl-tile);
+  color: var(--accent);
+  border-radius: 19px;
+}
+[data-theme] .yl-state-error .yl-state-icon {
+  background: var(--yl-alert-tile);
+  color: var(--red);
+}
+[data-theme] .yl-state h2 {
+  text-wrap: balance;
+  margin-inline: auto;
+}
+[data-theme] .yl-state p {
+  max-inline-size: 36ch;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+[data-theme] .yl-empty-action {
+  min-block-size: 44px;
+  color: var(--accent);
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  padding-inline: 1rem;
+}
+[data-theme] .yl-status-note {
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.55;
+}
+[data-theme] .yl-status-note button {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: .18em;
+  min-block-size: 44px;
+}
+[data-theme] .yl-settings-disclosure {
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--hairline);
+}
+[data-theme] .yl-settings-disclosure summary {
+  min-block-size: 48px;
+  cursor: pointer;
+}
+:lang(zh) { line-break: strict; }
+:lang(vi) { line-break: auto; }
+@media (hover: hover) and (pointer: fine) {
+  [data-theme] .yl-empty-action:hover,
+  [data-theme] .yl-settings-disclosure summary:hover {
+    background: var(--surface-2);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-theme] .lg-press:not(:disabled, [aria-disabled="true"]) {
+    transition: transform 200ms var(--yl-motion);
+  }
+  [data-theme] .lg-press:not(:disabled, [aria-disabled="true"]):active {
+    transform: scale(.98);
+    filter: none;
+    transition-duration: 80ms;
+  }
+  .vt-tab-from-left, .vt-tab-from-right { animation-duration: 215ms; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vt-tab-from-left, .vt-tab-from-right, .vt-chat-rise, .vt-msg-in,
+  .vt-profile-card-in, .vt-profile-card-out, .vt-skeleton,
+  .vt-aha-in, .vt-aha-line, .vt-aha-twinkle, .vt-aha-halo {
+    animation: none;
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  [data-theme] .vt-tabbar .lg-glass.lg-tab-bar-glass,
+  [data-theme] .vt-dialog.lg-glass.glisse-surface,
+  [data-theme] .glass-bar { background-color: var(--surface); }
+}
+
+/* Accent ink and filled action labels need different contrast pairs. */
+[data-theme="light"] {
+  --yl-on-accent: #fff;
+  --yl-on-danger: #fff;
+  --yl-on-green: #082a18;
+  --orange: #8e4c09;
+}
+[data-theme="dark"], [data-theme="night"] {
+  --yl-on-accent: #142239;
+  --yl-on-danger: #351018;
+  --yl-on-green: #082a18;
+  --orange: #fac27e;
+}
+[data-theme] [class~="bg-[var(--accent)]"].text-white { color: var(--yl-on-accent); }
+[data-theme] [class~="bg-[var(--red)]"].text-white { color: var(--yl-on-danger); }
+[data-theme] [class~="bg-[var(--green)]"].text-white { color: var(--yl-on-green); }
