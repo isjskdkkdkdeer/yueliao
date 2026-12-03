@@ -51,6 +51,15 @@ export function rectOrigin(el: Element | null | undefined): MorphOrigin | undefi
   return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, size: r.width };
 }
 
+function RefreshNotice({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="yl-status-note mx-4 flex flex-wrap items-center justify-between gap-x-2">
+      <span role="status">暂时无法刷新，仍显示上次载入的内容。</span>
+      <button type="button" onClick={onRetry} className="px-1.5">重试</button>
+    </div>
+  );
+}
+
 function PageHeader({
   title,
   children,
@@ -60,7 +69,7 @@ function PageHeader({
 }) {
   return (
     <header className="pt-safe shrink-0">
-      <div className="flex items-end justify-between px-4 pt-4 pb-3">
+      <div className="yl-page-heading flex items-center justify-between gap-3 px-4 pt-4 pb-3">
         <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">{title}</h1>
         <div className="flex items-center gap-2 pb-1">{children}</div>
       </div>
@@ -845,11 +854,12 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         {/* The list below carries no key switch on search focus:
             remounting it threw away the scroll position; the FLIP
             hook already animates rows between filtered places. */}
+        {contacts.isError && contacts.data ? <RefreshNotice onRetry={() => void contacts.refetch()} /> : null}
         {contacts.isPending ? (
           <SkeletonRows />
-        ) : contacts.isError ? (
+        ) : contacts.isError && !contacts.data ? (
           <ErrorState
-            message={contacts.error instanceof Error ? contacts.error.message : "请检查网络后重试"}
+            message="暂时无法读取联系人。请检查网络后重试。"
             onRetry={() => contacts.refetch()}
           />
         ) : filtered.length === 0 ? (
@@ -858,6 +868,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
               icon={I.search(32)}
               title="没有找到联系人"
               hint={`没有与“${query}”匹配的联系人，换个关键词试试。`}
+            action={<button type="button" className="yl-empty-action lg-press" onClick={() => setQuery("")}>清除关键词</button>}
             />
           ) : (
             <EmptyState
@@ -945,7 +956,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
             ))}
           </ul>
         )}
-        {filtered.length > 0 && !contacts.isPending && !contacts.isError ? (
+        {filtered.length > 0 && !contacts.isPending ? (
           <p className="pt-4 text-center text-xs text-[var(--faint)]">
             {query ? `找到 ${filtered.length} 位联系人` : `共 ${filtered.length} 位联系人`}
           </p>
@@ -1052,6 +1063,10 @@ export function CallsPage({ nav }: { nav: Nav }) {
                 nav.notify("联系人加载中，请稍候");
                 return;
               }
+              if (contacts.isError && !contacts.data) {
+                setPickerOpen(true);
+                return;
+              }
               if ((contacts.data?.contacts.length ?? 0) === 0) {
                 nav.notify("先添加一位联系人，再发起通话");
                 nav.goContacts();
@@ -1078,11 +1093,12 @@ export function CallsPage({ nav }: { nav: Nav }) {
           </button>
         </div>
 
+        {calls.isError && calls.data ? <RefreshNotice onRetry={() => void calls.refetch()} /> : null}
         {calls.isPending ? (
           <SkeletonRows />
-        ) : calls.isError ? (
+        ) : calls.isError && !calls.data ? (
           <ErrorState
-            message={calls.error instanceof Error ? calls.error.message : "请检查网络后重试"}
+            message="暂时无法读取通话记录。请检查网络后重试。"
             onRetry={() => calls.refetch()}
           />
         ) : rows.length === 0 ? (
@@ -1119,7 +1135,7 @@ export function CallsPage({ nav }: { nav: Nav }) {
       <Sheet open={pickerOpen} onClose={() => setPickerOpen(false)} title="选择联系人">
         {contacts.isPending ? (
           <SkeletonBareRows />
-        ) : contacts.isError ? (
+        ) : contacts.isError && !contacts.data ? (
           <SheetErrorState
             message="联系人加载失败：名单还在，只是暂时读不到，请检查网络后重试。"
             onRetry={() => void contacts.refetch()}
@@ -1318,9 +1334,10 @@ export function TranslationHistorySheet({
     <>
     <Sheet open={open} onClose={onClose} title="翻译历史">
       <div className="pb-4">
+        {history.isError && history.data ? <RefreshNotice onRetry={() => void history.refetch()} /> : null}
         {history.isPending ? (
           <SkeletonCards />
-        ) : history.isError ? (
+        ) : history.isError && !history.data ? (
           <SheetErrorState
             message="翻译记录加载失败：记录还在，只是暂时读不到，请检查网络后重试。"
             onRetry={() => void history.refetch()}
@@ -1334,8 +1351,8 @@ export function TranslationHistorySheet({
             <ul className="flex flex-col gap-2.5">
               {rows.map((t) => (
                 <li key={t.id} className="rounded-2xl bg-[var(--surface-2)] px-3.5 py-3">
-                  <p className="text-base font-medium text-[var(--tr-orig)]">{t.source_text}</p>
-                  <p className="mt-1 text-base text-[var(--tr-text)]">{t.translated_text}</p>
+                  <p lang={t.from_lang} className="text-base font-medium [overflow-wrap:anywhere] text-[var(--tr-orig)]">{t.source_text}</p>
+                  <p lang={t.to_lang} className="mt-1 text-base [overflow-wrap:anywhere] text-[var(--tr-text)]">{t.translated_text}</p>
                   <div className="mt-1.5 flex items-center justify-between gap-2">
                     <span className="min-w-0 truncate text-xs whitespace-nowrap text-[var(--faint)]">
                       {t.from_lang === "zh" ? "中文 → 越南语" : "越南语 → 中文"} · {fmtDayTime(t.created_at)}
@@ -1465,6 +1482,10 @@ export function ChatsPage({ nav }: { nav: Nav }) {
               nav.notify("联系人加载中，请稍候");
               return;
             }
+            if (contacts.isError && !contacts.data) {
+              setPickerOpen(true);
+              return;
+            }
             if ((contacts.data?.contacts.length ?? 0) === 0) {
               nav.notify("先添加一位联系人，再开始聊天");
               nav.goContacts();
@@ -1551,11 +1572,12 @@ export function ChatsPage({ nav }: { nav: Nav }) {
         </div>
         ) : null}
 
+        {convs.isError && convs.data ? <RefreshNotice onRetry={() => void convs.refetch()} /> : null}
         {convs.isPending ? (
           <SkeletonRows />
-        ) : convs.isError ? (
+        ) : convs.isError && !convs.data ? (
           <ErrorState
-            message={convs.error instanceof Error ? convs.error.message : "请检查网络后重试"}
+            message="暂时无法读取会话。请检查网络后重试。"
             onRetry={() => convs.refetch()}
           />
         ) : rows.length === 0 ? (
@@ -1569,6 +1591,10 @@ export function ChatsPage({ nav }: { nav: Nav }) {
                 onClick={() => {
                   if (contacts.isPending) {
                     nav.notify("联系人加载中，请稍候");
+                    return;
+                  }
+                  if (contacts.isError && !contacts.data) {
+                    setPickerOpen(true);
                     return;
                   }
                   if ((contacts.data?.contacts.length ?? 0) === 0) {
@@ -1588,6 +1614,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
             icon={I.search(32)}
             title="没有找到会话"
             hint={`没有与“${query}”匹配的会话，换个关键词试试。`}
+            action={<button type="button" className="yl-empty-action lg-press" onClick={() => setQuery("")}>清除关键词</button>}
           />
         ) : (
           <ul ref={flipRef} className="vt-card mx-4 mt-2 overflow-hidden rounded-[20px] bg-[var(--surface)]">
@@ -1628,7 +1655,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
             ))}
           </ul>
         )}
-        {filtered.length > 0 && !convs.isPending && !convs.isError ? (
+        {filtered.length > 0 && !convs.isPending ? (
           <p className="pt-4 text-center text-xs text-[var(--faint)]">
             {query ? `找到 ${filtered.length} 个会话` : `共 ${filtered.length} 个会话`}
           </p>
@@ -1638,7 +1665,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
       <Sheet open={pickerOpen} onClose={() => setPickerOpen(false)} title="选择联系人">
         {contacts.isPending ? (
           <SkeletonBareRows />
-        ) : contacts.isError ? (
+        ) : contacts.isError && !contacts.data ? (
           <SheetErrorState
             message="联系人加载失败：名单还在，只是暂时读不到，请检查网络后重试。"
             onRetry={() => void contacts.refetch()}
