@@ -5,6 +5,7 @@ import { actionFields } from "./fields.generated";
 import type { Actions } from "../../server/src/actions";
 import { Button as GlisseButton, Glass, Switch as GlisseSwitch } from "glisse";
 import { api } from "./api";
+import { t } from "./i18n";
 import { ahaClaim } from "./aha";
 import {
   MIC_AUDIO_CAPTURE_DEFAULTS,
@@ -224,11 +225,11 @@ export function CallScreen({
       : { zh: h.translation, vi: h.original };
   const buildTxt = () => {
     const lines = [
-      `越聊通话对照稿 · ${contact.name} · ${new Date().toLocaleString("zh-CN", { hour12: false })}`,
+      t("越聊通话对照稿 · {contact_name} · {datetime}", { contact_name: contact.name, datetime: new Date().toLocaleString("zh-CN", { hour12: false }) }),
       "",
       ...capHistoryRef.current.map((h) => {
         const { zh, vi } = zhViOf(h);
-        return `[${fmtClock(h.atSec)}] ${h.who === "me" ? "我" : contact.name}：${zh} | ${vi}${h.corrected ? "（已更正）" : ""}`;
+        return t("[{time}] {who}：{zh} | {vi}{corrected}", { time: fmtClock(h.atSec), who: h.who === "me" ? t("我") : contact.name, zh, vi, corrected: h.corrected ? t("（已更正）") : "" });
       }),
     ];
     return lines.join("\n");
@@ -341,7 +342,7 @@ export function CallScreen({
     } catch {
       setAiMsgs((m) => [
         ...m,
-        { role: "assistant", content: "助手暂时不可用：服务没有回应，请检查网络后重试。" },
+        { role: "assistant", content: t("助手暂时不可用：服务没有回应，请检查网络后重试。") },
       ]);
     }
     setAiBusy(false);
@@ -1042,7 +1043,7 @@ export function CallScreen({
   const liveLines = (original: string, translation: string, from: "zh" | "vi") =>
     translation
       ? captionFor(original, translation, from)
-      : { main: original, sub: "翻译中…" };
+      : { main: original, sub: t("翻译中…") };
 
   // Throttle / dedupe / ordering state for caption translations.
   // Requests never queue behind each other: a newer interim fires
@@ -1189,8 +1190,8 @@ export function CallScreen({
         if (capId != null) {
           updateCaption(capId, {
             ...(from === "vi"
-              ? { main: text, sub: "翻译失败，检查网络后重试" }
-              : { main: "翻译失败，检查网络后重试", sub: text }),
+              ? { main: text, sub: t("翻译失败，检查网络后重试") }
+              : { main: t("翻译失败，检查网络后重试"), sub: text }),
             provisional: false,
             pending: false,
           });
@@ -1441,12 +1442,12 @@ export function CallScreen({
       /NET_UNREACHABLE|could not establish signal connection|failed to fetch|server was not reachable|network|websocket|timed out|timeout/i.test(msg);
     const classifyError = (msg: string): string => {
       if (/AUTH_REJECTED|401|403|unauthorized|forbidden|invalid token|api key|secret/i.test(msg))
-        return "通话服务鉴权失败：服务配置异常，请联系管理员处理。";
+        return t("通话服务鉴权失败：服务配置异常，请联系管理员处理。");
       if (/quota|limit|exceed|402/i.test(msg))
-        return "通话服务额度可能已用完：请联系管理员处理，或等额度恢复后再试。";
+        return t("通话服务额度可能已用完：请联系管理员处理，或等额度恢复后再试。");
       if (/NET_UNREACHABLE|could not establish signal connection|failed to fetch|server was not reachable|network|websocket|timed out/i.test(msg))
-        return "无法连接通话服务器：当前网络访问不到通话服务，请求在到达服务器前就失败了。常见原因是代理 / VPN 拦截，或当前网络有限制——请关闭代理 / VPN，或切换 Wi-Fi / 移动网络后，点「重新连接」再试。";
-      return `连接通话服务失败：${msg || "请检查网络后重试"}`;
+        return t("无法连接通话服务器：当前网络访问不到通话服务，请求在到达服务器前就失败了。常见原因是代理 / VPN 拦截，或当前网络有限制——请关闭代理 / VPN，或切换 Wi-Fi / 移动网络后，点「重新连接」再试。");
+      return t("连接通话服务失败：{msg}", { msg: msg || t("请检查网络后重试") });
     };
     async function connect() {
       setLkState("token");
@@ -1462,7 +1463,7 @@ export function CallScreen({
         if (cancelled) return;
         if (!res.configured || !res.token) {
           setLkState("error");
-          setLkError(res.message || "通话服务未就绪，请联系管理员配置");
+          setLkError(res.message || t("通话服务未就绪，请联系管理员配置"));
           return;
         }
         // The room name stays an internal routing detail — the
@@ -1621,7 +1622,7 @@ export function CallScreen({
           }
         });
         room.on(RoomEvent.Reconnecting, () => {
-          if (!cancelled) setLkError("网络波动，正在重连 LiveKit…");
+          if (!cancelled) setLkError(t("网络波动，正在重连 LiveKit…"));
         });
         room.on(RoomEvent.Reconnected, () => {
           if (!cancelled) {
@@ -1634,7 +1635,7 @@ export function CallScreen({
         room.on(RoomEvent.Disconnected, () => {
           if (!cancelled) {
             setLkState("disconnected");
-            setLkError("连接已断开。若是对方挂断，通话已结束；若反复断开，请检查网络或 LiveKit 免费额度是否用完。");
+            setLkError(t("连接已断开。若是对方挂断，通话已结束；若反复断开，请检查网络或 LiveKit 免费额度是否用完。"));
           }
         });
         setLkState("connecting");
@@ -1661,7 +1662,7 @@ export function CallScreen({
           const isPerm = /permission|notallowed|denied|notfound|device/i.test(msg) || (permErr instanceof Error && (permErr.name === "NotAllowedError" || permErr.name === "NotFoundError"));
           if (isPerm) {
             if (kind === "video") setCam("denied");
-            setLkError("摄像头/麦克风权限被拒或设备不可用：请在浏览器设置里允许本站使用摄像头与麦克风后重试。已进房，但本地音视频未发布。");
+            setLkError(t("摄像头/麦克风权限被拒或设备不可用：请在浏览器设置里允许本站使用摄像头与麦克风后重试。已进房，但本地音视频未发布。"));
             // Still in the room (can receive) — fall through to waiting.
           } else {
             throw permErr;
@@ -1705,7 +1706,7 @@ export function CallScreen({
           void dead.disconnect();
         }
         if (!wasConnected && isReachFailure(msg) && attempt < MAX_ATTEMPTS) {
-          setLkError(`连接未成功，正在自动重试（第 ${attempt + 1} 次）…`);
+          setLkError(t("连接未成功，正在自动重试（第 {attempt} 次）…", { attempt: attempt + 1 }));
           await new Promise((r) => setTimeout(r, attempt === 1 ? 700 : 1600));
           if (cancelled) return;
           continue;
@@ -2175,7 +2176,7 @@ export function CallScreen({
       void roomRef.current.localParticipant
         .setMicrophoneEnabled(!next, MIC_AUDIO_CAPTURE_DEFAULTS)
         .catch(() => {
-          setLkError("静音切换失败，请检查麦克风权限后重试");
+          setLkError(t("静音切换失败，请检查麦克风权限后重试"));
         });
     } else {
       streamRef.current?.getAudioTracks().forEach((t) => (t.enabled = !next));
@@ -2200,7 +2201,7 @@ export function CallScreen({
         })
         .catch(() => {
           setCam("denied");
-          setLkError("摄像头开关失败：权限被拒或设备不可用，请允许摄像头后重试");
+          setLkError(t("摄像头开关失败：权限被拒或设备不可用，请允许摄像头后重试"));
         });
       vibrate(6);
       return;
@@ -2278,8 +2279,8 @@ export function CallScreen({
       qc.invalidateQueries({ queryKey: ["translations"] });
     },
     onError: (_err, vars) => {
-      updateCaption(vars.capId, { sub: "翻译失败，请检查网络后重试", pending: false });
-      setSubError("字幕生成失败，请检查网络后重试");
+      updateCaption(vars.capId, { sub: t("翻译失败，请检查网络后重试"), pending: false });
+      setSubError(t("字幕生成失败，请检查网络后重试"));
     },
   });
 
@@ -2319,9 +2320,9 @@ export function CallScreen({
     const known = [ls, rs].filter((s) => s > 0);
     if (known.length === 0) return "";
     const worst = Math.min(...known);
-    const tier = worst >= 3 ? "良好" : worst === 2 ? "一般" : "较差";
+    const tier = t(worst >= 3 ? "良好" : worst === 2 ? "一般" : "较差");
     const remoteWorst = rs > 0 && rs === worst && worst < 3;
-    return `${remoteWorst ? "对方网络" : "网络"}${tier}`;
+    return t("{network}{tier}", { network: remoteWorst ? `${t("对方")}${t("网络")}` : t("网络"), tier });
   })();
 
   const myName = settings?.profile_name?.trim() ? settings.profile_name : "我";
@@ -2406,7 +2407,7 @@ export function CallScreen({
           ref={mainVideoRef}
           autoPlay
           playsInline
-          aria-label={swapped ? "我的画面（大屏）" : `${contact.name} 的远端画面`}
+          aria-label={swapped ? t("我的画面（大屏）") : t("{contact_name} 的远端画面", { contact_name: contact.name })}
           className={`absolute inset-0 h-full w-full object-cover ${mainHasVideo ? "" : "hidden"}`}
           style={swapped && facing === "user" ? { transform: "scaleX(-1)" } : undefined}
         />
@@ -2420,19 +2421,19 @@ export function CallScreen({
             <span className={`h-1.5 w-1.5 rounded-full ${configured && (lkState === "connected" || lkState === "waiting") ? "bg-[var(--green)]" : "bg-[var(--orange)]"}`} />
             {configured
               ? lkState === "connected"
-                ? "真通话 · 已接通"
+                ? t("真通话 · 已接通")
                 : lkState === "waiting"
-                  ? "真通话 · 等待对方"
+                  ? t("真通话 · 等待对方")
                   : lkState === "error" || lkState === "disconnected"
-                    ? "通话连接异常"
-                    : "通话连接中…"
-              : "演示通话"}
+                    ? t("通话连接异常")
+                    : t("通话连接中…")
+              : t("演示通话")}
           </Glass>
           </span>
           <span className="flex items-center gap-2">
             <span className={chromeFade}>
               <Glass variant="clear" className="glisse-surface call-adapt rounded-full px-3 py-1.5 text-xs font-medium text-white/90">
-                {kind === "video" ? "视频通话" : "语音通话"}
+                {kind === "video" ? t("视频通话") : t("语音通话")}
               </Glass>
             </span>
             {/* Lock key: the ONE control that never fades. Locked,
@@ -2441,7 +2442,7 @@ export function CallScreen({
                 lock again restores them. */}
             <button
               type="button"
-              aria-label={locked ? "解锁通话控制" : "锁定通话控制"}
+              aria-label={locked ? t("解锁通话控制") : t("锁定通话控制")}
               aria-pressed={locked}
               onClick={() => {
                 vibrate(6);
@@ -2457,7 +2458,7 @@ export function CallScreen({
         {!configured ? (
           <div className={`call-banner-bg mx-4 mt-2.5 rounded-[18px] bg-white/10 px-4 py-3 backdrop-blur-md ${chromeFade}`}>
             <p className="call-adapt text-sm leading-relaxed text-white/90">
-              通话服务未就绪，请联系管理员配置。当前为本地演示：对方画面与声音不会传输。
+              {t("通话服务未就绪，请联系管理员配置。当前为本地演示：对方画面与声音不会传输。")}
             </p>
           </div>
         ) : null}
@@ -2467,10 +2468,10 @@ export function CallScreen({
             {lkState === "error" || lkState === "disconnected" ? (
               <span className="mt-2 flex gap-2">
                 <button type="button" onClick={() => { setLkError(""); setLkAttempt((n) => n + 1); }} className="rounded-full bg-white px-4 py-2 text-sm font-semibold text-black">
-                  重新连接
+                  {t("重新连接")}
                 </button>
                 <button type="button" onClick={() => setDiagOpen(true)} className="rounded-full bg-white/20 px-4 py-2 text-sm font-semibold text-white">
-                  网络诊断
+                  {t("网络诊断")}
                 </button>
               </span>
             ) : null}
@@ -2494,69 +2495,69 @@ export function CallScreen({
           </>
         ) : (
           <div ref={stageAvRef} className={`absolute bottom-3 left-4 rounded-full bg-black/45 px-3.5 py-1.5 text-sm font-medium text-white backdrop-blur-md ${chromeFade}`}>
-            {swapped ? `${myName} · 本地画面` : `${contact.name} · 远端画面`}
+            {swapped ? t("{name} · 本地画面", { name: myName }) : t("{contact_name} · 远端画面", { contact_name: contact.name })}
           </div>
         )}
         <p className={`${mainHasVideo ? "" : "call-adapt-dim"} mt-1.5 flex items-center gap-2 text-base tabular-nums text-white/70 ${mainHasVideo ? `absolute top-3 left-4 rounded-full bg-black/45 px-3 py-1 backdrop-blur-md ${chromeFade}` : ""}`}>
           {declinedByPeer ? (
             <>
               <span className="inline-block h-2 w-2 rounded-full bg-[var(--red)]" />
-              对方已拒绝
+              {t("对方已拒绝")}
             </>
           ) : configured ? (
             lkState === "token" || lkState === "connecting" || lkState === "idle" ? (
               <>
                 <span className="vt-blink inline-block h-2 w-2 rounded-full bg-[var(--green)]" />
-                正在连接通话服务…
+                {t("正在连接通话服务…")}
               </>
             ) : lkState === "waiting" ? (
               peerLeft ? (
                 <>
                   <span className="inline-block h-2 w-2 rounded-full bg-[var(--faint)]" />
-                  对方已离开 · 本次通话 {fmtClock(seconds)}
+                  {t("对方已离开 · 本次通话 {duration}", { duration: fmtClock(seconds) })}
                 </>
               ) : (
                 <>
                   <span className="vt-blink inline-block h-2 w-2 rounded-full bg-[var(--orange)]" />
-                  等待对方加入 · 请对方在联系人里拨打你
+                  {t("等待对方加入 · 请对方在联系人里拨打你")}
                 </>
               )
             ) : lkState === "error" || lkState === "disconnected" ? (
-              <>连接异常 · 见上方提示</>
+              <>{t("连接异常 · 见上方提示")}</>
             ) : phase === "connecting" ? (
               <>
                 <span className="vt-blink inline-block h-2 w-2 rounded-full bg-[var(--green)]" />
-                正在接通…
+                {t("正在接通…")}
               </>
             ) : (
               <>
-                通话中 · {fmtClock(seconds)}
+                {t("通话中 · {duration}", { duration: fmtClock(seconds) })}
                 {netText ? <> · {netText}</> : null}
               </>
             )
           ) : phase === "connecting" ? (
             <>
               <span className="vt-blink inline-block h-2 w-2 rounded-full bg-[var(--green)]" />
-              正在接通…
+              {t("正在接通…")}
             </>
           ) : (
             /* Demo mode never connects anyone: the line says so
                instead of running a fake 通话中 timer. */
-            <>演示通话 · 对方未接入</>
+            <>{t("演示通话 · 对方未接入")}</>
           )}
         </p>
         {configured && hasRemote && lkState === "connected" && kind === "voice" ? (
-          <p className="call-adapt-dim mt-2 text-sm text-white/60">对方已加入 · 语音已接通</p>
+          <p className="call-adapt-dim mt-2 text-sm text-white/60">{t("对方已加入 · 语音已接通")}</p>
         ) : null}
         {configured && lkState === "waiting" && !peerLeft ? (
           /* Waiting state, stated plainly: recognition has not
              started and no caption can appear until the peer is
              actually in the room. */
-          <p className="call-adapt-dim mt-2 text-sm text-white/60">对方加入后开始显示字幕</p>
+          <p className="call-adapt-dim mt-2 text-sm text-white/60">{t("对方加入后开始显示字幕")}</p>
         ) : null}
         {kind === "video" && cam === "denied" ? (
           <p className="call-adapt-dim mt-3 text-center text-sm whitespace-nowrap text-white/55">
-            摄像头未授权，本地预览不可用
+            {t("摄像头未授权，本地预览不可用")}
           </p>
         ) : null}
 
@@ -2575,7 +2576,7 @@ export function CallScreen({
           ref={pipBoxRef}
           data-chrome
           role="button"
-          aria-label={swapped ? "切换画面：把对方画面放大到大屏" : "切换画面：把我的画面放大到大屏"}
+          aria-label={swapped ? t("切换画面：把对方画面放大到大屏") : t("切换画面：把我的画面放大到大屏")}
           onClick={() => {
             setSwapped((v) => !v);
             vibrate(6);
@@ -2606,17 +2607,17 @@ export function CallScreen({
               <Avatar name={swapped ? contact.name : myName} size={44} fontSize={18} />
               <span className="text-xs">
                 {swapped
-                  ? "等待对方画面"
+                  ? t("等待对方画面")
                   : cam === "pending"
-                    ? "开启摄像头…"
+                    ? t("开启摄像头…")
                     : cam === "denied"
-                      ? "摄像头未授权"
-                      : "摄像头关"}
+                      ? t("摄像头未授权")
+                      : t("摄像头关")}
               </span>
             </div>
           ) : null}
           <span className="absolute bottom-1.5 left-1.5 max-w-[72px] truncate rounded-full bg-black/50 px-2 py-0.5 text-xs font-medium text-white backdrop-blur-sm">
-            {swapped ? contact.name : "我"}
+            {swapped ? contact.name : t("我")}
           </span>
           <span aria-hidden="true" className="absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm">
             {I.pip(13)}
@@ -2656,10 +2657,10 @@ export function CallScreen({
               }
             >
               {I.captions(16)}
-              实时翻译
+              {t("实时翻译")}
               <GlisseSwitch
                 checked={liveOn}
-                aria-label="实时翻译"
+                aria-label={t("实时翻译")}
                 onCheckedChange={(v) => {
                   vibrate(6);
                   setLiveOn(v);
@@ -2670,27 +2671,27 @@ export function CallScreen({
           <p aria-live="polite" className="call-adapt-dim min-w-0 flex-1 text-xs leading-relaxed text-white/75" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>
             {!liveOn
               ? useDeepgram
-                ? "打开后说话自动出双语字幕，对方也能看到"
+                ? t("打开后说话自动出双语字幕，对方也能看到")
                 : srSupported
-                  ? "打开后说话自动出双语字幕，对方也能看到"
-                  : "语音识别不可用（浏览器不支持、服务端识别未配置），可用下方打字字幕"
+                  ? t("打开后说话自动出双语字幕，对方也能看到")
+                  : t("语音识别不可用（浏览器不支持、服务端识别未配置），可用下方打字字幕")
               : !peerJoined
                 ? configured
-                  ? "对方加入后开始显示字幕"
-                  : "对方未接入，暂不生成字幕（可用下方打字）"
+                  ? t("对方加入后开始显示字幕")
+                  : t("对方未接入，暂不生成字幕（可用下方打字）")
                 : recogStatus === "listening"
-                ? "正在听…"
+                ? t("正在听…")
                 : recogStatus === "translating"
-                  ? "翻译中…"
+                  ? t("翻译中…")
                   : recogStatus === "done"
-                    ? "已同步 · 对方也能看到"
+                    ? t("已同步 · 对方也能看到")
                     : recogStatus === "unsupported"
-                      ? "识别不可用：此浏览器不支持语音识别，请用下方打字生成字幕"
+                      ? t("识别不可用：此浏览器不支持语音识别，请用下方打字生成字幕")
                       : recogStatus === "denied"
-                        ? "识别不可用：麦克风权限被拒，请允许麦克风后重开开关"
+                        ? t("识别不可用：麦克风权限被拒，请允许麦克风后重开开关")
                         : recogStatus === "error"
-                          ? "识别不可用：麦克风不可用，请用下方打字生成字幕"
-                          : "正在听…"}
+                          ? t("识别不可用：麦克风不可用，请用下方打字生成字幕")
+                          : t("正在听…")}
           </p>
         </div>
         {/* Translated-voice switch (task 07): same pill pattern
@@ -2720,27 +2721,27 @@ export function CallScreen({
               }
             >
               {I.volume(16)}
-              译声
+              {t("译声")}
               {ttsAvailable ? (
                 <GlisseSwitch
                   checked={ttsOn}
-                  aria-label="译声"
+                  aria-label={t("译声")}
                   onCheckedChange={(v) => {
                     vibrate(6);
                     setTtsOn(v);
                   }}
                 />
               ) : (
-                <span className="text-xs text-white/60">不可用</span>
+                <span className="text-xs text-white/60">{t("不可用")}</span>
               )}
             </Glass>
           </div>
           <p aria-live="polite" className="call-adapt-dim min-w-0 flex-1 text-xs leading-relaxed text-white/75" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>
             {!ttsAvailable
-              ? `本机没有可用的${myLang === "zh" ? "中文" : "越南语"}系统语音，译声不可用`
+              ? t("本机没有可用的{lang}系统语音，译声不可用", { lang: t(myLang === "zh" ? "中文" : "越南语") })
               : ttsOn
-                ? "译声已开：双方各在本机听到对方话的译声（系统语音本地合成）"
-                : `打开后，译文用系统语音读出：对方听到${myLang === "zh" ? "越南语" : "中文"}，我听到${myLang === "zh" ? "中文" : "越南语"}`}
+                ? t("译声已开：双方各在本机听到对方话的译声（系统语音本地合成）")
+                : t("打开后，译文用系统语音读出：对方听到{peerLang}，我听到{myLang}", { peerLang: t(myLang === "zh" ? "越南语" : "中文"), myLang: t(myLang === "zh" ? "中文" : "越南语") })}
           </p>
         </div>
         {/* STT channel honesty line: which recogniser is actually
@@ -2753,19 +2754,19 @@ export function CallScreen({
         <p className={`call-adapt-dim mb-2 text-xs text-white/55 ${chromeFade}`} style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>
           {useDeepgram
             ? dgConfigured && gqConfigured
-              ? "识别通道：Deepgram Nova-3（服务端主通道 · Groq 备用）"
+              ? t("识别通道：Deepgram Nova-3（服务端主通道 · Groq 备用）")
               : dgConfigured
-                ? "识别通道：Deepgram Nova-3（服务端）"
-                : "识别通道：Groq Whisper（服务端）"
+                ? t("识别通道：Deepgram Nova-3（服务端）")
+                : t("识别通道：Groq Whisper（服务端）")
             : (dgConfigured || gqConfigured) && dgFailed
-              ? "识别通道：浏览器识别（服务端识别连接失败，已回退）"
+              ? t("识别通道：浏览器识别（服务端识别连接失败，已回退）")
               : sttQuery.isPending
-                ? "识别通道：查询中…"
-                : "识别通道：浏览器识别 · 服务端识别未配置"}
+                ? t("识别通道：查询中…")
+                : t("识别通道：浏览器识别 · 服务端识别未配置")}
         </p>
         {liveOn && !configured ? (
           <p className={`call-adapt-dim mb-2 text-xs text-white/55 ${chromeFade}`} style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>
-            本地演示模式：字幕经服务端记录同步（每 2.5 秒按序拉取，断线重连自动补齐）；接通通话服务后还会多一路实时数据通道。
+            {t("本地演示模式：字幕经服务端记录同步（每 2.5 秒按序拉取，断线重连自动补齐）；接通通话服务后还会多一路实时数据通道。")}
           </p>
         ) : null}
         {/* Caption tools row: full history (scroll back to a missed
@@ -2777,18 +2778,18 @@ export function CallScreen({
             onClick={() => setHistOpen(true)}
             className="lg-press flex h-8 items-center gap-1.5 rounded-full bg-black/40 px-3 text-xs font-medium text-white/90 backdrop-blur-md"
           >
-            {I.clock(14)} 字幕历史{capHistory.length ? `（${capHistory.length}）` : ""}
+            {I.clock(14)} {capHistory.length ? t("字幕历史（{count}）", { count: capHistory.length }) : t("字幕历史")}
           </button>
           <button
             type="button"
             onClick={() => setAiOpen(true)}
             className="lg-press flex h-8 items-center gap-1.5 rounded-full bg-black/40 px-3 text-xs font-medium text-white/90 backdrop-blur-md"
           >
-            {I.sparkle(14)} 问 AI
+            {I.sparkle(14)} {t("问 AI")}
           </button>
           <span className="flex-1" />
           <span className="text-xs text-white/50" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>
-            点字幕可改译文
+            {t("点字幕可改译文")}
           </span>
         </div>
         {/* Caption feed — a conversation, not a centred overlay:
@@ -2809,7 +2810,7 @@ export function CallScreen({
               <div
                 key={c.id}
                 role={c.provisional || c.pending ? undefined : "button"}
-                aria-label={c.provisional || c.pending ? undefined : "修改这条字幕的译文"}
+                aria-label={c.provisional || c.pending ? undefined : t("修改这条字幕的译文")}
                 onClick={() => {
                   if (c.provisional || c.pending || !c.original) return;
                   setCapEditToGlossary(true);
@@ -2820,9 +2821,9 @@ export function CallScreen({
                 } ${c.provisional ? "opacity-70" : ""} ${c.provisional || c.pending ? "" : "cursor-pointer"}`}
               >
                 <p className="mb-0.5 text-xs font-medium" style={{ color: "var(--tr-orig)", opacity: 0.8, textShadow: "var(--tr-halo)" }}>
-                  {c.who === "me" ? "我 · 双语字幕" : `${contact.name} · 双语字幕`}
-                  {c.provisional ? " · 临时" : ""}
-                  {c.corrected ? " · 已更正" : ""}
+                  {c.who === "me" ? t("我 · 双语字幕") : t("{contact_name} · 双语字幕", { contact_name: contact.name })}
+                  {c.provisional ? ` ${t("· 临时")}` : ""}
+                  {c.corrected ? ` ${t("· 已更正")}` : ""}
                 </p>
                 <p className={`${mainCls} leading-snug font-semibold`} style={{ color: "var(--tr-text)", textShadow: "var(--tr-halo)" }}>
                   {c.main}
@@ -2836,11 +2837,11 @@ export function CallScreen({
           <div className={`call-adapt-dim px-4 py-2 text-center text-sm text-white/60 ${chromeFade}`} style={{ textShadow: "0 1px 3px rgba(0,0,0,0.9)" }}>
             {liveOn
               ? peerJoined
-                ? "说话即可生成双语字幕，也可以打字"
+                ? t("说话即可生成双语字幕，也可以打字")
                 : configured
-                  ? "对方加入后开始显示字幕"
-                  : "对方未接入，暂不生成字幕"
-              : "输入一句话，生成双语字幕"}
+                  ? t("对方加入后开始显示字幕")
+                  : t("对方未接入，暂不生成字幕")
+              : t("输入一句话，生成双语字幕")}
           </div>
         )}
 
@@ -2853,33 +2854,33 @@ export function CallScreen({
         <div className={`flex items-center gap-2 pt-2 ${chromeFade}`}>
           <GlisseButton
             size="lg"
-            aria-label="切换字幕翻译方向"
+            aria-label={t("切换字幕翻译方向")}
             onClick={() => setDir(dir === "zh2vi" ? "vi2zh" : "zh2vi")}
             icon={I.languages(16)}
             className="glisse-keep-type call-adapt shrink-0"
             style={{ color: "rgba(255,255,255,0.9)" }}
           >
-            {dir === "zh2vi" ? "中→越" : "越→中"}
+            {dir === "zh2vi" ? t("中→越") : t("越→中")}
           </GlisseButton>
           <Glass
             variant="clear"
             className="glisse-surface call-adapt flex min-h-[40px] min-w-0 flex-1 items-center rounded-full"
           >
             <input
-              aria-label="输入要生成字幕的话"
+              aria-label={t("输入要生成字幕的话")}
               {...FIELDS.translateText.text}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") sendTypedCaption();
               }}
-              placeholder={dir === "zh2vi" ? "输入中文，生成越南语字幕…" : "Nhập tiếng Việt…"}
+              placeholder={dir === "zh2vi" ? t("输入中文，生成越南语字幕…") : "Nhập tiếng Việt…"}
               className="call-adapt min-w-0 flex-1 bg-transparent px-4 text-base text-white outline-none placeholder:text-white/40"
             />
           </Glass>
           <button
             type="button"
-            aria-label="生成字幕"
+            aria-label={t("生成字幕")}
             disabled={!draft.trim() || genSubtitle.isPending}
             onClick={sendTypedCaption}
             className="lg-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white disabled:opacity-35"
@@ -2893,25 +2894,25 @@ export function CallScreen({
       <div data-chrome className={`vt-controls-rise relative z-10 shrink-0 px-4 pt-4 pb-safe min-[400px]:px-8 ${chromeFade}`} style={{ animationDelay: "180ms" }}>
         <div className="mx-auto flex max-w-[360px] items-center justify-between pb-4">
           <ControlButton
-            label={muted ? "取消静音" : "静音"}
+            label={muted ? t("取消静音") : t("静音")}
             tone={muted ? "off" : "glass"}
             pressed={muted}
             onClick={toggleMute}
             icon={muted ? I.micOff(26) : I.mic(26)}
-            caption={muted ? "已静音" : "静音"}
+            caption={muted ? t("已静音") : t("静音")}
           />
           {kind === "video" ? (
             <ControlButton
-              label={cam === "on" ? "关闭摄像头" : "打开摄像头"}
+              label={cam === "on" ? t("关闭摄像头") : t("打开摄像头")}
               tone={cam === "on" ? "on" : cam === "pending" ? "glass" : "off"}
               pressed={cam !== "on"}
               onClick={toggleCamera}
               icon={cam === "on" ? I.video(26) : I.videoOff(26)}
-              caption="摄像头"
+              caption={t("摄像头")}
             />
           ) : (
             <ControlButton
-              label={speaker ? "关闭免提" : "打开免提"}
+              label={speaker ? t("关闭免提") : t("打开免提")}
               tone={speaker ? "on" : "glass"}
               pressed={speaker}
               onClick={() => {
@@ -2919,12 +2920,12 @@ export function CallScreen({
                 vibrate(6);
               }}
               icon={I.volume(26)}
-              caption={speaker ? "免提开" : "免提关"}
+              caption={speaker ? t("免提开") : t("免提关")}
             />
           )}
           {kind === "video" ? (
             <ControlButton
-              label="翻转摄像头"
+              label={t("翻转摄像头")}
               tone="glass"
               onClick={() => {
                 const nextFace = facing === "user" ? "environment" : "user";
@@ -2944,46 +2945,46 @@ export function CallScreen({
                       syncVideoSlots();
                       setCam("on");
                     } catch {
-                      setLkError("翻转摄像头失败：该方向摄像头不可用或权限被拒");
+                      setLkError(t("翻转摄像头失败：该方向摄像头不可用或权限被拒"));
                     }
                   })();
                 }
                 vibrate(6);
               }}
               icon={I.flip(26)}
-              caption="翻转"
+              caption={t("翻转")}
             />
           ) : null}
           <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
-              aria-label="挂断"
+              aria-label={t("挂断")}
               onClick={hangUp}
               className="lg-press flex h-16 w-16 items-center justify-center rounded-full border border-white/30 bg-[#FF3B30] text-white shadow-[0_8px_20px_rgba(255,59,48,0.38)]"
             >
               {I.phoneDown(28)}
             </button>
-            <span className="call-adapt-dim text-xs text-white/85" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>挂断</span>
+            <span className="call-adapt-dim text-xs text-white/85" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>{t("挂断")}</span>
           </div>
         </div>
       </div>
 
       {/* ---- Caption correction editor ---- */}
       {capEdit ? (
-        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label="修改字幕译文">
-          <button type="button" aria-label="关闭" onClick={() => setCapEdit(null)} className="vt-fade-in absolute inset-0 h-full w-full cursor-default bg-black/50" />
+        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label={t("修改字幕译文")}>
+          <button type="button" aria-label={t("关闭")} onClick={() => setCapEdit(null)} className="vt-fade-in absolute inset-0 h-full w-full cursor-default bg-black/50" />
           <div className="vt-sheet-up absolute inset-x-0 bottom-0 max-h-[80%] overflow-y-auto rounded-t-[28px] bg-[#1B2A38] px-5 pt-4 pb-safe">
-            <h3 className="text-center text-base font-semibold text-white">修改译文</h3>
+            <h3 className="text-center text-base font-semibold text-white">{t("修改译文")}</h3>
             {(() => {
               const cap = captions.find((c) => c.id === capEdit.id);
               return cap?.original ? (
                 <p className="mt-2 text-sm leading-relaxed text-white/60">
-                  原文：{cap.original}
+                  {t("原文：{original}", { original: cap.original })}
                 </p>
               ) : null;
             })()}
             <label htmlFor="cap-edit-text" className="mt-3 mb-1.5 block text-sm text-white/60">
-              译文（保存后{capEdit && captions.find((c) => c.id === capEdit.id)?.who === "me" ? "对方" : "本机"}会看到更正版）
+              {t("译文（保存后{who}会看到更正版）", { who: t(capEdit && captions.find((c) => c.id === capEdit.id)?.who === "me" ? "对方" : "本机") })}
             </label>
             <textarea
               id="cap-edit-text"
@@ -2992,7 +2993,7 @@ export function CallScreen({
               value={capEdit.draft}
               onChange={(e) => setCapEdit({ id: capEdit.id, draft: e.target.value })}
               className="w-full resize-none rounded-xl bg-white/10 px-3.5 py-2.5 text-base text-white placeholder:text-white/35"
-              placeholder="输入更准确的译文…"
+              placeholder={t("输入更准确的译文…")}
             />
             <button
               type="button"
@@ -3004,11 +3005,11 @@ export function CallScreen({
               <span className={`flex h-5 w-5 items-center justify-center rounded-md ${capEditToGlossary ? "bg-[var(--accent)] text-white" : "border border-white/30"}`}>
                 {capEditToGlossary ? I.check(13) : null}
               </span>
-              同时记入我的词库
+              {t("同时记入我的词库")}
             </button>
             <div className="mt-4 flex gap-2.5 pb-4">
               <button type="button" onClick={() => setCapEdit(null)} className="lg-press rounded-2xl bg-white/12 px-6 py-3.5 text-base font-semibold text-white">
-                取消
+                {t("取消")}
               </button>
               <button
                 type="button"
@@ -3016,7 +3017,7 @@ export function CallScreen({
                 onClick={saveCapCorrection}
                 className="lg-press flex-1 rounded-2xl bg-[var(--accent)] py-3.5 text-base font-semibold text-white disabled:opacity-40"
               >
-                保存更正
+                {t("保存更正")}
               </button>
             </div>
           </div>
@@ -3025,12 +3026,12 @@ export function CallScreen({
 
       {/* ---- Caption history drawer + transcript export ---- */}
       {histOpen ? (
-        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label="字幕历史">
-          <button type="button" aria-label="关闭字幕历史" onClick={() => setHistOpen(false)} className="vt-fade-in absolute inset-0 h-full w-full cursor-default bg-black/50" />
+        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label={t("字幕历史")}>
+          <button type="button" aria-label={t("关闭字幕历史")} onClick={() => setHistOpen(false)} className="vt-fade-in absolute inset-0 h-full w-full cursor-default bg-black/50" />
           <div className="vt-sheet-up absolute inset-x-0 bottom-0 flex max-h-[72%] flex-col rounded-t-[28px] bg-[#1B2A38] px-5 pt-4 pb-safe">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-white">字幕历史</h3>
-              <span className="text-sm text-white/50">{capHistory.length} 条 · 中文 | 越南语对照</span>
+              <h3 className="text-base font-semibold text-white">{t("字幕历史")}</h3>
+              <span className="text-sm text-white/50">{t("{count} 条 · 中文 | 越南语对照", { count: capHistory.length })}</span>
             </div>
             <div
               ref={histScrollRef}
@@ -3045,7 +3046,7 @@ export function CallScreen({
             >
               {capHistory.length === 0 ? (
                 <p className="py-8 text-center text-sm leading-relaxed text-white/55">
-                  还没有字幕记录。说话或打字生成字幕后，这里会按时间留下每一条，方便回翻没听清的数字。
+                  {t("还没有字幕记录。说话或打字生成字幕后，这里会按时间留下每一条，方便回翻没听清的数字。")}
                 </p>
               ) : (
                 <ul className="flex flex-col gap-3 pb-2">
@@ -3054,8 +3055,8 @@ export function CallScreen({
                     return (
                       <li key={h.capId} className={h.who === "me" ? "text-right" : "text-left"}>
                         <p className="text-xs text-white/45 tabular-nums">
-                          {h.who === "me" ? "我" : contact.name} · {fmtClock(h.atSec)}
-                          {h.corrected ? " · 已更正" : ""}
+                          {h.who === "me" ? t("我") : contact.name} · {fmtClock(h.atSec)}
+                          {h.corrected ? ` ${t("· 已更正")}` : ""}
                         </p>
                         <p className="mt-0.5 text-base leading-relaxed font-medium text-white">{vi}</p>
                         <p className="text-sm leading-relaxed text-white/60">{zh}</p>
@@ -3075,20 +3076,20 @@ export function CallScreen({
                   onClick={histJumpToLatest}
                   className="lg-press vt-pop pointer-events-auto rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white shadow-lg"
                 >
-                  有新字幕 · {histNew} 条
+                  {t("有新字幕 · {count} 条", { count: histNew })}
                 </button>
               </div>
             ) : null}
             {capHistory.length ? (
               <div className="flex gap-2 pt-3 pb-4">
-                <button type="button" onClick={() => downloadText(`越聊对照稿-${contact.name}.txt`, buildTxt())} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
-                  {I.download(16)} TXT 对照稿
+                <button type="button" onClick={() => downloadText(t("越聊对照稿-{contact_name}.txt", { contact_name: contact.name }), buildTxt())} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
+                  {I.download(16)} {t("TXT 对照稿")}
                 </button>
-                <button type="button" onClick={() => downloadText(`越聊字幕-${contact.name}.srt`, buildSrt())} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
-                  {I.download(16)} SRT 字幕
+                <button type="button" onClick={() => downloadText(t("越聊字幕-{contact_name}.srt", { contact_name: contact.name }), buildSrt())} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
+                  {I.download(16)} {t("SRT 字幕")}
                 </button>
                 <button type="button" onClick={() => void copyTranscript()} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
-                  {exportCopied ? I.check(16) : I.copy(16)} {exportCopied ? "已复制" : "复制全文"}
+                  {exportCopied ? I.check(16) : I.copy(16)} {exportCopied ? t("已复制") : t("复制全文")}
                 </button>
               </div>
             ) : null}
@@ -3098,22 +3099,22 @@ export function CallScreen({
 
       {/* ---- In-call AI drawer (private, caption-grounded) ---- */}
       {aiOpen ? (
-        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label="通话中问 AI">
-          <button type="button" aria-label="关闭 AI 助手" onClick={() => setAiOpen(false)} className="vt-fade-in absolute inset-0 h-full w-full cursor-default bg-black/50" />
+        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label={t("通话中问 AI")}>
+          <button type="button" aria-label={t("关闭 AI 助手")} onClick={() => setAiOpen(false)} className="vt-fade-in absolute inset-0 h-full w-full cursor-default bg-black/50" />
           <div className="vt-sheet-up absolute inset-x-0 bottom-0 flex max-h-[72%] flex-col rounded-t-[28px] bg-[#1B2A38] px-5 pt-4 pb-safe">
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-base font-semibold text-white">
-                {I.sparkle(17)} 通话中问 AI
+                {I.sparkle(17)} {t("通话中问 AI")}
               </h3>
-              <span className="text-xs text-white/50">只根据本次通话字幕回答 · 仅你可见</span>
+              <span className="text-xs text-white/50">{t("只根据本次通话字幕回答 · 仅你可见")}</span>
             </div>
             <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
               {aiMsgs.length === 0 ? (
                 <div className="flex flex-col items-start gap-2 py-2">
                   <p className="text-sm leading-relaxed text-white/60">
-                    没听清刚才的价格？走神漏了一句？直接问，我只查这次通话的字幕记录，记录里没有的会直说。
+                    {t("没听清刚才的价格？走神漏了一句？直接问，我只查这次通话的字幕记录，记录里没有的会直说。")}
                   </p>
-                  {["刚才对方说的价格是多少？", "我们决定了什么？", "对方提到的交期是多久？"].map((q) => (
+                  {[t("刚才对方说的价格是多少？"), t("我们决定了什么？"), t("对方提到的交期是多久？")].map((q) => (
                     <button key={q} type="button" onClick={() => void askInCall(q)} className="lg-press rounded-full bg-white/10 px-3.5 py-2 text-sm text-white/90">
                       {q}
                     </button>
@@ -3130,7 +3131,7 @@ export function CallScreen({
                   ))}
                   {aiBusy ? (
                     <li className="text-left">
-                      <span className="inline-block rounded-2xl bg-white/10 px-3.5 py-2.5 text-sm text-white/60">正在查字幕记录…</span>
+                      <span className="inline-block rounded-2xl bg-white/10 px-3.5 py-2.5 text-sm text-white/60">{t("正在查字幕记录…")}</span>
                     </li>
                   ) : null}
                 </ul>
@@ -3138,7 +3139,7 @@ export function CallScreen({
             </div>
             <div className="flex items-end gap-2 pt-3 pb-4">
               <input
-                aria-label="向通话 AI 提问"
+                aria-label={t("向通话 AI 提问")}
                 {...FIELDS.askCallAssistant.question}
                 value={aiDraft}
                 onChange={(e) => setAiDraft(e.target.value)}
@@ -3148,12 +3149,12 @@ export function CallScreen({
                     void askInCall();
                   }
                 }}
-                placeholder="问问这次通话里说过的事…"
+                placeholder={t("问问这次通话里说过的事…")}
                 className="min-h-[44px] min-w-0 flex-1 rounded-full bg-white/10 px-4 text-base text-white placeholder:text-white/35"
               />
               <button
                 type="button"
-                aria-label="发送问题"
+                aria-label={t("发送问题")}
                 disabled={!aiDraft.trim() || aiBusy}
                 onClick={() => void askInCall()}
                 className="lg-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white disabled:opacity-35"
@@ -3167,11 +3168,11 @@ export function CallScreen({
 
       {/* ---- Network diagnostics sheet (from the failure banner) ---- */}
       {diagOpen ? (
-        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label="网络诊断">
-          <button type="button" aria-label="关闭网络诊断" onClick={() => setDiagOpen(false)} className="vt-fade-in absolute inset-0 h-full w-full cursor-default bg-black/50" />
+        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label={t("网络诊断")}>
+          <button type="button" aria-label={t("关闭网络诊断")} onClick={() => setDiagOpen(false)} className="vt-fade-in absolute inset-0 h-full w-full cursor-default bg-black/50" />
           <div className="vt-sheet-up absolute inset-x-0 bottom-0 max-h-[80%] overflow-y-auto rounded-t-[28px] bg-[#1B2A38] px-5 pt-4 pb-safe">
             <h3 className="flex items-center gap-1.5 text-base font-semibold text-white">
-              {I.wifi(17)} 网络诊断
+              {I.wifi(17)} {t("网络诊断")}
             </h3>
             <div className="pt-3">
               <NetworkDiagnostics onDark />
@@ -3182,71 +3183,71 @@ export function CallScreen({
 
       {/* ---- Post-call wrap-up: AI note + export ---- */}
       {postCall ? (
-        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label="通话结束">
+        <div data-chrome className="absolute inset-0 z-30" role="dialog" aria-modal="true" aria-label={t("通话结束")}>
           <div className="vt-fade-in absolute inset-0 bg-black/55" />
           <div className="vt-sheet-up absolute inset-x-0 bottom-0 max-h-[84%] overflow-y-auto rounded-t-[28px] bg-[#1B2A38] px-5 pt-4 pb-safe">
             <h3 className="text-center text-base font-semibold text-white">
-              通话结束 · {fmtClock(seconds)}
+              {t("通话结束 · {duration}", { duration: fmtClock(seconds) })}
             </h3>
             {firstCall ? (
               <p className="vt-aha-line mt-2 flex items-center justify-center gap-1.5 text-center text-sm text-white/75">
                 <span className="vt-aha-twinkle text-[var(--orange)]">{I.sparkle(14)}</span>
-                这是你的第一通跨语言通话 — 字幕和笔记都为你留好了
+                {t("这是你的第一通跨语言通话 — 字幕和笔记都为你留好了")}
               </p>
             ) : null}
             <p className="mt-3 flex items-center gap-1.5 text-sm font-semibold text-white">
-              {I.sparkle(15)} AI 通话笔记
+              {I.sparkle(15)} {t("AI 通话笔记")}
             </p>
             {noteBusy ? (
               <p className="mt-2 flex items-center gap-2 text-sm text-white/60">
                 <span className="vt-blink inline-block h-2 w-2 rounded-full bg-[var(--orange)]" />
-                正在根据本次通话字幕整理笔记…
+                {t("正在根据本次通话字幕整理笔记…")}
               </p>
             ) : noteFailed ? (
               <p className="mt-2 text-sm leading-relaxed text-white/60">
-                笔记生成失败：服务没有回应，笔记没有保存。对照稿仍可在下方导出。
+                {t("笔记生成失败：服务没有回应，笔记没有保存。对照稿仍可在下方导出。")}
               </p>
             ) : note && !note.has_captions ? (
               <p className="mt-2 text-sm leading-relaxed text-white/60">
-                本次通话无字幕记录，无法生成笔记。
+                {t("本次通话无字幕记录，无法生成笔记。")}
               </p>
             ) : note ? (
               <div className="mt-2 text-sm leading-relaxed text-white/85">
                 <p>{note.summary}</p>
                 {note.decisions.length ? (
                   <p className="mt-2">
-                    <span className="font-semibold text-white">决定事项：</span>
+                    <span className="font-semibold text-white">{t("决定事项：")}</span>
                     {note.decisions.join("；")}
                   </p>
                 ) : null}
                 {note.actions.length ? (
                   <p className="mt-1">
-                    <span className="font-semibold text-white">下一步：</span>
+                    <span className="font-semibold text-white">{t("下一步：")}</span>
                     {note.actions.join("；")}
                   </p>
                 ) : null}
                 {note.numbers.length ? (
                   <p className="mt-1">
-                    <span className="font-semibold text-white">关键数字：</span>
+                    <span className="font-semibold text-white">{t("关键数字：")}</span>
                     {note.numbers.join("；")}
                   </p>
                 ) : null}
                 <p className="mt-2 text-xs text-white/50">
                   {note.saved_to_chat
-                    ? `已存入与${contact.name}的聊天，双方都能在聊天里看到这份笔记。`
-                    : "这份笔记只显示在这里，未能存入聊天。"}
+                    ? t("已存入与{contact_name}的聊天，双方都能在聊天里看到这份笔记。", { contact_name: contact.name })
+                    : t("这份笔记只显示在这里，未能存入聊天。")}
                 </p>
               </div>
             ) : null}
             <div className="mt-4 flex gap-2">
-              <button type="button" onClick={() => downloadText(`越聊对照稿-${contact.name}.txt`, buildTxt())} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
-                {I.download(16)} TXT 对照稿
+              <button type="button" onClick={() => downloadText(t("越聊对照稿-{contact_name}.txt", { contact_name: contact.name }), buildTxt())} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
+                {I.download(16)} {t("TXT 对照稿")}
               </button>
-              <button type="button" onClick={() => downloadText(`越聊字幕-${contact.name}.srt`, buildSrt())} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
-                {I.download(16)} SRT 字幕
+              <button type="button" onClick={() => downloadText(t("越聊字幕-{contact_name}.srt", { contact_name: contact.name }), buildSrt())} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
+                {I.download(16)} {t("SRT 字幕")}
               </button>
               <button type="button" onClick={() => void copyTranscript()} className="lg-press flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white/12 py-3 text-sm font-semibold text-white">
-                {exportCopied ? I.check(16) : I.copy(16)} {exportCopied ? "已复制" : "复制全文"}
+                {exportCopied ? I.check(16) : I.copy(16)} {exportCopied ? t("已复制") : t("复制全文")}
               </button>
             </div>
             <button
@@ -3254,7 +3255,7 @@ export function CallScreen({
               onClick={finishClose}
               className="btn-gloss lg-press mt-3 w-full rounded-2xl py-3.5 text-base font-semibold"
             >
-              完成
+              {t("完成")}
             </button>
             <div className="pb-4" />
           </div>
@@ -3311,7 +3312,7 @@ export function IncomingCallScreen({
       style={{ backgroundColor: "var(--bg)" }}
       data-glisse-refraction="off"
       role="alertdialog"
-      aria-label={`${contact.name} 来电`}
+      aria-label={t("{contact_name} 来电", { contact_name: contact.name })}
     >
       <div
         aria-hidden="true"
@@ -3327,7 +3328,7 @@ export function IncomingCallScreen({
       <div className="pt-safe relative z-10 flex shrink-0 justify-center px-4">
         <Glass variant="clear" className="glisse-surface call-adapt mt-2 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-white/90">
           <span className="vt-blink h-1.5 w-1.5 rounded-full bg-[var(--green)]" />
-          来电 · {kind === "video" ? "视频通话" : "语音通话"}
+          {t("来电 · {kind}", { kind: t(kind === "video" ? "视频通话" : "语音通话") })}
         </Glass>
       </div>
 
@@ -3337,10 +3338,10 @@ export function IncomingCallScreen({
         </div>
         <h2 className="call-adapt mt-5 text-xl font-semibold">{contact.name}</h2>
         <p className="call-adapt-dim mt-1.5 text-base text-white/70">
-          邀请你{kind === "video" ? "视频" : "语音"}通话
+          {t("邀请你{kind}通话", { kind: t(kind === "video" ? "视频" : "语音") })}
         </p>
         <p className="call-adapt-dim mt-3 max-w-[300px] text-center text-sm leading-relaxed text-white/55">
-          接听后进入同一间通话，通话中自动生成中越双语字幕
+          {t("接听后进入同一间通话，通话中自动生成中越双语字幕")}
         </p>
       </div>
 
@@ -3349,58 +3350,58 @@ export function IncomingCallScreen({
           <GlisseButton
             size="lg"
             aria-pressed={ringMuted}
-            aria-label={ringMuted ? "取消静音" : "静音"}
+            aria-label={ringMuted ? t("取消静音") : t("静音")}
             onClick={() => setRingMuted((v) => !v)}
             icon={ringMuted ? I.bellOff(16) : I.bell(16)}
             className="glisse-keep-type call-adapt"
             style={{ color: "rgba(255,255,255,0.9)" }}
           >
-            {ringMuted ? "已静音" : "静音"}
+            {ringMuted ? t("已静音") : t("静音")}
           </GlisseButton>
         </div>
         <div className="mx-auto flex max-w-[340px] items-center justify-between pb-4">
           <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
-              aria-label="拒绝来电"
+              aria-label={t("拒绝来电")}
               onClick={onDecline}
               className="lg-press flex h-16 w-16 items-center justify-center rounded-full border border-white/30 bg-[#FF3B30] text-white shadow-[0_8px_20px_rgba(255,59,48,0.38)]"
             >
               {I.phoneDown(28)}
             </button>
             <span className="call-adapt-dim text-xs text-white/85" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.35)" }}>
-              拒绝
+              {t("拒绝")}
             </span>
           </div>
           <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
-              aria-label="忽略来电"
+              aria-label={t("忽略来电")}
               onClick={onIgnore}
               className="lg-press flex h-12 w-12 items-center justify-center rounded-full bg-black/35 text-white/85 backdrop-blur-md"
             >
               {I.x(22)}
             </button>
             <span className="call-adapt-dim text-xs text-white/60" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.35)" }}>
-              忽略
+              {t("忽略")}
             </span>
           </div>
           <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
-              aria-label="接听来电"
+              aria-label={t("接听来电")}
               onClick={onAccept}
               className="lg-press flex h-16 w-16 items-center justify-center rounded-full border border-white/30 bg-[#34C759] text-white shadow-[0_8px_20px_rgba(52,199,89,0.38)]"
             >
               {kind === "video" ? I.video(28) : I.phone(28)}
             </button>
             <span className="call-adapt-dim text-xs text-white/85" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.35)" }}>
-              接听
+              {t("接听")}
             </span>
           </div>
         </div>
         <p className="call-adapt-dim pb-4 text-center text-xs leading-relaxed text-white/50">
-          来电提醒只在 App 打开时响铃；App 未打开时的真推送需服务器支持，等部署到服务器后接入
+          {t("来电提醒只在 App 打开时响铃；App 未打开时的真推送需服务器支持，等部署到服务器后接入")}
         </p>
       </div>
     </div>

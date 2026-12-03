@@ -3,6 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { actionFields } from "./fields.generated";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
+import { t } from "./i18n";
 import {
   I,
   reducedMotion,
@@ -82,7 +83,7 @@ function ToolHeader({
       >
         <button
           type="button"
-          aria-label="返回"
+          aria-label={t("返回")}
           onClick={onBack}
           className="vt-hit flex h-10 w-10 items-center justify-center rounded-full text-[var(--accent)] active:bg-[var(--surface-3)]"
         >
@@ -187,7 +188,7 @@ export function AssistantPage({
     onError: (_e, vars) => {
       setWaiting(false);
       setFailed({ text: vars.text, history: vars.history });
-      notify("助手暂时不可用：服务没有回应，请检查网络后重新发送", "error");
+      notify(t("助手暂时不可用：服务没有回应，请检查网络后重新发送"), "error");
     },
   });
 
@@ -222,7 +223,7 @@ export function AssistantPage({
       style={{ background: "var(--chat-bg)" }}
       {...swipe}
     >
-      <ToolHeader title="AI 助手" onBack={requestClose} />
+      <ToolHeader title={t("AI 助手")} onBack={requestClose} />
 
       <div ref={scrollRef} className="vt-content-late min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-2">
         {msgs.length === 0 && !waiting ? (
@@ -230,9 +231,9 @@ export function AssistantPage({
             <span className="tint-lavender inline-flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
               {I.sparkle(28)}
             </span>
-            <p className="mt-3 text-lg font-semibold text-[var(--text)]">中越沟通，随时问我</p>
+            <p className="mt-3 text-lg font-semibold text-[var(--text)]">{t("中越沟通，随时问我")}</p>
             <p className="mx-auto mt-1 max-w-[280px] text-sm leading-relaxed text-[var(--dim)]">
-              越南语怎么说、这句话怎么翻译、和越南伙伴沟通的习惯，都可以问。
+              {t("越南语怎么说、这句话怎么翻译、和越南伙伴沟通的习惯，都可以问。")}
             </p>
             <div className="mt-5 flex flex-col items-center gap-2">
               {SUGGESTIONS.map((s) => (
@@ -242,7 +243,10 @@ export function AssistantPage({
                   onClick={() => send(s)}
                   className="lg-press vt-card tint-pink max-w-full rounded-full bg-[var(--surface)] px-4 py-2.5 text-sm text-[var(--text)]"
                 >
-                  {s}
+                  {/* The chip label follows the UI language; the
+                      question sent stays the Chinese original — the
+                      assistant is asked how to say it in Vietnamese. */}
+                  {t(s)}
                 </button>
               ))}
             </div>
@@ -271,19 +275,19 @@ export function AssistantPage({
               <li className="mt-2.5 flex justify-start">
                 <div className="flex max-w-[82%] items-center gap-2 rounded-[20px] rounded-bl-[6px] bg-[var(--red)]/10 px-3.5 py-2.5 text-sm text-[var(--red)]">
                   <span className="shrink-0">{I.alert(15)}</span>
-                  <span>发送失败，助手没有回应</span>
+                  <span>{t("发送失败，助手没有回应")}</span>
                   <button
                     type="button"
                     onClick={resend}
                     className="shrink-0 font-semibold text-[var(--accent)]"
                   >
-                    重新发送
+                    {t("重新发送")}
                   </button>
                 </div>
               </li>
             ) : null}
             {waiting ? (
-              <li className="mt-2.5 flex justify-start" aria-label="助手正在输入">
+              <li className="mt-2.5 flex justify-start" aria-label={t("助手正在输入")}>
                 <div className="vt-bubble-them flex items-center gap-1.5 rounded-[20px] rounded-bl-[6px] px-4 py-3.5">
                   {[0, 1, 2].map((i) => (
                     <span
@@ -302,7 +306,7 @@ export function AssistantPage({
       <div className="glass-bar vt-content-late shrink-0 border-t border-[var(--glass-rim)] pb-safe">
         <div className="flex items-end gap-2 px-3 py-2">
           <input
-            aria-label="向 AI 助手提问"
+            aria-label={t("向 AI 助手提问")}
             {...FIELDS.askAssistant.message}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -312,12 +316,12 @@ export function AssistantPage({
                 send();
               }
             }}
-            placeholder="问问越南语、翻译或沟通习惯…"
+            placeholder={t("问问越南语、翻译或沟通习惯…")}
             className="vt-well min-h-[44px] min-w-0 flex-1 rounded-[20px] px-4 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
           />
           <button
             type="button"
-            aria-label="发送问题"
+            aria-label={t("发送问题")}
             disabled={!draft.trim() || ask.isPending || waiting || revealing}
             onClick={() => send()}
             className="lg-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white disabled:opacity-35"

@@ -5,6 +5,7 @@ import type { Actions } from "../../server/src/actions";
 import { Button as GlisseButton } from "glisse";
 import { api } from "./api";
 import { ahaClaim } from "./aha";
+import { t } from "./i18n";
 import {
   AnchoredMenu,
   Avatar,
@@ -46,11 +47,15 @@ function fmtDatePill(iso: string): string {
   const start = (x: Date) =>
     new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((start(now) - start(d)) / 86400000);
-  if (diff === 0) return "今天";
-  if (diff === 1) return "昨天";
+  if (diff === 0) return t("今天");
+  if (diff === 1) return t("昨天");
   if (d.getFullYear() === now.getFullYear())
-    return `${d.getMonth() + 1}月${d.getDate()}日`;
-  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+    return t("{month}月{day}日", { month: d.getMonth() + 1, day: d.getDate() });
+  return t("{year}年{month}月{day}日", {
+    year: d.getFullYear(),
+    month: d.getMonth() + 1,
+    day: d.getDate(),
+  });
 }
 
 function hhmm(iso: string): string {
@@ -246,7 +251,7 @@ export function ChatRoom({
               (m) => m.id !== newId && m.translation,
             );
             if (!hadEarlier && ahaClaim("translation")) {
-              celebrate("第一条消息翻译成功 — 对方能看懂了");
+              celebrate(t("第一条消息翻译成功 — 对方能看懂了"));
             }
           })
           .catch(() => {});
@@ -274,7 +279,7 @@ export function ChatRoom({
       setSendError(
         /[一-鿿]/.test(raw)
           ? raw
-          : "发送失败：消息没有发出去，你的文字还在输入框里，检查网络后重试。",
+          : t("发送失败：消息没有发出去，你的文字还在输入框里，检查网络后重试。"),
       );
     },
   });
@@ -387,9 +392,9 @@ export function ChatRoom({
       qc.invalidateQueries({ queryKey: ["conversations"] });
       qc.invalidateQueries({ queryKey: ["glossary"] });
       setEditMsg(null);
-      notify(vars.toGlossary ? "译文已更正，并记入我的词库" : "译文已更正");
+      notify(vars.toGlossary ? t("译文已更正，并记入我的词库") : t("译文已更正"));
     },
-    onError: () => notify("更正失败：译文没有存下，请检查网络后重试", "error"),
+    onError: () => notify(t("更正失败：译文没有存下，请检查网络后重试"), "error"),
   });
   const addToGlossary = useMutation({
     mutationFn: async (m: Message) =>
@@ -400,9 +405,9 @@ export function ChatRoom({
       ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["glossary"] });
-      notify("已加入我的词库");
+      notify(t("已加入我的词库"));
     },
-    onError: () => notify("加入词库失败，请检查网络后重试", "error"),
+    onError: () => notify(t("加入词库失败，请检查网络后重试"), "error"),
   });
 
   const translateOne = useMutation({
@@ -421,7 +426,7 @@ export function ChatRoom({
               (m) => m.id !== id && m.translation,
             );
             if (!hadEarlier && ahaClaim("translation")) {
-              celebrate("第一条消息翻译成功 — 对方能看懂了");
+              celebrate(t("第一条消息翻译成功 — 对方能看懂了"));
             }
           })
           .catch(() => {});
@@ -429,7 +434,7 @@ export function ChatRoom({
       qc.invalidateQueries({ queryKey: ["messages", conversation.id] });
       qc.invalidateQueries({ queryKey: ["conversations"] });
     },
-    onError: () => notify("翻译失败：翻译服务暂时不可用，请稍后长按这条消息重新翻译", "error"),
+    onError: () => notify(t("翻译失败：翻译服务暂时不可用，请稍后长按这条消息重新翻译"), "error"),
   });
 
   const delConv = useMutation({
@@ -437,10 +442,10 @@ export function ChatRoom({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["conversations"] });
       setConfirmDelete(false);
-      notify("会话已删除");
+      notify(t("会话已删除"));
       onBack();
     },
-    onError: () => notify("删除失败：会话还在，请检查网络后重试", "error"),
+    onError: () => notify(t("删除失败：会话还在，请检查网络后重试"), "error"),
   });
 
   const autoTranslate = settings?.auto_translate ?? true;
@@ -453,7 +458,7 @@ export function ChatRoom({
       setTimeout(() => setCopiedId(null), 1400);
     } else {
       setCopiedId(null);
-      notify("复制失败：剪贴板不可用，请长按消息手动复制", "error");
+      notify(t("复制失败：剪贴板不可用，请长按消息手动复制"), "error");
     }
   };
 
@@ -476,7 +481,7 @@ export function ChatRoom({
         >
           <button
             type="button"
-            aria-label="返回聊天列表"
+            aria-label={t("返回聊天列表")}
             onClick={closeAnimated}
             className="vt-hit flex h-10 w-10 items-center justify-center rounded-full text-[var(--accent)] active:bg-[var(--surface-3)]"
           >
@@ -494,12 +499,12 @@ export function ChatRoom({
               {conversation.contact_name}
             </p>
             <p className="truncate text-sm leading-tight text-[var(--dim)]">
-              {conversation.contact_note || "中文 ⇄ 越南语 · 自动翻译"}
+              {conversation.contact_note || t("中文 ⇄ 越南语 · 自动翻译")}
             </p>
           </div>
           <button
             type="button"
-            aria-label="语音通话"
+            aria-label={t("语音通话")}
             onClick={() => {
               const el = headAvRef.current;
               const r = el?.getBoundingClientRect();
@@ -516,7 +521,7 @@ export function ChatRoom({
           </button>
           <button
             type="button"
-            aria-label="视频通话"
+            aria-label={t("视频通话")}
             onClick={() => {
               const el = headAvRef.current;
               const r = el?.getBoundingClientRect();
@@ -533,7 +538,7 @@ export function ChatRoom({
           </button>
           <button
             type="button"
-            aria-label="更多操作"
+            aria-label={t("更多操作")}
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               const root = rootRef.current?.getBoundingClientRect();
@@ -572,19 +577,21 @@ export function ChatRoom({
           <p className="min-w-0 flex-1 truncate text-sm text-[var(--dim)]">
             {chatTranslate
               ? untranslatedCount > 0
-                ? `整聊翻译已开启 · 正在补齐 ${untranslatedCount} 条`
-                : "整聊翻译已开启 · 全部消息已附译文"
+                ? t("整聊翻译已开启 · 正在补齐 {untranslatedCount} 条", {
+                    untranslatedCount,
+                  })
+                : t("整聊翻译已开启 · 全部消息已附译文")
               : foreignDominant
-                ? "检测到本对话以越南语为主，开启整聊自动翻译？"
+                ? t("检测到本对话以越南语为主，开启整聊自动翻译？")
                 : noTranslateLang === "vi"
-                  ? "越南语已在设置里设为不翻译"
-                  : "整聊翻译：一次给全部消息附上译文"}
+                  ? t("越南语已在设置里设为不翻译")
+                  : t("整聊翻译：一次给全部消息附上译文")}
           </p>
           <button
             type="button"
             role="switch"
             aria-checked={chatTranslate}
-            aria-label="整聊自动翻译"
+            aria-label={t("整聊自动翻译")}
             onClick={() => toggleChatTranslate(!chatTranslate)}
             className={`lg-press shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium ${
               chatTranslate
@@ -592,7 +599,7 @@ export function ChatRoom({
                 : "bg-[var(--accent)] text-white"
             }`}
           >
-            {chatTranslate ? "关闭" : "开启"}
+            {chatTranslate ? t("关闭") : t("开启")}
           </button>
         </div>
       ) : null}
@@ -608,7 +615,7 @@ export function ChatRoom({
             <SkeletonRows count={4} />
           ) : messages.isError ? (
             <ErrorState
-              message="消息加载失败：记录还在，只是暂时读不到，请检查网络后重试。"
+              message={t("消息加载失败：记录还在，只是暂时读不到，请检查网络后重试。")}
               onRetry={() => void messages.refetch()}
             />
           ) : rows.length === 0 ? (
@@ -618,10 +625,10 @@ export function ChatRoom({
               <div className="vt-bubble-them rounded-[24px] px-5 py-5">
                 <span className="text-[var(--accent)]">{I.languages(28)}</span>
                 <p className="mt-2 text-lg font-semibold text-[var(--text)]">
-                  双语对话，从这里开始
+                  {t("双语对话，从这里开始")}
                 </p>
                 <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
-                  以「我」发送时输入中文，气泡下方自动附越南语译文；切换到「对方」可把对方的越南语粘贴进来，附中文译文。
+                  {t("以「我」发送时输入中文，气泡下方自动附越南语译文；切换到「对方」可把对方的越南语粘贴进来，附中文译文。")}
                 </p>
               </div>
             </div>
@@ -709,7 +716,7 @@ export function ChatRoom({
                   >
                     <p className="text-base leading-relaxed">{send.variables?.text ?? ""}</p>
                     <p className="mt-0.5 flex items-center justify-end gap-1 text-xs tabular-nums opacity-80">
-                      {I.clock(11)} {autoTranslate ? "翻译中…" : "发送中…"}
+                      {I.clock(11)} {autoTranslate ? t("翻译中…") : t("发送中…")}
                     </p>
                   </div>
                 </li>
@@ -721,7 +728,7 @@ export function ChatRoom({
         {/* Jump to latest — Telegram's floating down chevron */}
         {showJump ? (
           <GlisseButton
-            aria-label="回到最新消息"
+            aria-label={t("回到最新消息")}
             onClick={jumpToBottom}
             icon={I.chevD(22)}
             className="vt-pop glisse-abs absolute right-4 bottom-4"
@@ -735,19 +742,19 @@ export function ChatRoom({
         <div className="flex items-center gap-2 px-3 pt-2">
           <div className="w-[168px]">
             <Segmented
-              ariaLabel="消息发送方"
+              ariaLabel={t("消息发送方")}
               value={sender}
               onChange={(v) => setSender(v)}
               options={[
-                { value: "me", label: "我 · 中文" },
-                { value: "them", label: "对方 · 越语" },
+                { value: "me", label: t("我 · 中文") },
+                { value: "them", label: t("对方 · 越语") },
               ]}
             />
           </div>
           <button
             type="button"
             aria-pressed={previewOn}
-            aria-label="发送前翻译预览"
+            aria-label={t("发送前翻译预览")}
             onClick={() => {
               vibrate(6);
               setPreviewOn((v) => !v);
@@ -758,25 +765,27 @@ export function ChatRoom({
                 : "bg-[var(--surface-2)] text-[var(--dim)]"
             }`}
           >
-            译
+            {t("译")}
           </button>
           <span className="flex-1 text-right text-xs text-[var(--faint)]">
             {previewOn
-              ? "预览模式：先看译文再发送"
+              ? t("预览模式：先看译文再发送")
               : autoTranslate
-                ? "译文由 AI 生成"
-                : "自动翻译已关闭"}
+                ? t("译文由 AI 生成")
+                : t("自动翻译已关闭")}
           </span>
         </div>
         {previewOn && draft.trim() ? (
           <div className="mx-3 mt-2 rounded-2xl bg-[var(--surface-2)] px-3.5 py-2.5">
             <p className="text-xs font-medium text-[var(--faint)]">
-              {sender === "me" ? "越南语预览" : "中文预览"} · 发送后气泡保留原文 + 此译文
+              {t("{previewLabel} · 发送后气泡保留原文 + 此译文", {
+                previewLabel: t(sender === "me" ? "越南语预览" : "中文预览"),
+              })}
             </p>
             <p className="mt-1 text-base leading-relaxed text-[var(--text)]">
               {previewBusy && !preview
-                ? "翻译中…"
-                : preview || "翻译失败，检查网络后重试"}
+                ? t("翻译中…")
+                : preview || t("翻译失败，检查网络后重试")}
             </p>
             <div className="mt-2 flex justify-end">
               <button
@@ -789,7 +798,7 @@ export function ChatRoom({
                 }}
                 className="lg-press rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white disabled:opacity-35"
               >
-                用此译文发送
+                {t("用此译文发送")}
               </button>
             </div>
           </div>
@@ -802,7 +811,7 @@ export function ChatRoom({
         <div className="flex items-end gap-2 px-3 py-2">
           <textarea
             ref={textareaRef}
-            aria-label={sender === "me" ? "输入中文消息" : "输入对方的越南语消息"}
+            aria-label={t(sender === "me" ? "输入中文消息" : "输入对方的越南语消息")}
             {...FIELDS.sendMessage.text}
             rows={1}
             value={draft}
@@ -819,14 +828,14 @@ export function ChatRoom({
             }}
             placeholder={
               sender === "me"
-                ? "输入中文，自动翻译成越南语…"
+                ? t("输入中文，自动翻译成越南语…")
                 : "Dán tiếng Việt của đối phương…"
             }
             className="vt-well max-h-[110px] min-h-[40px] flex-1 resize-none rounded-[20px] px-4 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
           />
           <button
             type="button"
-            aria-label="发送消息"
+            aria-label={t("发送消息")}
             disabled={!draft.trim() || send.isPending}
             onClick={() => {
               vibrate(8);
@@ -841,9 +850,11 @@ export function ChatRoom({
 
       <ConfirmSheet
         open={confirmDelete}
-        title={`删除与“${conversation.contact_name}”的会话？`}
-        message="会话中的全部消息会一并删除，无法撤销。"
-        confirmLabel="删除会话"
+        title={t("删除与“{contact_name}”的会话？", {
+          contact_name: conversation.contact_name,
+        })}
+        message={t("会话中的全部消息会一并删除，无法撤销。")}
+        confirmLabel={t("删除会话")}
         onClose={() => setConfirmDelete(false)}
         onConfirm={() => delConv.mutate()}
       />
@@ -854,16 +865,16 @@ export function ChatRoom({
       <Sheet
         open={editMsg !== null}
         onClose={() => setEditMsg(null)}
-        title="修改译文"
+        title={t("修改译文")}
       >
         {editMsg ? (
           <div className="pb-4">
-            <p className="text-sm text-[var(--dim)]">原文</p>
+            <p className="text-sm text-[var(--dim)]">{t("原文")}</p>
             <p className="mt-1 text-base leading-relaxed text-[var(--text)]">
               {editMsg.msg.original}
             </p>
             <label htmlFor="edit-translation" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-              译文（点保存后对方看到的就是这一版）
+              {t("译文（点保存后对方看到的就是这一版）")}
             </label>
             <textarea
               id="edit-translation"
@@ -874,7 +885,7 @@ export function ChatRoom({
                 setEditMsg((cur) => (cur ? { ...cur, draft: e.target.value } : cur))
               }
               className="vt-well w-full resize-none rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
-              placeholder="输入更准确的译文…"
+              placeholder={t("输入更准确的译文…")}
             />
             <button
               type="button"
@@ -893,7 +904,7 @@ export function ChatRoom({
               >
                 {editToGlossary ? I.check(13) : null}
               </span>
-              同时记入我的词库（下次自动用这个译法）
+              {t("同时记入我的词库（下次自动用这个译法）")}
             </button>
             <div className="mt-4 flex gap-2.5 pb-2">
               <button
@@ -902,7 +913,7 @@ export function ChatRoom({
                 className="lg-press rounded-2xl border border-[var(--card-border)] bg-[var(--surface)] px-6 py-3.5 text-base font-semibold text-[var(--text)]"
                 style={{ borderWidth: "0.5px" }}
               >
-                取消
+                {t("取消")}
               </button>
               <button
                 type="button"
@@ -916,7 +927,7 @@ export function ChatRoom({
                 }
                 className="btn-gloss lg-press flex-1 rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50"
               >
-                保存更正
+                {t("保存更正")}
               </button>
             </div>
           </div>
@@ -928,7 +939,7 @@ export function ChatRoom({
       {menu ? (
         <AnchoredMenu
           anchor={menu.anchor}
-          label="消息操作"
+          label={t("消息操作")}
           onClose={() => setMenu(null)}
         >
           <p className="line-clamp-2 px-4 pt-2 pb-1 text-sm text-[var(--dim)]">
@@ -943,7 +954,7 @@ export function ChatRoom({
             className="vt-menu-item flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--text)] active:bg-[var(--surface-2)]"
             style={{ animationDelay: "0ms" }}
           >
-            <span className="text-[var(--dim)]">{I.copy(19)}</span> 复制消息
+            <span className="text-[var(--dim)]">{I.copy(19)}</span> {t("复制消息")}
           </button>
           {!menu.msg.translation ? (
             <button
@@ -955,24 +966,24 @@ export function ChatRoom({
               className="vt-menu-item flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--text)] active:bg-[var(--surface-2)]"
               style={{ animationDelay: "25ms" }}
             >
-              <span className="text-[var(--dim)]">{I.languages(19)}</span> 翻译这条消息
+              <span className="text-[var(--dim)]">{I.languages(19)}</span> {t("翻译这条消息")}
             </button>
           ) : (
             <button
               type="button"
               onClick={async () => {
-                const t = menu.msg.translation;
+                const txt = menu.msg.translation;
                 setMenu(null);
-                const ok = await copyText(t);
+                const ok = await copyText(txt);
                 notify(
-                  ok ? "译文已复制" : "复制失败：剪贴板不可用，请长按译文手动复制",
+                  ok ? t("译文已复制") : t("复制失败：剪贴板不可用，请长按译文手动复制"),
                   ok ? "ok" : "error",
                 );
               }}
               className="vt-menu-item flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--text)] active:bg-[var(--surface-2)]"
               style={{ animationDelay: "25ms" }}
             >
-              <span className="text-[var(--dim)]">{I.languages(19)}</span> 只复制译文
+              <span className="text-[var(--dim)]">{I.languages(19)}</span> {t("只复制译文")}
             </button>
           )}
           {menu.msg.translation ? (
@@ -988,7 +999,7 @@ export function ChatRoom({
                 className="vt-menu-item flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--text)] active:bg-[var(--surface-2)]"
                 style={{ animationDelay: "50ms" }}
               >
-                <span className="text-[var(--dim)]">{I.pencil(19)}</span> 修改译文
+                <span className="text-[var(--dim)]">{I.pencil(19)}</span> {t("修改译文")}
               </button>
               <button
                 type="button"
@@ -1000,7 +1011,7 @@ export function ChatRoom({
                 className="vt-menu-item flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--text)] active:bg-[var(--surface-2)]"
                 style={{ animationDelay: "75ms" }}
               >
-                <span className="text-[var(--dim)]">{I.book(19)}</span> 加入词库
+                <span className="text-[var(--dim)]">{I.book(19)}</span> {t("加入词库")}
               </button>
             </>
           ) : null}
@@ -1012,7 +1023,7 @@ export function ChatRoom({
       {moreMenu ? (
         <AnchoredMenu
           anchor={moreMenu.anchor}
-          label="会话操作"
+          label={t("会话操作")}
           onClose={() => setMoreMenu(null)}
         >
           <button
@@ -1024,7 +1035,7 @@ export function ChatRoom({
             className="vt-menu-item flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--red)] active:bg-[var(--surface-2)]"
             style={{ animationDelay: "0ms" }}
           >
-            <span>{I.trash(19)}</span> 删除会话
+            <span>{I.trash(19)}</span> {t("删除会话")}
           </button>
         </AnchoredMenu>
       ) : null}
@@ -1122,7 +1133,7 @@ function Bubble({
                 carries the same action for discoverability). */}
             <button
               type="button"
-              aria-label="修改译文"
+              aria-label={t("修改译文")}
               onClick={onEditTranslation}
               className="block w-full text-left"
             >
@@ -1133,7 +1144,7 @@ function Bubble({
                 <span
                   className={`mt-0.5 flex items-center gap-1 text-xs ${me ? "text-white/75" : "text-[var(--faint)]"}`}
                 >
-                  {I.pencil(11)} 已更正
+                  {I.pencil(11)} {t("已更正")}
                 </span>
               ) : null}
             </button>
@@ -1150,16 +1161,16 @@ function Bubble({
                 onClick={onTranslate}
                 className={`flex items-center gap-1 text-xs font-medium ${me ? "text-white/90" : "text-[var(--accent)]"}`}
               >
-                {I.languages(13)} {translating ? "翻译中…" : "翻译"}
+                {I.languages(13)} {translating ? t("翻译中…") : t("翻译")}
               </button>
             ) : null}
             <button
               type="button"
-              aria-label="复制消息"
+              aria-label={t("复制消息")}
               onClick={onCopy}
               className={`flex items-center gap-1 text-xs ${me ? "text-white/70" : "text-[var(--faint)]"}`}
             >
-              {copied ? I.check(13) : I.copy(13)} {copied ? "已复制" : "复制"}
+              {copied ? I.check(13) : I.copy(13)} {copied ? t("已复制") : t("复制")}
             </button>
           </div>
           <span

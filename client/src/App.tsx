@@ -3,6 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Glass, TabBar } from "glisse";
 import { setFailureNoticeText } from "./rpc";
 import { api } from "./api";
+import {
+  getUiLangPref,
+  resolveUiLang,
+  seedUiLangPref,
+  setCurrentUiLang,
+  t,
+  useUiLang,
+} from "./i18n";
 import { I, vibrate, type Conversation, type MorphOrigin } from "./ui";
 import { CallsPage, ChatsPage, ContactsPage, type Nav } from "./pages";
 import { ChatRoom } from "./ChatRoom";
@@ -12,11 +20,13 @@ import { PreCallCheck } from "./precall";
 import { AboutPage, DesignSystemPage, SettingsPage } from "./settings";
 
 setFailureNoticeText((_error, message) =>
-  /[一-鿿]/.test(message) ? message : "操作失败，请检查网络后重试",
+  /[一-鿿]/.test(message) ? message : t("操作失败，请检查网络后重试"),
 );
 
 type Tab = "contacts" | "calls" | "chats" | "settings";
 
+/* Labels are Chinese source strings; the tab bar renders them
+   through t() so they follow the current UI language. */
 const TABS: { id: Tab; label: string; icon: (s?: number) => React.ReactNode }[] = [
   { id: "contacts", label: "联系人", icon: I.contacts },
   { id: "calls", label: "通话", icon: I.phone },
@@ -156,6 +166,38 @@ export function App() {
     queryKey: ["settings"],
     queryFn: () => api.getSettings({}),
   });
+
+  // ---- UI language (中越双语 + 跟随系统): once settings load,
+  // seed the localStorage preference from the server's stored
+  // ui_language (see i18n.ts), resolve it — "system" follows
+  // navigator.language — and publish it as the module-level
+  // current language that t() reads. useUiLang subscribes this
+  // root component, and with no memo anywhere in the tree a
+  // language change re-renders everything. The settings page's
+  // language picker writes the same preference (and syncs zh/vi
+  // to the server; "system" is never sent — updateSettings only
+  // accepts zh/vi).
+  useUiLang();
+  const serverUiLang = settings.data?.settings.ui_language;
+  useEffect(() => {
+    if (!serverUiLang) return;
+    const pref = getUiLangPref() ?? seedUiLangPref(serverUiLang);
+    setCurrentUiLang(resolveUiLang(pref));
+  }, [serverUiLang]);
+  // The phone's own language changed while the app is open: only
+  // matters while the preference is "system" (read fresh from
+  // storage — the settings page may have changed it since this
+  // component mounted).
+  useEffect(() => {
+    const onLangChange = () => {
+      if (getUiLangPref() === "system") {
+        setCurrentUiLang(resolveUiLang("system"));
+      }
+    };
+    window.addEventListener("languagechange", onLangChange);
+    return () => window.removeEventListener("languagechange", onLangChange);
+  }, []);
+
   const systemDark = useSystemDark();
   const online = useOnline();
 
@@ -200,7 +242,7 @@ export function App() {
     }
     if (wasOffline.current) {
       wasOffline.current = false;
-      notify("网络已恢复");
+      notify(t("网络已恢复"));
     }
   }, [online]);
 
@@ -256,7 +298,7 @@ export function App() {
         .then((res) => {
           if (res.status === "cancelled" || res.status === "missed") {
             setIncoming(null);
-            notify("对方已取消来电");
+            notify(t("对方已取消来电"));
           }
         })
         .catch(() => {});
@@ -324,7 +366,7 @@ export function App() {
         .then((res) => {
           if (res.status === "cancelled" || res.status === "missed") {
             setWaiting(null);
-            notify("对方已取消来电");
+            notify(t("对方已取消来电"));
           }
         })
         .catch(() => {});
@@ -430,7 +472,7 @@ export function App() {
             direction={callDir}
             signalId={call.signalId}
             onClose={() => setCall(null)}
-            onFirstCall={() => celebrate("第一通跨语言通话，完成了")}
+            onFirstCall={() => celebrate(t("第一通跨语言通话，完成了"))}
           />
         ) : incoming ? (
           <IncomingCallScreen
@@ -446,7 +488,7 @@ export function App() {
         {!online ? (
           <div className="pt-safe relative shrink-0">
             <p className="flex items-center justify-center gap-1.5 bg-[var(--red)]/10 px-4 py-2 text-center text-sm font-medium text-[var(--red)]">
-              {I.alert(15)} 当前离线，翻译与保存不可用
+              {I.alert(15)} {t("当前离线，翻译与保存不可用")}
             </p>
           </div>
         ) : null}
@@ -486,7 +528,7 @@ export function App() {
             marked backdrop beneath it. Placement (floating, 21px
             margins, scroll-minimize) is the app's own, unchanged. */}
         <nav
-          aria-label="主导航"
+          aria-label={t("主导航")}
           className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-[21px] pb-safe"
         >
           <div
@@ -495,10 +537,10 @@ export function App() {
             }`}
           >
             <TabBar
-              items={TABS.map((t) => ({
-                value: t.id,
-                label: t.label,
-                icon: t.icon(23),
+              items={TABS.map((tabDef) => ({
+                value: tabDef.id,
+                label: t(tabDef.label),
+                icon: tabDef.icon(23),
               }))}
               value={tab}
               onValueChange={(v) => switchTab(v as Tab)}
@@ -564,21 +606,24 @@ export function App() {
             <Glass variant="regular" className="glisse-surface vt-pop mt-2 flex w-full max-w-[380px] items-center gap-3 rounded-full py-2 pr-2 pl-4">
               <span className="vt-blink h-2 w-2 shrink-0 rounded-full bg-[var(--green)]" />
               <p className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--text)]">
-                {waiting.contact.name} 来电 · {waiting.kind === "video" ? "视频" : "语音"}
+                {t("{contact_name} 来电 · {kind}", {
+                  contact_name: waiting.contact.name,
+                  kind: t(waiting.kind === "video" ? "视频" : "语音"),
+                })}
               </p>
               <button
                 type="button"
                 onClick={declineWaiting}
                 className="lg-press flex min-h-[40px] shrink-0 items-center rounded-full bg-[var(--red)] px-4 text-sm font-medium text-white"
               >
-                忽略
+                {t("忽略")}
               </button>
               <button
                 type="button"
                 onClick={acceptWaiting}
                 className="lg-press flex min-h-[40px] shrink-0 items-center rounded-full bg-[var(--green)] px-4 text-sm font-medium text-white"
               >
-                接听
+                {t("接听")}
               </button>
             </Glass>
           </div>

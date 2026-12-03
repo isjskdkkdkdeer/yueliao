@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { t } from "./i18n";
 import { I, copyText, vibrate } from "./ui";
 
 /* Weak-network diagnostics (inspired by LiveKit Meet's debug mode
@@ -41,8 +42,8 @@ export function NetworkDiagnostics({
     const tips: string[] = [];
     const online = typeof navigator === "undefined" ? true : navigator.onLine;
     out.push({
-      label: "浏览器联网状态",
-      value: online ? "在线" : "离线（请先恢复网络）",
+      label: t("浏览器联网状态"),
+      value: online ? t("在线") : t("离线（请先恢复网络）"),
       tone: online ? "ok" : "bad",
     });
     const conn = (
@@ -51,10 +52,15 @@ export function NetworkDiagnostics({
       }
     ).connection;
     out.push({
-      label: "连接类型",
+      label: t("连接类型"),
       value: conn?.effectiveType
-        ? `${conn.effectiveType}${conn.downlink ? ` · 约 ${conn.downlink} Mbps` : ""}`
-        : "不可用（此浏览器未提供）",
+        ? conn.downlink
+          ? t("{type} · 约 {downlink} Mbps", {
+              type: conn.effectiveType,
+              downlink: conn.downlink,
+            })
+          : conn.effectiveType
+        : t("不可用（此浏览器未提供）"),
       tone: conn?.effectiveType ? "dim" : "warn",
     });
 
@@ -73,12 +79,12 @@ export function NetworkDiagnostics({
     }
     if (runId !== runIdRef.current) return;
     out.push({
-      label: "通话服务配置",
+      label: t("通话服务配置"),
       value: configured
-        ? "已就绪"
+        ? t("已就绪")
         : infoFailed
-          ? "读取失败（网络异常），请检查网络后重新检测"
-          : "未就绪（请联系管理员配置）",
+          ? t("读取失败（网络异常），请检查网络后重新检测")
+          : t("未就绪（请联系管理员配置）"),
       tone: configured ? "ok" : "bad",
     });
 
@@ -112,54 +118,54 @@ export function NetworkDiagnostics({
       if (times.length > 0) {
         const avg = Math.round(times.reduce((a, b) => a + b, 0) / times.length);
         out.push({
-          label: `到通话服务器延迟（${host}）`,
-          value: `平均 ${avg} ms`,
+          label: t("到通话服务器延迟（{host}）", { host }),
+          value: t("平均 {avg} ms", { avg }),
           tone: avg <= 250 ? "ok" : avg <= 600 ? "warn" : "bad",
         });
       } else {
         out.push({
-          label: `到通话服务器延迟（${host}）`,
-          value: "测不到（请求全部失败）",
+          label: t("到通话服务器延迟（{host}）", { host }),
+          value: t("测不到（请求全部失败）"),
           tone: "bad",
         });
       }
       out.push({
-        label: "丢包（请求失败率）",
-        value: `${lossPct}%（5 次探测失败 ${failures} 次）`,
+        label: t("丢包（请求失败率）"),
+        value: t("{lossPct}%（5 次探测失败 {failures} 次）", { lossPct, failures }),
         tone: lossPct === 0 ? "ok" : lossPct <= 40 ? "warn" : "bad",
       });
       out.push({
-        label: "代理 / VPN 状态",
+        label: t("代理 / VPN 状态"),
         value:
           failures === 5
-            ? "疑似被拦截：浏览器在线但请求到不了服务器，常见原因是代理 / VPN 或网络限制（网页无法直接检测代理开关，这是根据可达性推断）"
+            ? t("疑似被拦截：浏览器在线但请求到不了服务器，常见原因是代理 / VPN 或网络限制（网页无法直接检测代理开关，这是根据可达性推断）")
             : refused
-              ? "服务器可达（返回了鉴权响应）；是否经过代理无法从网页直接检测"
-              : "服务器可达，未发现拦截迹象；是否经过代理无法从网页直接检测",
+              ? t("服务器可达（返回了鉴权响应）；是否经过代理无法从网页直接检测")
+              : t("服务器可达，未发现拦截迹象；是否经过代理无法从网页直接检测"),
         tone: failures === 5 ? "bad" : "dim",
       });
       if (failures === 5) {
-        tips.push("关闭代理 / VPN 后重新检测（这是目前最常见的原因）");
-        tips.push("换一个 Wi-Fi，或切到手机流量再试");
-        tips.push("把诊断报告复制下来发给管理员，里面有完整的探测结果");
+        tips.push(t("关闭代理 / VPN 后重新检测（这是目前最常见的原因）"));
+        tips.push(t("换一个 Wi-Fi，或切到手机流量再试"));
+        tips.push(t("把诊断报告复制下来发给管理员，里面有完整的探测结果"));
       } else if (failures > 0 || (times.length && times.reduce((a, b) => a + b, 0) / times.length > 600)) {
-        tips.push("网络不稳定：靠近路由器、关掉占带宽的下载，或切到 4G/5G 再打");
-        tips.push("通话时尽量避开多人共用的拥挤 Wi-Fi");
+        tips.push(t("网络不稳定：靠近路由器、关掉占带宽的下载，或切到 4G/5G 再打"));
+        tips.push(t("通话时尽量避开多人共用的拥挤 Wi-Fi"));
       } else {
-        tips.push("网络探测正常。如果通话仍失败，多半不是网络问题，把报告发给管理员排查服务配置");
+        tips.push(t("网络探测正常。如果通话仍失败，多半不是网络问题，把报告发给管理员排查服务配置"));
       }
     } else if (infoFailed) {
-      tips.push("连诊断信息都读不到，先检查设备网络，再点「重新检测」");
+      tips.push(t("连诊断信息都读不到，先检查设备网络，再点「重新检测」"));
     } else {
-      tips.push("通话服务还没配置好，这不是你网络的问题，请联系管理员");
+      tips.push(t("通话服务还没配置好，这不是你网络的问题，请联系管理员"));
     }
-    if (!online) tips.unshift("先恢复设备联网，再重新检测");
+    if (!online) tips.unshift(t("先恢复设备联网，再重新检测"));
 
     const stamp = new Date().toLocaleString("zh-CN", { hour12: false });
     const text = [
-      `越聊网络诊断报告（${stamp}）`,
+      t("越聊网络诊断报告（{stamp}）", { stamp }),
       ...out.map((r) => `${r.label}：${r.value}`),
-      tips.length ? `建议：${tips.join("；")}` : "",
+      tips.length ? t("建议：{tips}", { tips: tips.join("；") }) : "",
     ]
       .filter(Boolean)
       .join("\n");
@@ -188,13 +194,13 @@ export function NetworkDiagnostics({
     <div>
       {rows === null && !running ? (
         <p className={`text-sm leading-relaxed ${dim}`}>
-          一键检测这台设备到通话服务器的延迟、丢包与可达性，生成可复制的报告。
+          {t("一键检测这台设备到通话服务器的延迟、丢包与可达性，生成可复制的报告。")}
         </p>
       ) : null}
       {running && rows === null ? (
         <p className={`flex items-center gap-2 text-sm ${dim}`}>
           <span className="vt-blink inline-block h-2 w-2 rounded-full bg-[var(--orange)]" />
-          正在探测通话服务器（5 次）…
+          {t("正在探测通话服务器（5 次）…")}
         </p>
       ) : null}
       {rows ? (
@@ -214,7 +220,7 @@ export function NetworkDiagnostics({
       ) : null}
       {advice.length ? (
         <div className="mt-4">
-          <p className={`text-sm font-semibold ${ink}`}>建议</p>
+          <p className={`text-sm font-semibold ${ink}`}>{t("建议")}</p>
           <ul className={`vt-read mt-1.5 list-disc pl-5 text-sm ${dim}`}>
             {advice.map((a) => (
               <li key={a}>{a}</li>
@@ -236,7 +242,7 @@ export function NetworkDiagnostics({
               : "btn-gloss"
           }`}
         >
-          {running ? "检测中…" : rows ? "重新检测" : "开始检测"}
+          {running ? t("检测中…") : rows ? t("重新检测") : t("开始检测")}
         </button>
         {report ? (
           <button
@@ -255,7 +261,7 @@ export function NetworkDiagnostics({
             style={onDark ? undefined : { borderWidth: "0.5px" }}
           >
             {copied ? I.check(17) : I.copy(17)}
-            {copied ? "已复制" : "复制报告"}
+            {copied ? t("已复制") : t("复制报告")}
           </button>
         ) : null}
       </div>

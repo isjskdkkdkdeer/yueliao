@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Glass } from "glisse";
 import { api } from "./api";
+import { t } from "./i18n";
 import { MIC_AUDIO_CONSTRAINTS } from "./mic";
 import { I, vibrate } from "./ui";
 
@@ -24,12 +25,17 @@ interface Check {
   fix?: string;
 }
 
-const INITIAL: Check[] = [
-  { id: "camera", label: "摄像头", state: "pending", detail: "等待检测" },
-  { id: "mic", label: "麦克风", state: "pending", detail: "等待检测" },
-  { id: "speaker", label: "扬声器", state: "untested", detail: "播放测试音后请确认是否听到" },
-  { id: "network", label: "网络", state: "pending", detail: "等待检测" },
-];
+/* Built by a function, not a module-level constant, so the
+   labels/details resolve through t() in the UI language that is
+   current when the sheet opens. */
+function initialChecks(): Check[] {
+  return [
+    { id: "camera", label: t("摄像头"), state: "pending", detail: t("等待检测") },
+    { id: "mic", label: t("麦克风"), state: "pending", detail: t("等待检测") },
+    { id: "speaker", label: t("扬声器"), state: "untested", detail: t("播放测试音后请确认是否听到") },
+    { id: "network", label: t("网络"), state: "pending", detail: t("等待检测") },
+  ];
+}
 
 export function PreCallCheck({
   contactName,
@@ -42,15 +48,16 @@ export function PreCallCheck({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const [checks, setChecks] = useState<Check[]>(
-    kind === "voice"
-      ? INITIAL.map((c) =>
+  const [checks, setChecks] = useState<Check[]>(() => {
+    const initial = initialChecks();
+    return kind === "voice"
+      ? initial.map((c) =>
           c.id === "camera"
-            ? { ...c, state: "unavailable" as CheckState, detail: "语音通话不需要摄像头" }
+            ? { ...c, state: "unavailable" as CheckState, detail: t("语音通话不需要摄像头") }
             : c,
         )
-      : INITIAL,
-  );
+      : initial;
+  });
   const [running, setRunning] = useState(false);
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -69,36 +76,36 @@ export function PreCallCheck({
     if (!md?.getUserMedia) {
       setCheck("camera", {
         state: "unavailable",
-        detail: "不可用：此浏览器没有提供设备访问接口",
-        fix: "换用 Chrome / Safari 等现代浏览器再试",
+        detail: t("不可用：此浏览器没有提供设备访问接口"),
+        fix: t("换用 Chrome / Safari 等现代浏览器再试"),
       });
       setCheck("mic", {
         state: "unavailable",
-        detail: "不可用：此浏览器没有提供设备访问接口",
-        fix: "换用 Chrome / Safari 等现代浏览器再试",
+        detail: t("不可用：此浏览器没有提供设备访问接口"),
+        fix: t("换用 Chrome / Safari 等现代浏览器再试"),
       });
     } else {
       // Camera and mic are probed SEPARATELY so one denied device
       // doesn't mask the other's real state.
       if (kind === "video") {
-        setCheck("camera", { state: "checking", detail: "正在请求摄像头…" });
+        setCheck("camera", { state: "checking", detail: t("正在请求摄像头…") });
         try {
           const s = await md.getUserMedia({ video: true, audio: false });
           streamRef.current = s;
           const live = s.getVideoTracks().some((t) => t.readyState === "live");
           setCheck("camera", live
-            ? { state: "pass", detail: "已就绪" }
-            : { state: "fail", detail: "摄像头没有画面", fix: "检查摄像头是否被其他应用占用" });
+            ? { state: "pass", detail: t("已就绪") }
+            : { state: "fail", detail: t("摄像头没有画面"), fix: t("检查摄像头是否被其他应用占用") });
           s.getVideoTracks().forEach((t) => t.stop());
         } catch {
           setCheck("camera", {
             state: "fail",
-            detail: "不可用：权限被拒或没有摄像头",
-            fix: "在浏览器地址栏的站点设置里允许摄像头，然后重新检测",
+            detail: t("不可用：权限被拒或没有摄像头"),
+            fix: t("在浏览器地址栏的站点设置里允许摄像头，然后重新检测"),
           });
         }
       }
-      setCheck("mic", { state: "checking", detail: "正在请求麦克风…" });
+      setCheck("mic", { state: "checking", detail: t("正在请求麦克风…") });
       try {
         // Probe with the call's real capture constraints (AEC /
         // noise suppression / AGC on, mic.ts) so the check tests
@@ -112,14 +119,14 @@ export function PreCallCheck({
         streamRef.current = s;
         const live = s.getAudioTracks().some((t) => t.readyState === "live");
         setCheck("mic", live
-          ? { state: "pass", detail: "已就绪" }
-          : { state: "fail", detail: "麦克风没有声音输入", fix: "检查麦克风是否被占用或静音" });
+          ? { state: "pass", detail: t("已就绪") }
+          : { state: "fail", detail: t("麦克风没有声音输入"), fix: t("检查麦克风是否被占用或静音") });
         s.getAudioTracks().forEach((t) => t.stop());
       } catch {
         setCheck("mic", {
           state: "fail",
-          detail: "不可用：权限被拒或没有麦克风",
-          fix: "在浏览器地址栏的站点设置里允许麦克风，然后重新检测",
+          detail: t("不可用：权限被拒或没有麦克风"),
+          fix: t("在浏览器地址栏的站点设置里允许麦克风，然后重新检测"),
         });
       }
     }
@@ -127,7 +134,7 @@ export function PreCallCheck({
     // server; before configuration it is LiveKit's public host —
     // either way the number is a genuine round trip, labelled with
     // the host actually measured.
-    setCheck("network", { state: "checking", detail: "正在测延迟…" });
+    setCheck("network", { state: "checking", detail: t("正在测延迟…") });
     try {
       let base = "https://cloud.livekit.io";
       let hostLabel = "cloud.livekit.io";
@@ -148,14 +155,14 @@ export function PreCallCheck({
       const ms = Math.round(performance.now() - t0);
       setCheck("network", {
         state: ms <= 800 ? "pass" : "fail",
-        detail: `到 ${hostLabel} 约 ${ms} ms`,
-        fix: ms > 800 ? "延迟偏高：关代理、靠近路由器或切到 4G/5G 再打" : undefined,
+        detail: t("到 {host} 约 {ms} ms", { host: hostLabel, ms }),
+        fix: ms > 800 ? t("延迟偏高：关代理、靠近路由器或切到 4G/5G 再打") : undefined,
       });
     } catch {
       setCheck("network", {
         state: "fail",
-        detail: "请求到不了通话服务器",
-        fix: "关闭代理 / VPN，或换 Wi-Fi / 切手机流量后重新检测",
+        detail: t("请求到不了通话服务器"),
+        fix: t("关闭代理 / VPN，或换 Wi-Fi / 切手机流量后重新检测"),
       });
     }
     setRunning(false);
@@ -177,7 +184,7 @@ export function PreCallCheck({
       if (!Ctx) {
         setCheck("speaker", {
           state: "unavailable",
-          detail: "不可用：此浏览器没有音频播放接口",
+          detail: t("不可用：此浏览器没有音频播放接口"),
         });
         return;
       }
@@ -193,12 +200,12 @@ export function PreCallCheck({
       osc.connect(gain).connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.75);
-      setCheck("speaker", { state: "untested", detail: "已播放测试音，你听到声音了吗？" });
+      setCheck("speaker", { state: "untested", detail: t("已播放测试音，你听到声音了吗？") });
     } catch {
       setCheck("speaker", {
         state: "unavailable",
-        detail: "不可用：测试音播放失败",
-        fix: "检查设备音量与静音开关",
+        detail: t("不可用：测试音播放失败"),
+        fix: t("检查设备音量与静音开关"),
       });
     }
   };
@@ -217,10 +224,10 @@ export function PreCallCheck({
   const anyFail = checks.some((c) => c.state === "fail");
 
   return (
-    <div className="absolute inset-0 z-40" role="dialog" aria-modal="true" aria-label="通话前设备自检">
+    <div className="absolute inset-0 z-40" role="dialog" aria-modal="true" aria-label={t("通话前设备自检")}>
       <button
         type="button"
-        aria-label="取消自检"
+        aria-label={t("取消自检")}
         onClick={onCancel}
         className="vt-fade-in absolute inset-0 h-full w-full cursor-default bg-black/40"
       />
@@ -232,10 +239,13 @@ export function PreCallCheck({
           <span className="vt-grab block h-[5px] w-9 rounded-full" />
         </div>
         <h2 className="text-center text-lg font-semibold text-[var(--text)]">
-          拨打前自检
+          {t("拨打前自检")}
         </h2>
         <p className="mt-1 text-center text-sm text-[var(--dim)]">
-          给 {contactName} 打{kind === "video" ? "视频" : "语音"}电话前，先确认设备和网络
+          {t("给 {name} 打{kind}电话前，先确认设备和网络", {
+            name: contactName,
+            kind: t(kind === "video" ? "视频" : "语音"),
+          })}
         </p>
         <ul className="mt-4 flex flex-col">
           {checks.map((c, i) => (
@@ -255,27 +265,27 @@ export function PreCallCheck({
                         onClick={playTone}
                         className="lg-press rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-medium text-[var(--accent)]"
                       >
-                        播放测试音
+                        {t("播放测试音")}
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCheck("speaker", { state: "pass", detail: "已确认能听到测试音" })}
+                        onClick={() => setCheck("speaker", { state: "pass", detail: t("已确认能听到测试音") })}
                         className="lg-press rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-medium text-[var(--text)]"
                       >
-                        听到了
+                        {t("听到了")}
                       </button>
                       <button
                         type="button"
                         onClick={() =>
                           setCheck("speaker", {
                             state: "fail",
-                            detail: "没听到测试音",
-                            fix: "调高音量、关掉静音，或检查蓝牙耳机是否连着别的设备",
+                            detail: t("没听到测试音"),
+                            fix: t("调高音量、关掉静音，或检查蓝牙耳机是否连着别的设备"),
                           })
                         }
                         className="lg-press rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-medium text-[var(--text)]"
                       >
-                        没听到
+                        {t("没听到")}
                       </button>
                     </div>
                   ) : null}
@@ -287,7 +297,7 @@ export function PreCallCheck({
         </ul>
         {anyFail ? (
           <p role="alert" className="pt-1 text-sm leading-relaxed text-[var(--red)]">
-            有项目未通过：可以先按上面的指引修复并重新检测，也可以照常拨打（通话里可能没画面 / 没声音 / 连不上）。
+            {t("有项目未通过：可以先按上面的指引修复并重新检测，也可以照常拨打（通话里可能没画面 / 没声音 / 连不上）。")}
           </p>
         ) : null}
         <div className="mt-4 flex gap-2.5 pb-4">
@@ -297,7 +307,7 @@ export function PreCallCheck({
             className="lg-press rounded-2xl border border-[var(--card-border)] bg-[var(--surface)] px-5 py-3.5 text-base font-semibold text-[var(--text)]"
             style={{ borderWidth: "0.5px" }}
           >
-            取消
+            {t("取消")}
           </button>
           <button
             type="button"
@@ -305,7 +315,7 @@ export function PreCallCheck({
             onClick={() => void runChecks()}
             className="lg-press rounded-2xl bg-[var(--surface-2)] px-5 py-3.5 text-base font-semibold text-[var(--accent)] disabled:opacity-40"
           >
-            重新检测
+            {t("重新检测")}
           </button>
           <button
             type="button"
@@ -316,7 +326,7 @@ export function PreCallCheck({
             }}
             className="btn-gloss lg-press flex-1 rounded-2xl py-3.5 text-base font-semibold"
           >
-            开始通话
+            {t("开始通话")}
           </button>
         </div>
       </Glass>

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "./fields.generated";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
+import { t } from "./i18n";
 import { ahaClaim } from "./aha";
 import {
 Avatar,
@@ -133,7 +134,7 @@ function ContactFormSheet({
       qc.invalidateQueries({ queryKey: ["contacts"] });
       onClose();
       if (initial) {
-        notify("联系人已更新");
+        notify(t("联系人已更新"));
         return;
       }
       // Aha (07): the FIRST contact ever is a milestone, judged
@@ -144,14 +145,14 @@ function ContactFormSheet({
         .listContacts({})
         .then((r) => {
           if (r.contacts.length === 1 && ahaClaim("contact")) {
-            celebrate("第一位联系人 — 点名字就能拨打双语电话");
+            celebrate(t("第一位联系人 — 点名字就能拨打双语电话"));
           } else {
-            notify("联系人已添加");
+            notify(t("联系人已添加"));
           }
         })
-        .catch(() => notify("联系人已添加"));
+        .catch(() => notify(t("联系人已添加")));
     },
-    onError: (e) => setError(e instanceof Error ? e.message : "保存失败：没有存上，请检查网络后重试"),
+    onError: (e) => setError(e instanceof Error ? e.message : t("保存失败：没有存上，请检查网络后重试")),
   });
 
   // Fields are wells sunk into the sheet's ground (Tactile): no
@@ -160,11 +161,11 @@ function ContactFormSheet({
     "vt-well w-full rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]";
 
   return (
-    <Sheet open={open} onClose={onClose} title={initial ? "编辑联系人" : "新建联系人"}>
+    <Sheet open={open} onClose={onClose} title={initial ? t("编辑联系人") : t("新建联系人")}>
       <div className="flex flex-col gap-3 pb-4">
         <div>
           <label htmlFor="contact-name" className="mb-1.5 block text-sm text-[var(--dim)]">
-            姓名 *
+            {t("姓名 *")}
           </label>
           <input
             id="contact-name"
@@ -172,13 +173,13 @@ function ContactFormSheet({
             className={inputCls}
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="例如：Nguyen Van An / 阿安"
+            placeholder={t("例如：Nguyen Van An / 阿安")}
             autoComplete="off"
           />
         </div>
         <div>
           <label htmlFor="contact-phone" className="mb-1.5 block text-sm text-[var(--dim)]">
-            电话（选填）
+            {t("电话（选填）")}
           </label>
           <input
             id="contact-phone"
@@ -193,7 +194,7 @@ function ContactFormSheet({
         </div>
         <div>
           <label htmlFor="contact-note" className="mb-1.5 block text-sm text-[var(--dim)]">
-            备注（选填）
+            {t("备注（选填）")}
           </label>
           <input
             id="contact-note"
@@ -201,7 +202,7 @@ function ContactFormSheet({
             className={inputCls}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="例如：河内工厂 · 采购负责人"
+            placeholder={t("例如：河内工厂 · 采购负责人")}
             autoComplete="off"
           />
         </div>
@@ -215,7 +216,7 @@ function ContactFormSheet({
           disabled={save.isPending}
           onClick={() => {
             if (!name.trim()) {
-              setError("请填写姓名");
+              setError(t("请填写姓名"));
               return;
             }
             setError("");
@@ -223,7 +224,7 @@ function ContactFormSheet({
           }}
           className="btn-gloss lg-press mt-1 w-full rounded-2xl py-3.5 text-base font-medium disabled:opacity-50"
         >
-          {save.isPending ? "保存中…" : "保存联系人"}
+          {save.isPending ? t("保存中…") : t("保存联系人")}
         </button>
       </div>
     </Sheet>
@@ -348,11 +349,11 @@ function ContactProfile({
       className="absolute inset-0 z-40"
       role="dialog"
       aria-modal="true"
-      aria-label={`${contact.name} 的个人资料`}
+      aria-label={t("{contact_name} 的个人资料", { contact_name: contact.name })}
     >
       <button
         type="button"
-        aria-label="关闭个人资料"
+        aria-label={t("关闭个人资料")}
         onClick={() => exitThen()}
         className={`absolute inset-0 h-full w-full cursor-default bg-black/40 backdrop-blur-[6px] ${
           closing ? "vt-scrim-out" : grabbed ? "" : "vt-scrim-in"
@@ -414,7 +415,7 @@ function ContactProfile({
         >
           <button
             type="button"
-            aria-label="关闭"
+            aria-label={t("关闭")}
             onClick={() => exitThen()}
             className="vt-hit absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface-3)]/70 text-[var(--dim)]"
           >
@@ -424,22 +425,22 @@ function ContactProfile({
           <div className="flex flex-col items-center text-center">
             <h2 className="text-xl font-semibold text-[var(--text)]">{contact.name}</h2>
             <p className="mt-0.5 text-sm text-[var(--dim)]">
-              {[contact.note, contact.phone].filter(Boolean).join(" · ") || "越南联系人"}
+              {[contact.note, contact.phone].filter(Boolean).join(" · ") || t("越南联系人")}
             </p>
           </div>
 
           <dl className="mt-4">
             <div className="flex items-baseline justify-between gap-4 py-2">
-              <dt className="shrink-0 text-sm text-[var(--dim)]">电话</dt>
+              <dt className="shrink-0 text-sm text-[var(--dim)]">{t("电话")}</dt>
               <dd className="truncate text-base text-[var(--text)]">
-                {contact.phone || "未填写"}
+                {contact.phone || t("未填写")}
               </dd>
             </div>
             <div className="vt-hairline" />
             <div className="flex items-baseline justify-between gap-4 py-2">
-              <dt className="shrink-0 text-sm text-[var(--dim)]">备注</dt>
+              <dt className="shrink-0 text-sm text-[var(--dim)]">{t("备注")}</dt>
               <dd className="truncate text-base text-[var(--text)]">
-                {contact.note || "未填写"}
+                {contact.note || t("未填写")}
               </dd>
             </div>
           </dl>
@@ -451,7 +452,7 @@ function ContactProfile({
               className="lg-press flex flex-col items-center gap-1.5 rounded-[8px] glass-chip py-3.5 text-[var(--accent)]"
             >
               {I.chat(24)}
-              <span className="text-sm font-medium text-[var(--text)]">发消息</span>
+              <span className="text-sm font-medium text-[var(--text)]">{t("发消息")}</span>
             </button>
             <button
               type="button"
@@ -462,7 +463,7 @@ function ContactProfile({
               className="lg-press flex flex-col items-center gap-1.5 rounded-[8px] glass-chip py-3.5 text-[var(--accent)]"
             >
               {I.video(24)}
-              <span className="text-sm font-medium text-[var(--text)]">视频通话</span>
+              <span className="text-sm font-medium text-[var(--text)]">{t("视频通话")}</span>
             </button>
             <button
               type="button"
@@ -473,7 +474,7 @@ function ContactProfile({
               className="lg-press flex flex-col items-center gap-1.5 rounded-[8px] glass-chip py-3.5 text-[var(--accent)]"
             >
               {I.phone(24)}
-              <span className="text-sm font-medium text-[var(--text)]">语音通话</span>
+              <span className="text-sm font-medium text-[var(--text)]">{t("语音通话")}</span>
             </button>
           </div>
 
@@ -483,7 +484,7 @@ function ContactProfile({
               onClick={() => exitThen(onEdit)}
               className="flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--text)] active:bg-[var(--surface-3)]"
             >
-              <span className="text-[var(--dim)]">{I.pencil(19)}</span> 编辑联系人
+              <span className="text-[var(--dim)]">{I.pencil(19)}</span> {t("编辑联系人")}
             </button>
             <div className="ml-[47px] vt-hairline" />
             <button
@@ -491,7 +492,7 @@ function ContactProfile({
               onClick={onDelete}
               className="flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--red)] active:bg-[var(--surface-3)]"
             >
-              <span>{I.trash(19)}</span> 删除联系人
+              <span>{I.trash(19)}</span> {t("删除联系人")}
             </button>
           </div>
         </div>
@@ -531,12 +532,12 @@ function InviteSheet({
 
   // Add-by-ID: the reverse direction of the invite. The other
   // side sends me THEIR YueLiao ID; I type it here with the name
-  // they go by. addFriendById VERIFIES the ID against the
-  // accounts on this server (unknown ID, own ID and not-logged-in
-  // all come back as plain errors shown below) and creates the
-  // friendship both ways, so the other side sees me too. The ID
-  // is kept on the contact's note, so it stays visible on their
-  // profile.
+  // they go by. The server verifies the ID against the accounts
+  // table — it must belong to a real account — and creates the
+  // friendship on BOTH sides, so the other side finds me in
+  // their contacts too. Server refusals (no such ID, already
+  // friends, my own ID, not signed in) are shown verbatim under
+  // the form.
   const [friendId, setFriendId] = useState("");
   const [friendName, setFriendName] = useState("");
   const [addError, setAddError] = useState("");
@@ -546,103 +547,108 @@ function InviteSheet({
         yueliao_id: friendId.trim().toUpperCase(),
         name: friendName.trim(),
       }),
-    onSuccess: (data) => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["contacts"] });
+      if (res.already_friend) {
+        // Already friends: say so under the form, keep the sheet
+        // open — nothing was created and nothing needs closing.
+        setAddError(t("对方已经是你的联系人了"));
+        return;
+      }
       setFriendId("");
       setFriendName("");
       setAddError("");
       onClose();
-      if (data.already_friend) {
-        notify("已经是好友");
-        return;
-      }
       // Same first-contact milestone as the form sheet: adding by
       // ID is still adding your first friend.
       void api
         .listContacts({})
         .then((r) => {
           if (r.contacts.length === 1 && ahaClaim("contact")) {
-            celebrate("第一位联系人 — 点名字就能拨打双语电话");
+            celebrate(t("第一位联系人 — 点名字就能拨打双语电话"));
           } else {
-            notify("已添加为联系人");
+            notify(t("已添加为联系人"));
           }
         })
-        .catch(() => notify("已添加为联系人"));
+        .catch(() => notify(t("已添加为联系人")));
     },
-    onError: (e) =>
+    onError: (e) => {
+      // The server's own refusal wording shows as-is; a transport
+      // failure (no Chinese message to show) falls back to the
+      // network wording.
+      const raw = e instanceof Error ? e.message : "";
       setAddError(
-        e instanceof Error && e.message
-          ? e.message
-          : "添加失败，请检查网络后重试",
-      ),
+        /[一-鿿]/.test(raw) ? raw : t("添加失败，请检查网络后重试"),
+      );
+    },
   });
   const submitAddFriend = () => {
     const id = friendId.trim().toUpperCase();
     if (!/^VT\d{9}$/.test(id)) {
-      setAddError("越聊 ID 格式不对：应为 VT 加 9 位数字");
+      setAddError(t("越聊 ID 格式不对：应为 VT 加 9 位数字"));
       return;
     }
     if (myId && id === myId) {
-      setAddError("这是你自己的 ID，请输入对方的 ID");
+      setAddError(t("这是你自己的 ID，请输入对方的 ID"));
       return;
     }
     if (!friendName.trim()) {
-      setAddError("请填写对方的名字");
+      setAddError(t("请填写对方的名字"));
       return;
     }
     setAddError("");
     addFriend.mutate();
   };
-  const inviteText = `我在用「越聊」和越南伙伴打带中越双语字幕的视频通话。装好越聊后，用我的越聊 ID 加我为好友：${myId}。加好后点我的名字就能直接拨打，通话里说话自动出双语字幕。`;
+  const inviteText = t("我在用「越聊」和越南伙伴打带中越双语字幕的视频通话。装好越聊后，用我的越聊 ID 加我为好友：{myId}。加好后点我的名字就能直接拨打，通话里说话自动出双语字幕。", { myId });
 
   const copyId = async () => {
     if (!myId) return;
-    if (await copyText(myId)) notify("越聊 ID 已复制");
-    else notify("复制失败，请长按 ID 手动复制", "error");
+    if (await copyText(myId)) notify(t("越聊 ID 已复制"));
+    else notify(t("复制失败，请长按 ID 手动复制"), "error");
   };
 
   const shareInvite = async () => {
     if (!myId) return;
     if (typeof navigator !== "undefined" && navigator.share) {
       try {
-        await navigator.share({ title: "邀请你用越聊", text: inviteText });
+        await navigator.share({ title: t("邀请你用越聊"), text: inviteText });
       } catch {
         // User dismissed the share sheet — nothing to report.
       }
       return;
     }
     if (await copyText(inviteText)) {
-      notify("邀请文案已复制，粘贴发送给对方吧");
+      notify(t("邀请文案已复制，粘贴发送给对方吧"));
     } else {
-      notify("分享失败，请复制 ID 发送给对方", "error");
+      notify(t("分享失败，请复制 ID 发送给对方"), "error");
     }
   };
 
   return (
-    <Sheet open={open} onClose={onClose} title="邀请好友">
+    <Sheet open={open} onClose={onClose} title={t("邀请好友")}>
       <div className="flex flex-col gap-3 pb-4">
         <p className="text-base leading-relaxed text-[var(--text)]">
-          把你的越聊 ID 发给对方。对方装好越聊后用这个 ID 加你为好友，你们就是联系人了——点名字直接拨打，进的是同一间通话，不用再发房间链接。
+          {t("把你的越聊 ID 发给对方。对方装好越聊后用这个 ID 加你为好友，你们就是联系人了——点名字直接拨打，进的是同一间通话，不用再发房间链接。")}
         </p>
         {settings.isError ? (
           <div className="rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
-            <p className="text-base text-[var(--text)]">越聊 ID 加载失败</p>
-            <p className="mt-0.5 text-sm text-[var(--dim)]">请检查网络后重试。</p>
+            <p className="text-base text-[var(--text)]">{t("越聊 ID 加载失败")}</p>
+            <p className="mt-0.5 text-sm text-[var(--dim)]">{t("请检查网络后重试。")}</p>
             <button
               type="button"
               onClick={() => void settings.refetch()}
               className="mt-2.5 rounded-full glass-chip px-4 py-2 text-sm font-medium text-[var(--accent)]"
             >
-              重新加载
+              {t("重新加载")}
             </button>
           </div>
         ) : (
           <>
             <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
               <span className="min-w-0">
-                <span className="block text-sm text-[var(--dim)]">我的越聊 ID</span>
+                <span className="block text-sm text-[var(--dim)]">{t("我的越聊 ID")}</span>
                 <span className="block truncate text-xl font-semibold tracking-wide text-[var(--text)] tabular-nums">
-                  {myId || "加载中…"}
+                  {myId || t("加载中…")}
                 </span>
               </span>
               <button
@@ -651,7 +657,7 @@ function InviteSheet({
                 disabled={!myId}
                 className="lg-press flex shrink-0 items-center gap-1.5 rounded-full glass-chip px-3.5 py-2 text-sm font-medium text-[var(--accent)] disabled:opacity-50"
               >
-                {I.copy(16)} 复制 ID
+                {I.copy(16)} {t("复制 ID")}
               </button>
             </div>
             <button
@@ -660,39 +666,40 @@ function InviteSheet({
               disabled={!myId}
               className="btn-gloss lg-press flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-base font-medium disabled:opacity-50"
             >
-              {I.share(18)} 分享给好友
+              {I.share(18)} {t("分享给好友")}
             </button>
             <p className="text-sm leading-relaxed text-[var(--faint)]">
-              对方还没装越聊也没关系：把 ID 连同邀请一起发过去，对方装好后加你即可。
+              {t("对方还没装越聊也没关系：把 ID 连同邀请一起发过去，对方装好后加你即可。")}
             </p>
           </>
         )}
         <div className="vt-hairline" />
         <div>
-          <p className="text-base font-medium text-[var(--text)]">用对方的 ID 添加好友</p>
+          <p className="text-base font-medium text-[var(--text)]">{t("用对方的 ID 添加好友")}</p>
           <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">
-            对方把他的越聊 ID 发给你后，填在这里就能把他加进联系人。
+            {t("对方把他的越聊 ID 发给你后，填在这里就能把他加进联系人。")}
           </p>
           <label className="mt-3 block">
-            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">对方的越聊 ID</span>
+            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">{t("对方的越聊 ID")}</span>
             <input
-              aria-label="对方的越聊 ID"
+              {...FIELDS.addFriendById.yueliao_id}
+              aria-label={t("对方的越聊 ID")}
               value={friendId}
               onChange={(e) => setFriendId(e.target.value)}
-              placeholder="VT + 9 位数字"
+              placeholder={t("VT + 9 位数字")}
               autoCapitalize="characters"
               autoCorrect="off"
               className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] tabular-nums outline-none placeholder:text-[var(--faint)]"
             />
           </label>
           <label className="mt-3 block">
-            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">对方的名字</span>
+            <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">{t("对方的名字")}</span>
             <input
-              {...FIELDS.addContact.name}
-              aria-label="对方的名字"
+              {...FIELDS.addFriendById.name}
+              aria-label={t("对方的名字")}
               value={friendName}
               onChange={(e) => setFriendName(e.target.value)}
-              placeholder="例如：阮文安"
+              placeholder={t("例如：阮文安")}
               className="vt-well min-h-[44px] w-full rounded-2xl px-3.5 text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
             />
           </label>
@@ -708,7 +715,7 @@ function InviteSheet({
             className="lg-press mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-[var(--card-border)] bg-[var(--surface)] py-3.5 text-base font-semibold text-[var(--accent)] disabled:opacity-50"
             style={{ borderWidth: "0.5px" }}
           >
-            {addFriend.isPending ? "添加中…" : "添加为联系人"}
+            {addFriend.isPending ? t("添加中…") : t("添加为联系人")}
           </button>
         </div>
       </div>
@@ -749,7 +756,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         origin ?? undefined,
       );
     },
-    onError: () => nav.notify("打开会话失败：会话暂时打不开，请检查网络后重试", "error"),
+    onError: () => nav.notify(t("打开会话失败：会话暂时打不开，请检查网络后重试"), "error"),
   });
 
   const del = useMutation({
@@ -759,9 +766,9 @@ export function ContactsPage({ nav }: { nav: Nav }) {
       qc.invalidateQueries({ queryKey: ["conversations"] });
       setConfirmDelete(false);
       setActive(null);
-      nav.notify("联系人已删除");
+      nav.notify(t("联系人已删除"));
     },
-    onError: () => nav.notify("删除失败：记录还在，请检查网络后重试", "error"),
+    onError: () => nav.notify(t("删除失败：记录还在，请检查网络后重试"), "error"),
   });
 
   const filtered = useMemo(() => {
@@ -791,12 +798,12 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         }
         aria-hidden={searchFocus || undefined}
       >
-        <PageHeader title="联系人">
-          <HeaderIconButton label="邀请好友" onClick={() => setInviteOpen(true)}>
+        <PageHeader title={t("联系人")}>
+          <HeaderIconButton label={t("邀请好友")} onClick={() => setInviteOpen(true)}>
             {I.share(19)}
           </HeaderIconButton>
           <HeaderIconButton
-            label="新建联系人"
+            label={t("新建联系人")}
             onClick={() => {
               setEditing(null);
               setFormOpen(true);
@@ -815,7 +822,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
           <div className="vt-card flex flex-1 items-center gap-2 rounded-full bg-[var(--surface)] px-3.5 py-2 text-[var(--dim)]">
             {I.search(18)}
             <input
-              aria-label="搜索联系人"
+              aria-label={t("搜索联系人")}
               className="min-h-0 w-full bg-transparent text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -823,10 +830,10 @@ export function ContactsPage({ nav }: { nav: Nav }) {
               onBlur={() => {
                 if (!query) setSearchFocus(false);
               }}
-              placeholder="搜索姓名、备注或电话"
+              placeholder={t("搜索姓名、备注或电话")}
             />
             {query ? (
-              <button type="button" aria-label="清除搜索" onClick={() => setQuery("")} className="vt-hit flex shrink-0 items-center justify-center text-[var(--faint)]">
+              <button type="button" aria-label={t("清除搜索")} onClick={() => setQuery("")} className="vt-hit flex shrink-0 items-center justify-center text-[var(--faint)]">
                 {I.x(16)}
               </button>
             ) : null}
@@ -834,7 +841,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
           {searchFocus ? (
             <button
               type="button"
-              aria-label="取消搜索"
+              aria-label={t("取消搜索")}
               onClick={() => {
                 setQuery("");
                 setSearchFocus(false);
@@ -842,7 +849,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
               }}
               className="vt-cancel-in shrink-0 text-base font-medium text-[var(--accent)]"
             >
-              取消
+              {t("取消")}
             </button>
           ) : null}
         </div>
@@ -859,21 +866,21 @@ export function ContactsPage({ nav }: { nav: Nav }) {
           <SkeletonRows />
         ) : contacts.isError ? (
           <ErrorState
-            message={contacts.error instanceof Error ? contacts.error.message : "请检查网络后重试"}
+            message={contacts.error instanceof Error ? contacts.error.message : t("请检查网络后重试")}
             onRetry={() => contacts.refetch()}
           />
         ) : filtered.length === 0 ? (
           query ? (
             <EmptyState
               icon={I.search(32)}
-              title="没有找到联系人"
-              hint={`没有与“${query}”匹配的联系人，换个关键词试试。`}
+              title={t("没有找到联系人")}
+              hint={t("没有与“{query}”匹配的联系人，换个关键词试试。", { query })}
             />
           ) : (
             <EmptyState
               icon={I.contacts(34)}
-              title="还没有联系人"
-              hint="添加你要沟通的越南伙伴，之后就能直接给他们发双语消息、打带字幕的视频通话。"
+              title={t("还没有联系人")}
+              hint={t("添加你要沟通的越南伙伴，之后就能直接给他们发双语消息、打带字幕的视频通话。")}
               action={
                 <PrimaryButton
                   onClick={() => {
@@ -881,7 +888,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
                     setFormOpen(true);
                   }}
                 >
-                  {I.plus(18)} 添加联系人
+                  {I.plus(18)} {t("添加联系人")}
                 </PrimaryButton>
               }
             />
@@ -919,7 +926,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-base font-medium text-[var(--text)]">{c.name}</span>
                       <span className="block truncate text-sm text-[var(--dim)]">
-                        {c.note || c.phone || "越南联系人"}
+                        {c.note || c.phone || t("越南联系人")}
                       </span>
                     </span>
                   </button>
@@ -927,7 +934,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
                       row's trailing edge — one tap, no profile detour */}
                   <button
                     type="button"
-                    aria-label={`给 ${c.name} 打语音电话`}
+                    aria-label={t("给 {contact_name} 打语音电话", { contact_name: c.name })}
                     onClick={(e) => {
                       vibrate(6);
                       nav.startCall({ id: c.id, name: c.name }, "voice", rectOrigin(e.currentTarget));
@@ -938,7 +945,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
                   </button>
                   <button
                     type="button"
-                    aria-label={`给 ${c.name} 打视频电话`}
+                    aria-label={t("给 {contact_name} 打视频电话", { contact_name: c.name })}
                     onClick={(e) => {
                       vibrate(6);
                       nav.startCall({ id: c.id, name: c.name }, "video", rectOrigin(e.currentTarget));
@@ -957,7 +964,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         )}
         {filtered.length > 0 && !contacts.isPending && !contacts.isError ? (
           <p className="pt-4 text-center text-xs text-[var(--faint)]">
-            {query ? `找到 ${filtered.length} 位联系人` : `共 ${filtered.length} 位联系人`}
+            {query ? t("找到 {count} 位联系人", { count: filtered.length }) : t("共 {count} 位联系人", { count: filtered.length })}
           </p>
         ) : null}
       </div>
@@ -982,9 +989,9 @@ export function ContactsPage({ nav }: { nav: Nav }) {
 
       <ConfirmSheet
         open={confirmDelete}
-        title={`删除联系人“${active?.name ?? ""}”？`}
-        message="该联系人的全部聊天记录会一并删除，通话记录会保留。此操作无法撤销。"
-        confirmLabel="删除联系人"
+        title={t("删除联系人“{contact_name}”？", { contact_name: active?.name ?? "" })}
+        message={t("该联系人的全部聊天记录会一并删除，通话记录会保留。此操作无法撤销。")}
+        confirmLabel={t("删除联系人")}
         onClose={() => setConfirmDelete(false)}
         onConfirm={() => active && del.mutate(active.id)}
       />
@@ -1021,16 +1028,16 @@ export function CallsPage({ nav }: { nav: Nav }) {
       qc.invalidateQueries({ queryKey: ["calls"] });
       setConfirmCall(null);
     },
-    onError: () => nav.notify("删除失败：记录还在，请检查网络后重试", "error"),
+    onError: () => nav.notify(t("删除失败：记录还在，请检查网络后重试"), "error"),
   });
   const clear = useMutation({
     mutationFn: () => api.clearCalls({}),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["calls"] });
       setConfirmClear(false);
-      nav.notify("通话记录已清空");
+      nav.notify(t("通话记录已清空"));
     },
-    onError: () => nav.notify("清空失败：记录还在，请检查网络后重试", "error"),
+    onError: () => nav.notify(t("清空失败：记录还在，请检查网络后重试"), "error"),
   });
 
   const rows = calls.data?.calls ?? [];
@@ -1038,14 +1045,14 @@ export function CallsPage({ nav }: { nav: Nav }) {
 
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title="通话">
+      <PageHeader title={t("通话")}>
         {rows.length > 0 ? (
           <button
             type="button"
             onClick={() => setConfirmClear(true)}
             className="vt-hit px-2 pb-0.5 text-base text-[var(--red)]"
           >
-            清空
+            {t("清空")}
           </button>
         ) : null}
       </PageHeader>
@@ -1059,11 +1066,11 @@ export function CallsPage({ nav }: { nav: Nav }) {
               // to the contacts tab with a wrong instruction on a
               // slow first load is a false dead end.
               if (contacts.isPending) {
-                nav.notify("联系人加载中，请稍候");
+                nav.notify(t("联系人加载中，请稍候"));
                 return;
               }
               if ((contacts.data?.contacts.length ?? 0) === 0) {
-                nav.notify("先添加一位联系人，再发起通话");
+                nav.notify(t("先添加一位联系人，再发起通话"));
                 nav.goContacts();
                 return;
               }
@@ -1081,8 +1088,8 @@ export function CallsPage({ nav }: { nav: Nav }) {
               {I.video(22)}
             </span>
             <span className="flex-1">
-              <span className="block text-base font-semibold text-[var(--text)]">发起通话</span>
-              <span className="block text-sm text-[var(--dim)]">选择联系人后可打语音或视频 · 通话中可生成双语字幕</span>
+              <span className="block text-base font-semibold text-[var(--text)]">{t("发起通话")}</span>
+              <span className="block text-sm text-[var(--dim)]">{t("选择联系人后可打语音或视频 · 通话中可生成双语字幕")}</span>
             </span>
             <span className="text-[var(--faint)]">{I.chevR(18)}</span>
           </button>
@@ -1092,18 +1099,18 @@ export function CallsPage({ nav }: { nav: Nav }) {
           <SkeletonRows />
         ) : calls.isError ? (
           <ErrorState
-            message={calls.error instanceof Error ? calls.error.message : "请检查网络后重试"}
+            message={calls.error instanceof Error ? calls.error.message : t("请检查网络后重试")}
             onRetry={() => calls.refetch()}
           />
         ) : rows.length === 0 ? (
           <EmptyState
             icon={I.phone(34)}
-            title="暂无通话记录"
-            hint="你拨打或接听的每一通电话都会记在这里，包含时长与时间。"
+            title={t("暂无通话记录")}
+            hint={t("你拨打或接听的每一通电话都会记在这里，包含时长与时间。")}
           />
         ) : (
           <>
-            <h2 className="px-4 pt-6 pb-2 text-sm font-semibold text-[var(--dim)]">最近通话</h2>
+            <h2 className="px-4 pt-6 pb-2 text-sm font-semibold text-[var(--dim)]">{t("最近通话")}</h2>
             <ul ref={flipRef} className="vt-card mx-4 overflow-hidden rounded-[20px] bg-[var(--surface)]">
               {rows.map((c, idx) => (
                 <CallListRow
@@ -1114,29 +1121,29 @@ export function CallsPage({ nav }: { nav: Nav }) {
                     if (c.contact_id) {
                       nav.startCall({ id: c.contact_id, name: c.contact_name }, c.kind, origin);
                     } else {
-                      nav.notify("该联系人已删除，无法回拨", "error");
+                      nav.notify(t("该联系人已删除，无法回拨"), "error");
                     }
                   }}
                   onDelete={() => setConfirmCall(c)}
                 />
               ))}
             </ul>
-            <p className="pt-4 text-center text-xs text-[var(--faint)]">共 {rows.length} 条通话记录</p>
+            <p className="pt-4 text-center text-xs text-[var(--faint)]">{t("共 {count} 条通话记录", { count: rows.length })}</p>
           </>
         )}
       </div>
 
-      <Sheet open={pickerOpen} onClose={() => setPickerOpen(false)} title="选择联系人">
+      <Sheet open={pickerOpen} onClose={() => setPickerOpen(false)} title={t("选择联系人")}>
         {contacts.isPending ? (
           <SkeletonBareRows />
         ) : contacts.isError ? (
           <SheetErrorState
-            message="联系人加载失败：名单还在，只是暂时读不到，请检查网络后重试。"
+            message={t("联系人加载失败：名单还在，只是暂时读不到，请检查网络后重试。")}
             onRetry={() => void contacts.refetch()}
           />
         ) : (contacts.data?.contacts.length ?? 0) === 0 ? (
           <p className="py-6 text-center text-sm text-[var(--dim)]">
-            还没有联系人，先到「联系人」页添加一位再来拨打。
+            {t("还没有联系人，先到「联系人」页添加一位再来拨打。")}
           </p>
         ) : (
         <ul className="pb-4">
@@ -1163,12 +1170,12 @@ export function CallsPage({ nav }: { nav: Nav }) {
                 <Avatar name={c.name} size={42} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-base font-medium text-[var(--text)]">{c.name}</span>
-                  <span className="block truncate text-sm text-[var(--dim)]">{c.note || c.phone || "越南联系人"}</span>
+                  <span className="block truncate text-sm text-[var(--dim)]">{c.note || c.phone || t("越南联系人")}</span>
                 </span>
               </button>
               <button
                 type="button"
-                aria-label={`给 ${c.name} 打语音电话`}
+                aria-label={t("给 {contact_name} 打语音电话", { contact_name: c.name })}
                 onClick={(e) => {
                   const o = rectOrigin(e.currentTarget);
                   setPickerOpen(false);
@@ -1180,7 +1187,7 @@ export function CallsPage({ nav }: { nav: Nav }) {
               </button>
               <button
                 type="button"
-                aria-label={`给 ${c.name} 打视频电话`}
+                aria-label={t("给 {contact_name} 打视频电话", { contact_name: c.name })}
                 onClick={(e) => {
                   const o = rectOrigin(e.currentTarget);
                   setPickerOpen(false);
@@ -1198,9 +1205,9 @@ export function CallsPage({ nav }: { nav: Nav }) {
 
       <ConfirmSheet
         open={confirmCall !== null}
-        title={`删除与“${confirmCall?.contact_name ?? ""}”的这条通话记录？`}
-        message="只删除这一条记录，无法撤销。"
-        confirmLabel="删除记录"
+        title={t("删除与“{contact_name}”的这条通话记录？", { contact_name: confirmCall?.contact_name ?? "" })}
+        message={t("只删除这一条记录，无法撤销。")}
+        confirmLabel={t("删除记录")}
         onClose={() => setConfirmCall(null)}
         onConfirm={() => {
           if (confirmCall) del.mutate(confirmCall.id);
@@ -1209,9 +1216,9 @@ export function CallsPage({ nav }: { nav: Nav }) {
 
       <ConfirmSheet
         open={confirmClear}
-        title="清空全部通话记录？"
-        message="此操作无法撤销。"
-        confirmLabel="清空记录"
+        title={t("清空全部通话记录？")}
+        message={t("此操作无法撤销。")}
+        confirmLabel={t("清空记录")}
         onClose={() => setConfirmClear(false)}
         onConfirm={() => clear.mutate()}
       />
@@ -1231,8 +1238,8 @@ function CallListRow({
   onDelete: () => void;
 }) {
   const dirLabel =
-    call.direction === "out" ? "呼出" : call.direction === "in" ? "呼入" : "未接";
-  const kindLabel = call.kind === "video" ? "视频通话" : "语音通话";
+    call.direction === "out" ? t("呼出") : call.direction === "in" ? t("呼入") : t("未接");
+  const kindLabel = call.kind === "video" ? t("视频通话") : t("语音通话");
   // An unanswered call's duration IS "未接通" (fmtDuration(0)) —
   // printing the direction word too （呼出 · 未接通 / 未接 · 未接通）
   // duplicates the same fact, and the doubled phrase is what
@@ -1241,7 +1248,7 @@ function CallListRow({
   // beside it still shows 呼出 / 呼入 / 未接.
   const meta =
     call.duration_sec <= 0
-      ? `${kindLabel} · 未接通`
+      ? t("{kindLabel} · 未接通", { kindLabel })
       : `${kindLabel} · ${dirLabel} · ${fmtDuration(call.duration_sec)}`;
   return (
     <li data-flip-id={call.id}>
@@ -1249,7 +1256,7 @@ function CallListRow({
         <button
           type="button"
           onClick={(e) => onRecall(rectOrigin(e.currentTarget.querySelector("div")))}
-          aria-label={`回拨 ${call.contact_name}`}
+          aria-label={t("回拨 {contact_name}", { contact_name: call.contact_name })}
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
           <Avatar name={call.contact_name || "?"} size={46} />
@@ -1266,7 +1273,7 @@ function CallListRow({
                   call.direction === "missed" ? "text-[var(--red)]" : "text-[var(--text)]"
                 }`}
               >
-                {call.contact_name || "未知联系人"}
+                {call.contact_name || t("未知联系人")}
               </span>
               <span className="shrink-0 text-sm tabular-nums text-[var(--faint)]">{fmtListTime(call.created_at)}</span>
             </span>
@@ -1280,7 +1287,7 @@ function CallListRow({
         </button>
         <button
           type="button"
-          aria-label={`删除与 ${call.contact_name} 的通话记录`}
+          aria-label={t("删除与 {contact_name} 的通话记录", { contact_name: call.contact_name })}
           onClick={onDelete}
           className="vt-hit flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--faint)] active:bg-[var(--surface-2)]"
         >
@@ -1314,9 +1321,9 @@ export function TranslationHistorySheet({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["translations"] });
       setConfirmClear(false);
-      notify("翻译历史已清空");
+      notify(t("翻译历史已清空"));
     },
-    onError: () => notify("清空失败：历史还在，请检查网络后重试", "error"),
+    onError: () => notify(t("清空失败：历史还在，请检查网络后重试"), "error"),
   });
   const [copiedId, setCopiedId] = useState<number | null>(null);
   // Clearing history is destructive and was the one clear action
@@ -1326,48 +1333,48 @@ export function TranslationHistorySheet({
 
   return (
     <>
-    <Sheet open={open} onClose={onClose} title="翻译历史">
+    <Sheet open={open} onClose={onClose} title={t("翻译历史")}>
       <div className="pb-4">
         {history.isPending ? (
           <SkeletonCards />
         ) : history.isError ? (
           <SheetErrorState
-            message="翻译记录加载失败：记录还在，只是暂时读不到，请检查网络后重试。"
+            message={t("翻译记录加载失败：记录还在，只是暂时读不到，请检查网络后重试。")}
             onRetry={() => void history.refetch()}
           />
         ) : rows.length === 0 ? (
           <p className="py-6 text-center text-sm text-[var(--dim)]">
-            还没有翻译记录。在聊天或通话中翻译的内容会出现在这里。
+            {t("还没有翻译记录。在聊天或通话中翻译的内容会出现在这里。")}
           </p>
         ) : (
           <>
             <ul className="flex flex-col gap-2.5">
-              {rows.map((t) => (
-                <li key={t.id} className="rounded-2xl bg-[var(--surface-2)] px-3.5 py-3">
-                  <p className="text-base font-medium text-[var(--tr-orig)]">{t.source_text}</p>
-                  <p className="mt-1 text-base text-[var(--tr-text)]">{t.translated_text}</p>
+              {rows.map((row) => (
+                <li key={row.id} className="rounded-2xl bg-[var(--surface-2)] px-3.5 py-3">
+                  <p className="text-base font-medium text-[var(--tr-orig)]">{row.source_text}</p>
+                  <p className="mt-1 text-base text-[var(--tr-text)]">{row.translated_text}</p>
                   <div className="mt-1.5 flex items-center justify-between gap-2">
                     <span className="min-w-0 truncate text-xs whitespace-nowrap text-[var(--faint)]">
-                      {t.from_lang === "zh" ? "中文 → 越南语" : "越南语 → 中文"} · {fmtDayTime(t.created_at)}
+                      {row.from_lang === "zh" ? t("中文 → 越南语") : t("越南语 → 中文")} · {fmtDayTime(row.created_at)}
                     </span>
                     <button
                       type="button"
-                      aria-label="复制译文"
+                      aria-label={t("复制译文")}
                       onClick={async () => {
                         // The tick answers the tap at once; it only
                         // reverts if the clipboard actually refuses.
-                        setCopiedId(t.id);
-                        if (await copyText(t.translated_text)) {
+                        setCopiedId(row.id);
+                        if (await copyText(row.translated_text)) {
                           setTimeout(() => setCopiedId(null), 1400);
                         } else {
                           setCopiedId(null);
-                          notify("复制失败：剪贴板不可用，请长按译文手动复制", "error");
+                          notify(t("复制失败：剪贴板不可用，请长按译文手动复制"), "error");
                         }
                       }}
                       className="flex shrink-0 items-center gap-1 text-sm text-[var(--accent)]"
                     >
-                      {copiedId === t.id ? I.check(15) : I.copy(15)}
-                      {copiedId === t.id ? "已复制" : "复制"}
+                      {copiedId === row.id ? I.check(15) : I.copy(15)}
+                      {copiedId === row.id ? t("已复制") : t("复制")}
                     </button>
                   </div>
                 </li>
@@ -1375,7 +1382,7 @@ export function TranslationHistorySheet({
             </ul>
             {rows.length >= 30 ? (
               <p className="mt-3 text-center text-xs text-[var(--faint)]">
-                仅显示最近 30 条翻译记录
+                {t("仅显示最近 30 条翻译记录")}
               </p>
             ) : null}
             <button
@@ -1383,7 +1390,7 @@ export function TranslationHistorySheet({
               onClick={() => setConfirmClear(true)}
               className="mt-4 w-full py-2 text-center text-base text-[var(--red)]"
             >
-              清空翻译历史
+              {t("清空翻译历史")}
             </button>
           </>
         )}
@@ -1391,9 +1398,9 @@ export function TranslationHistorySheet({
     </Sheet>
     <ConfirmSheet
       open={confirmClear}
-      title="清空全部翻译历史？"
-      message="聊天和通话里生成的翻译记录会被删除，无法撤销。聊天消息本身不受影响。"
-      confirmLabel="清空历史"
+      title={t("清空全部翻译历史？")}
+      message={t("聊天和通话里生成的翻译记录会被删除，无法撤销。聊天消息本身不受影响。")}
+      confirmLabel={t("清空历史")}
       onClose={() => setConfirmClear(false)}
       onConfirm={() => clear.mutate()}
     />
@@ -1431,7 +1438,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
         message_count: 0,
       });
     },
-    onError: () => nav.notify("打开会话失败：会话暂时打不开，请检查网络后重试", "error"),
+    onError: () => nav.notify(t("打开会话失败：会话暂时打不开，请检查网络后重试"), "error"),
   });
 
   const rows = convs.data?.conversations ?? [];
@@ -1464,19 +1471,19 @@ export function ChatsPage({ nav }: { nav: Nav }) {
         }
         aria-hidden={searchFocus || undefined}
       >
-      <PageHeader title="聊天">
-        <HeaderIconButton label="翻译历史" onClick={() => setHistoryOpen(true)}>
+      <PageHeader title={t("聊天")}>
+        <HeaderIconButton label={t("翻译历史")} onClick={() => setHistoryOpen(true)}>
           {I.languages(19)}
         </HeaderIconButton>
         <HeaderIconButton
-          label="新建聊天"
+          label={t("新建聊天")}
           onClick={() => {
             if (contacts.isPending) {
-              nav.notify("联系人加载中，请稍候");
+              nav.notify(t("联系人加载中，请稍候"));
               return;
             }
             if ((contacts.data?.contacts.length ?? 0) === 0) {
-              nav.notify("先添加一位联系人，再开始聊天");
+              nav.notify(t("先添加一位联系人，再开始聊天"));
               nav.goContacts();
               return;
             }
@@ -1496,7 +1503,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
           <div className="vt-card flex flex-1 items-center gap-2 rounded-full bg-[var(--surface)] px-3.5 py-2 text-[var(--dim)]">
             {I.search(18)}
             <input
-              aria-label="搜索聊天"
+              aria-label={t("搜索聊天")}
               className="min-h-0 w-full bg-transparent text-base text-[var(--text)] outline-none placeholder:text-[var(--faint)]"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -1504,10 +1511,10 @@ export function ChatsPage({ nav }: { nav: Nav }) {
               onBlur={() => {
                 if (!query) setSearchFocus(false);
               }}
-              placeholder="搜索联系人或聊天内容"
+              placeholder={t("搜索联系人或聊天内容")}
             />
             {query ? (
-              <button type="button" aria-label="清除搜索" onClick={() => setQuery("")} className="vt-hit flex shrink-0 items-center justify-center text-[var(--faint)]">
+              <button type="button" aria-label={t("清除搜索")} onClick={() => setQuery("")} className="vt-hit flex shrink-0 items-center justify-center text-[var(--faint)]">
                 {I.x(16)}
               </button>
             ) : null}
@@ -1515,7 +1522,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
           {searchFocus ? (
             <button
               type="button"
-              aria-label="取消搜索"
+              aria-label={t("取消搜索")}
               onClick={() => {
                 setQuery("");
                 setSearchFocus(false);
@@ -1523,7 +1530,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
               }}
               className="vt-cancel-in shrink-0 text-base font-medium text-[var(--accent)]"
             >
-              取消
+              {t("取消")}
             </button>
           ) : null}
         </div>
@@ -1554,8 +1561,8 @@ export function ChatsPage({ nav }: { nav: Nav }) {
               {I.sparkle(20)}
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-base font-medium text-[var(--text)]">AI 助手</span>
-              <span className="block truncate text-xs text-[var(--dim)]">沟通问题随时问</span>
+              <span className="block truncate text-base font-medium text-[var(--text)]">{t("AI 助手")}</span>
+              <span className="block truncate text-xs text-[var(--dim)]">{t("沟通问题随时问")}</span>
             </span>
           </button>
         </div>
@@ -1565,39 +1572,39 @@ export function ChatsPage({ nav }: { nav: Nav }) {
           <SkeletonRows />
         ) : convs.isError ? (
           <ErrorState
-            message={convs.error instanceof Error ? convs.error.message : "请检查网络后重试"}
+            message={convs.error instanceof Error ? convs.error.message : t("请检查网络后重试")}
             onRetry={() => convs.refetch()}
           />
         ) : rows.length === 0 ? (
           <EmptyState
             icon={I.chat(34)}
-            title="还没有聊天"
-            hint="选一位联系人开始对话：你输入中文，译文会自动附在气泡下方；对方说的话粘贴进来即可看到中文。"
+            title={t("还没有聊天")}
+            hint={t("选一位联系人开始对话：你输入中文，译文会自动附在气泡下方；对方说的话粘贴进来即可看到中文。")}
 
             action={
               <PrimaryButton
                 onClick={() => {
                   if (contacts.isPending) {
-                    nav.notify("联系人加载中，请稍候");
+                    nav.notify(t("联系人加载中，请稍候"));
                     return;
                   }
                   if ((contacts.data?.contacts.length ?? 0) === 0) {
-                    nav.notify("先添加一位联系人，再开始聊天");
+                    nav.notify(t("先添加一位联系人，再开始聊天"));
                     nav.goContacts();
                     return;
                   }
                   setPickerOpen(true);
                 }}
               >
-                {I.plus(18)} 新建聊天
+                {I.plus(18)} {t("新建聊天")}
               </PrimaryButton>
             }
           />
         ) : filtered.length === 0 ? (
           <EmptyState
             icon={I.search(32)}
-            title="没有找到会话"
-            hint={`没有与“${query}”匹配的会话，换个关键词试试。`}
+            title={t("没有找到会话")}
+            hint={t("没有与“{query}”匹配的会话，换个关键词试试。", { query })}
           />
         ) : (
           <ul ref={flipRef} className="vt-card mx-4 mt-2 overflow-hidden rounded-[20px] bg-[var(--surface)]">
@@ -1624,7 +1631,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
                     </span>
                     <span className="mt-0.5 block truncate text-sm text-[var(--dim)]">
                       {c.message_count === 0
-                        ? "点开开始对话"
+                        ? t("点开开始对话")
                         : c.last_sender === "me"
                           ? c.last_translation || c.last_original
                           : c.last_original}
@@ -1640,22 +1647,22 @@ export function ChatsPage({ nav }: { nav: Nav }) {
         )}
         {filtered.length > 0 && !convs.isPending && !convs.isError ? (
           <p className="pt-4 text-center text-xs text-[var(--faint)]">
-            {query ? `找到 ${filtered.length} 个会话` : `共 ${filtered.length} 个会话`}
+            {query ? t("找到 {count} 个会话", { count: filtered.length }) : t("共 {count} 个会话", { count: filtered.length })}
           </p>
         ) : null}
       </div>
 
-      <Sheet open={pickerOpen} onClose={() => setPickerOpen(false)} title="选择联系人">
+      <Sheet open={pickerOpen} onClose={() => setPickerOpen(false)} title={t("选择联系人")}>
         {contacts.isPending ? (
           <SkeletonBareRows />
         ) : contacts.isError ? (
           <SheetErrorState
-            message="联系人加载失败：名单还在，只是暂时读不到，请检查网络后重试。"
+            message={t("联系人加载失败：名单还在，只是暂时读不到，请检查网络后重试。")}
             onRetry={() => void contacts.refetch()}
           />
         ) : (contacts.data?.contacts.length ?? 0) === 0 ? (
           <p className="py-6 text-center text-sm text-[var(--dim)]">
-            还没有联系人，先到「联系人」页添加一位再来聊天。
+            {t("还没有联系人，先到「联系人」页添加一位再来聊天。")}
           </p>
         ) : (
         <ul className="pb-4">
@@ -1670,7 +1677,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
                 <Avatar name={c.name} size={42} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-base font-medium text-[var(--text)]">{c.name}</span>
-                  <span className="block truncate text-sm text-[var(--dim)]">{c.note || c.phone || "越南联系人"}</span>
+                  <span className="block truncate text-sm text-[var(--dim)]">{c.note || c.phone || t("越南联系人")}</span>
                 </span>
                 <span className="text-[var(--faint)]">{I.chevR(18)}</span>
               </button>

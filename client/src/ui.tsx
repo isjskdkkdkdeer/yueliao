@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { Glass, Switch as GlisseSwitch } from "glisse";
 import type { ApiResponse } from "./api";
 import type { api } from "./api";
+import { getCurrentUiLang, t } from "./i18n";
 
 export type Contact = ApiResponse<typeof api, "listContacts">["contacts"][number];
 export type Conversation =
@@ -180,6 +181,12 @@ export function Avatar({
 }
 
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
+/* Vietnamese weekday names carry their own prefix (Thứ hai …
+   Thứ bảy; Sunday is Chủ nhật), so the vi rendering is just
+   "{weekday} {hm}" — never "Thứ Chủ nhật". */
+const VI_WEEKDAYS = [
+  "Chủ nhật", "Thứ hai", "Thứ ba", "Thứ tư", "Thứ năm", "Thứ sáu", "Thứ bảy",
+];
 
 function pad(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
@@ -201,21 +208,32 @@ export function fmtListTime(iso: string): string {
     d.getMonth() === yest.getMonth() &&
     d.getDate() === yest.getDate()
   )
-    return `昨天 ${hm}`;
+    return t("昨天 {hm}", { hm });
   const diffDays = Math.floor(
     (new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() -
       new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) /
       86400000,
   );
-  if (diffDays < 7) return `周${WEEKDAYS[d.getDay()]} ${hm}`;
+  if (diffDays < 7)
+    return getCurrentUiLang() === "vi"
+      ? `${VI_WEEKDAYS[d.getDay()]} ${hm}`
+      : `周${WEEKDAYS[d.getDay()]} ${hm}`;
   if (d.getFullYear() === now.getFullYear())
-    return `${d.getMonth() + 1}月${d.getDate()}日`;
-  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+    return t("{month}月{day}日", { month: d.getMonth() + 1, day: d.getDate() });
+  return t("{year}年{month}月{day}日", {
+    year: d.getFullYear(),
+    month: d.getMonth() + 1,
+    day: d.getDate(),
+  });
 }
 
 export function fmtDayTime(iso: string): string {
   const d = new Date(iso);
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return t("{month}月{day}日 {time}", {
+    month: d.getMonth() + 1,
+    day: d.getDate(),
+    time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+  });
 }
 
 export function fmtClock(totalSec: number): string {
@@ -225,11 +243,11 @@ export function fmtClock(totalSec: number): string {
 }
 
 export function fmtDuration(sec: number): string {
-  if (sec <= 0) return "未接通";
-  if (sec < 60) return `${sec} 秒`;
+  if (sec <= 0) return t("未接通");
+  if (sec < 60) return t("{sec} 秒", { sec });
   const m = Math.floor(sec / 60);
   const s = sec % 60;
-  return s > 0 ? `${m} 分 ${s} 秒` : `${m} 分钟`;
+  return s > 0 ? t("{m} 分 {s} 秒", { m, s }) : t("{m} 分钟", { m });
 }
 
 /* ---------------- continuous-transition plumbing ----------------
@@ -352,7 +370,7 @@ export function AnchoredMenu({
     <div className="absolute inset-0 z-50" role="dialog" aria-modal="true" aria-label={label}>
       <button
         type="button"
-        aria-label="关闭菜单"
+        aria-label={t("关闭菜单")}
         onClick={close}
         className={`absolute inset-0 h-full w-full cursor-default bg-black/35 ${
           closing ? "vt-scrim-out" : "vt-scrim-in"
@@ -537,7 +555,7 @@ export function Sheet({
     <div className="absolute inset-0 z-50" role="dialog" aria-modal="true" aria-label={title}>
       <button
         type="button"
-        aria-label="关闭"
+        aria-label={t("关闭")}
         className={`${touched ? "" : "vt-fade-in"} absolute inset-0 h-full w-full cursor-default bg-black/40`}
         style={{
           opacity: scrimOpacity,
@@ -570,7 +588,7 @@ export function Sheet({
       >
         <div
           role="button"
-          aria-label="下拉或点按关闭面板"
+          aria-label={t("下拉或点按关闭面板")}
           onClick={grabClick}
           onPointerDown={grabDown}
           onPointerMove={grabMove}
@@ -635,7 +653,7 @@ export function ConfirmSheet({
           style={{ borderWidth: "0.5px" }}
           onClick={onClose}
         >
-          取消
+          {t("取消")}
         </button>
       </div>
     </Sheet>
@@ -754,7 +772,7 @@ export function EmptyState({
 
 export function SkeletonRows({ count = 5 }: { count?: number }) {
   return (
-    <div className="px-4 pt-2" aria-label="加载中">
+    <div className="px-4 pt-2" aria-label={t("加载中")}>
       {/* The skeleton wears the same card the loaded list will:
           rows floating bare on the ambient read as a different
           surface than the card that replaces them. */}
@@ -788,23 +806,25 @@ export function ErrorState({
   onRetry: () => void;
 }) {
   // Raw action errors can be English implementation detail ("Failed
-  // to fetch", a stack-flavoured message). The interface speaks
-  // Chinese: a message with no Chinese in it is never shown as-is —
-  // the generic retry wording takes its place.
-  const shown = /[一-鿿]/.test(message) ? message : "请检查网络后重试";
+  // to fetch", a stack-flavoured message). The interface never shows
+  // those as-is: a message carrying any non-ASCII text is interface
+  // copy already (a Chinese source string, or its Vietnamese
+  // translation via t()) and is shown; a pure-ASCII message is
+  // transport detail and the generic retry wording takes its place.
+  const shown = /[^\x00-\x7F]/.test(message) ? message : t("请检查网络后重试");
   return (
     <div className="flex flex-col items-center px-8 pt-20 text-center">
       <div className="vt-card flex h-[72px] w-[72px] items-center justify-center rounded-[22px] bg-[var(--surface)] text-[var(--red)]">
         {I.alert(34)}
       </div>
-      <h2 className="mt-5 text-xl font-semibold text-[var(--text)]">加载失败</h2>
+      <h2 className="mt-5 text-xl font-semibold text-[var(--text)]">{t("加载失败")}</h2>
       <p className="mt-1.5 text-sm text-[var(--dim)]">{shown}</p>
       <button
         type="button"
         onClick={onRetry}
         className="btn-gloss lg-press mt-5 rounded-full px-6 py-2.5 text-base font-semibold"
       >
-        重新加载
+        {t("重新加载")}
       </button>
     </div>
   );
@@ -816,7 +836,7 @@ export function ErrorState({
    jump when data lands. */
 export function SkeletonBareRows({ count = 4 }: { count?: number }) {
   return (
-    <div aria-label="加载中">
+    <div aria-label={t("加载中")}>
       {Array.from({ length: count }).map((_, i) => (
         <div key={i} className="flex items-center gap-3 py-2.5">
           <div className="vt-skeleton h-[42px] w-[42px] shrink-0 rounded-full" />
@@ -835,7 +855,7 @@ export function SkeletonBareRows({ count = 4 }: { count?: number }) {
    loaded row, so the section card keeps its height while loading. */
 export function SkeletonLines() {
   return (
-    <div className="px-4 py-3" aria-label="加载中">
+    <div className="px-4 py-3" aria-label={t("加载中")}>
       <div className="vt-skeleton h-4 w-2/5 rounded-md" />
       <div className="vt-skeleton mt-2 h-3 w-3/5 rounded-md" />
     </div>
@@ -846,7 +866,7 @@ export function SkeletonLines() {
    each block matches a loaded card's two text lines + meta row. */
 export function SkeletonCards({ count = 3 }: { count?: number }) {
   return (
-    <div className="flex flex-col gap-2.5" aria-label="加载中">
+    <div className="flex flex-col gap-2.5" aria-label={t("加载中")}>
       {Array.from({ length: count }).map((_, i) => (
         <div key={i} className="rounded-2xl bg-[var(--surface-2)] px-3.5 py-3">
           <div className="vt-skeleton h-4 w-3/5 rounded-md" />
@@ -868,7 +888,7 @@ export function SheetErrorState({
   message: string;
   onRetry: () => void;
 }) {
-  const shown = /[一-鿿]/.test(message) ? message : "请检查网络后重试";
+  const shown = /[^\x00-\x7F]/.test(message) ? message : t("请检查网络后重试");
   return (
     <div className="py-6 text-center">
       <p className="flex items-center justify-center gap-1.5 text-sm text-[var(--dim)]">
@@ -880,7 +900,7 @@ export function SheetErrorState({
         onClick={onRetry}
         className="glass-chip lg-press mt-3 rounded-full px-4 py-2 text-sm font-medium text-[var(--accent)]"
       >
-        重试
+        {t("重试")}
       </button>
     </div>
   );
@@ -896,7 +916,7 @@ export function LoadErrorRow({
   message: string;
   onRetry: () => void;
 }) {
-  const shown = /[一-鿿]/.test(message) ? message : "请检查网络后重试";
+  const shown = /[^\x00-\x7F]/.test(message) ? message : t("请检查网络后重试");
   return (
     <div className="flex items-center gap-2.5 px-4 py-3">
       <span className="shrink-0 text-[var(--red)]">{I.alert(17)}</span>
@@ -906,7 +926,7 @@ export function LoadErrorRow({
         onClick={onRetry}
         className="shrink-0 text-sm font-medium text-[var(--accent)]"
       >
-        重试
+        {t("重试")}
       </button>
     </div>
   );
