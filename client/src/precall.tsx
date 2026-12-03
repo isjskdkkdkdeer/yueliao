@@ -148,13 +148,15 @@ export function PreCallCheck({
       const ms = Math.round(performance.now() - t0);
       setCheck("network", {
         state: ms <= 800 ? "pass" : "fail",
-        detail: `到 ${hostLabel} 约 ${ms} ms`,
+        detail: hostLabel === "cloud.livekit.io"
+          ? `到公共节点约 ${ms} ms；这不代表通话服务已配置。`
+          : `到 ${hostLabel} 约 ${ms} ms`,
         fix: ms > 800 ? "延迟偏高：关代理、靠近路由器或切到 4G/5G 再打" : undefined,
       });
     } catch {
       setCheck("network", {
         state: "fail",
-        detail: "请求到不了通话服务器",
+        detail: "未能测到网络延迟",
         fix: "关闭代理 / VPN，或换 Wi-Fi / 切手机流量后重新检测",
       });
     }
@@ -249,18 +251,18 @@ export function PreCallCheck({
                     <p className="text-sm leading-relaxed text-[var(--orange)]">{c.fix}</p>
                   ) : null}
                   {c.id === "speaker" && c.state !== "pass" ? (
-                    <div className="mt-2 flex gap-2">
+                    <div className="mt-2 flex flex-wrap gap-2">
                       <button
                         type="button"
                         onClick={playTone}
-                        className="lg-press rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-medium text-[var(--accent)]"
+                        className="lg-press min-h-11 rounded-full bg-[var(--surface-2)] px-3 py-2 text-sm font-medium text-[var(--accent)]"
                       >
                         播放测试音
                       </button>
                       <button
                         type="button"
                         onClick={() => setCheck("speaker", { state: "pass", detail: "已确认能听到测试音" })}
-                        className="lg-press rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-medium text-[var(--text)]"
+                        className="lg-press min-h-11 rounded-full bg-[var(--surface-2)] px-3 py-2 text-sm font-medium text-[var(--text)]"
                       >
                         听到了
                       </button>
@@ -273,7 +275,7 @@ export function PreCallCheck({
                             fix: "调高音量、关掉静音，或检查蓝牙耳机是否连着别的设备",
                           })
                         }
-                        className="lg-press rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-medium text-[var(--text)]"
+                        className="lg-press min-h-11 rounded-full bg-[var(--surface-2)] px-3 py-2 text-sm font-medium text-[var(--text)]"
                       >
                         没听到
                       </button>
