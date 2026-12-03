@@ -440,6 +440,8 @@ export function Sheet({
   children: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<(() => void) | null>(null);
   const dragRef = useRef<{ y: number; lastY: number; lastT: number; vy: number; h: number } | null>(null);
   const movedRef = useRef(false);
   const [dragY, setDragY] = useState(0);
@@ -457,8 +459,47 @@ export function Sheet({
       setTouched(false);
       setExitY(null);
       dragRef.current = null;
+      movedRef.current = false;
     }
   }, [open ]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelRef.current?.focus({ preventScroll: true });
+    const onKeyDown = (e: KeyboardEvent) => {
+      const openDialogs = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]'))
+        .filter((dialog) => dialog.getClientRects().length > 0);
+      if (openDialogs[openDialogs.length - 1] !== modalRef.current) return;
+        if (e.defaultPrevented || e.isComposing) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closeRef.current?.();
+          return;
+        }
+        if (e.key !== "Tab" || !panelRef.current) return;
+        const panel = panelRef.current;
+        const eligible = Array.from(panel.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], summary, [tabindex]',
+        )).filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0 && !el.closest('[inert], [hidden], [aria-hidden="true"]'));
+        const first = eligible[0];
+        const last = eligible[eligible.length - 1];
+        if (!first || !last) {
+          e.preventDefault();
+          panel.focus();
+        } else if (!eligible.includes(document.activeElement as HTMLElement) ||
+          (e.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -473,6 +514,7 @@ export function Sheet({
     setExitY(h + 48);
     window.setTimeout(onClose, reducedMotion() ? 0 : 340);
   };
+  closeRef.current = animatedClose;
 
   const grabDown = (e: React.PointerEvent) => {
     dragRef.current = {
@@ -534,10 +576,17 @@ export function Sheet({
         : undefined;
 
   return (
-    <div className="absolute inset-0 z-50" role="dialog" aria-modal="true" aria-label={title}>
+    <div
+      ref={modalRef}
+      className="absolute inset-0 z-50"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title ?? "操作面板"}
+    >
       <button
         type="button"
         aria-label="关闭"
+        tabIndex={-1}
         className={`${touched ? "" : "vt-fade-in"} absolute inset-0 h-full w-full cursor-default bg-black/40`}
         style={{
           opacity: scrimOpacity,
@@ -551,6 +600,7 @@ export function Sheet({
           the sheet's own, unchanged. */}
       <Glass
         ref={panelRef}
+        tabIndex={-1}
         variant="regular"
         className={`vt-dialog glisse-surface absolute inset-x-0 bottom-0 max-h-[86%] overflow-y-auto rounded-t-[28px] px-5 pt-1 pb-safe ${
           touched ? "" : "vt-sheet-up"
@@ -568,18 +618,18 @@ export function Sheet({
             : "transform 0.34s cubic-bezier(0.32, 0.72, 0, 1)",
         }}
       >
-        <div
-          role="button"
+        <button
+          type="button"
           aria-label="下拉或点按关闭面板"
           onClick={grabClick}
           onPointerDown={grabDown}
           onPointerMove={grabMove}
           onPointerUp={grabUp}
           onPointerCancel={grabUp}
-          className="mx-auto flex h-9 w-full cursor-grab touch-none items-start justify-center pt-2 active:cursor-grabbing"
+          className="mx-auto flex h-11 w-full cursor-grab touch-none items-start justify-center pt-2 active:cursor-grabbing"
         >
           <span className="vt-grab block h-[5px] w-9 rounded-full" />
-        </div>
+        </button>
         {title ? (
           <h2
             onPointerDown={grabDown}
@@ -736,12 +786,9 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="vt-fade-in px-4 pt-6">
-      {/* Pastel panel from the reference image (gradient + dot grid);
-          the icon tile is a solid warm-sand fill — content layer,
-          no glass (HIG layering). */}
-      <div className="vt-pastel-panel flex flex-col items-center rounded-[28px] px-8 py-10 text-center shadow-[var(--card-shadow)]">
-        <div className="vt-card tint-sand flex h-[72px] w-[72px] items-center justify-center rounded-[22px] text-[var(--accent)]">
+    <div className="px-4 pt-5">
+      <div className="yl-state flex flex-col items-center text-center">
+        <div aria-hidden="true" className="yl-state-icon flex h-14 w-14 items-center justify-center">
           {icon}
         </div>
         <h2 className="mt-5 text-xl font-semibold text-[var(--text)]">{title}</h2>
@@ -754,11 +801,11 @@ export function EmptyState({
 
 export function SkeletonRows({ count = 5 }: { count?: number }) {
   return (
-    <div className="px-4 pt-2" aria-label="加载中">
+    <div className="px-4 pt-2" role="status" aria-label="正在加载">
       {/* The skeleton wears the same card the loaded list will:
           rows floating bare on the ambient read as a different
           surface than the card that replaces them. */}
-      <div className="vt-card overflow-hidden rounded-[20px] bg-[var(--surface)] px-4 py-1.5">
+      <div aria-hidden="true" className="vt-card overflow-hidden rounded-[20px] bg-[var(--surface)] px-4 py-1.5">
         {Array.from({ length: count }).map((_, i) => (
           <div key={i}>
             <div className="flex items-center gap-3 py-3">
@@ -793,19 +840,17 @@ export function ErrorState({
   // the generic retry wording takes its place.
   const shown = /[一-鿿]/.test(message) ? message : "请检查网络后重试";
   return (
-    <div className="flex flex-col items-center px-8 pt-20 text-center">
-      <div className="vt-card flex h-[72px] w-[72px] items-center justify-center rounded-[22px] bg-[var(--surface)] text-[var(--red)]">
-        {I.alert(34)}
+    <div className="px-4 pt-5">
+      <div className="yl-state yl-state-error flex flex-col items-center text-center">
+        <div aria-hidden="true" className="yl-state-icon flex h-14 w-14 items-center justify-center">
+          {I.alert(26)}
+        </div>
+        <h2 className="mt-4 text-xl font-semibold text-[var(--text)]">加载失败</h2>
+        <p role="status" className="mt-1.5 text-sm text-[var(--dim)]">{shown}</p>
+        <button type="button" onClick={onRetry} className="yl-empty-action lg-press mt-4 font-semibold">
+          重新加载
+        </button>
       </div>
-      <h2 className="mt-5 text-xl font-semibold text-[var(--text)]">加载失败</h2>
-      <p className="mt-1.5 text-sm text-[var(--dim)]">{shown}</p>
-      <button
-        type="button"
-        onClick={onRetry}
-        className="btn-gloss lg-press mt-5 rounded-full px-6 py-2.5 text-base font-semibold"
-      >
-        重新加载
-      </button>
     </div>
   );
 }
