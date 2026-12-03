@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "./fields.generated";
 import { fileToBase64 } from "./rpc";
@@ -80,13 +80,13 @@ function Section({
 }) {
   if (plain) return <>{children}</>;
   return (
-    <section className={tight ? "mt-4" : "mt-7"}>
+    <section className={tight ? "yl-settings-section mt-4" : "yl-settings-section mt-7"}>
       {title ? (
         <h2 className="px-4 pb-2 text-sm font-semibold text-[var(--dim)]">{title}</h2>
       ) : null}
       <div className="vt-card mx-4 overflow-hidden rounded-[20px] bg-[var(--surface)]">{children}</div>
       {footnote ? (
-        <p className="px-4 pt-2 text-sm leading-relaxed text-[var(--faint)]">{footnote}</p>
+        <p className="vt-read px-4 pt-2 text-sm leading-relaxed text-[var(--dim)]">{footnote}</p>
       ) : null}
     </section>
   );
@@ -134,16 +134,16 @@ function Row({
         </span>
       ) : null}
       <span className="min-w-0 flex-1">
-        <span className={`block truncate text-base ${danger ? "text-[var(--red)]" : "text-[var(--text)]"}`}>
+        <span className={`block break-words text-base ${danger ? "text-[var(--red)]" : "text-[var(--text)]"}`}>
           {label}
         </span>
-        {sub ? <span className="block truncate text-sm text-[var(--dim)]">{sub}</span> : null}
+        {sub ? <span className="block break-words text-sm leading-relaxed text-[var(--dim)]">{sub}</span> : null}
       </span>
       {value ? (
-        <span className="max-w-[58%] min-w-0 truncate text-right text-base tabular-nums text-[var(--dim)]">{value}</span>
+        <span className="max-w-[46%] min-w-0 break-words text-right text-sm tabular-nums text-[var(--dim)]">{value}</span>
       ) : null}
       {control}
-      {chevron ? <span className="shrink-0 text-[var(--faint)]">{I.chevR(17)}</span> : null}
+      {chevron ? <span aria-hidden="true" className="shrink-0 text-[var(--faint)]">{I.chevR(17)}</span> : null}
     </>
   );
   return (
@@ -164,14 +164,14 @@ function Row({
             };
             onClick();
           }}
-          className={`flex w-full items-center gap-3 px-4 ${tight ? "py-2" : "py-3"} text-left active:bg-[var(--surface-2)]`}
+          className={`yl-settings-row flex min-h-11 w-full items-center gap-3 px-4 ${tight ? "py-2" : "py-3"} text-left active:bg-[var(--surface-2)]`}
         >
           {inner}
         </button>
       ) : (
-        <div className={`flex w-full items-center gap-3 px-4 ${tight ? "py-2" : "py-3"}`}>{inner}</div>
+        <div className={`yl-settings-row flex min-h-11 w-full items-center gap-3 px-4 ${tight ? "py-2" : "py-3"}`}>{inner}</div>
       )}
-      {!last ? <div className={`vt-hairline ${icon ? "ml-[58px]" : "ml-4"}`} /> : null}
+      {!last ? <div aria-hidden="true" className="h-px" /> : null}
     </div>
   );
 }
@@ -192,14 +192,16 @@ function MoreSettings({
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const panelId = useId();
   return (
     <>
       <Section>
         <button
           type="button"
           aria-expanded={open}
+          aria-controls={panelId}
           onClick={() => setOpen((v) => !v)}
-          className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-[var(--surface-2)]"
+          className="yl-settings-row lg-press flex min-h-11 w-full items-center gap-3 px-4 py-3 text-left active:bg-[var(--surface-2)]"
         >
           <span
             aria-hidden="true"
@@ -210,18 +212,19 @@ function MoreSettings({
           <span className="min-w-0 flex-1">
             <span className="block truncate text-base text-[var(--text)]">{label}</span>
             {sub ? (
-              <span className="block truncate text-sm text-[var(--dim)]">{sub}</span>
+              <span className="block break-words text-sm leading-relaxed text-[var(--dim)]">{sub}</span>
             ) : null}
           </span>
           <span
-            className="shrink-0 text-[var(--faint)] transition-transform duration-200"
+            aria-hidden="true"
+            className="shrink-0 text-[var(--faint)] motion-safe:transition-transform motion-safe:duration-200"
             style={{ transform: open ? "rotate(180deg)" : undefined }}
           >
             {I.chevD(17)}
           </span>
         </button>
       </Section>
-      {open ? children : null}
+      <div id={panelId} hidden={!open}>{open ? children : null}</div>
     </>
   );
 }
@@ -1341,183 +1344,6 @@ function TranslateSettingsPage({
       </Section>
 
       <Section
-        title="文字翻译"
-        footnote="聊天、通话字幕、翻译历史都走同一套翻译通道：GLM-4-Flash 为主通道（有智谱直连密钥走直连，否则走 OpenRouter 上的 GLM 免费模型），GPT 为第二通道（OpenRouter 免费模型）——主通道调用失败（网络 / 鉴权 / 额度 / 服务错误）时自动切换，恢复后自动切回，每次切换都记入下方记录。两条通道的密钥都只在服务端配置；都未配置时由应用内置引擎翻译（本应用一直以来的方式）。词库译法在 GLM / GPT 通道上优先命中。本月用量按原文字符数分通道真实累计。"
-      >
-        <Row
-          icon={I.languages(17)}
-          tint="#0088ff"
-          label="GLM-4-Flash"
-          sub={
-            tr.data?.glm_route === "direct"
-              ? "主通道 · 直连智谱"
-              : tr.data?.glm_route === "openrouter"
-                ? "主通道 · 经 OpenRouter 免费模型"
-                : "主通道 · 中越互译"
-          }
-          value={chanStateTr(glmConfigured, tr.data?.glm_healthy === true)}
-        />
-        <Row
-          icon={I.languages(17)}
-          tint="#34c759"
-          label="GPT"
-          sub="第二通道 · OpenRouter 免费模型"
-          value={chanStateTr(gptConfigured, tr.data?.gpt_healthy === true)}
-        />
-        <Row
-          icon={I.activity(17)}
-          tint="#34c759"
-          label="当前通道"
-          sub="自动路由现在走的通道"
-          value={
-            tr.isPending
-              ? "…"
-              : tr.data
-                ? trChannelName(tr.data.active_channel)
-                : "读取失败"
-          }
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label="本月用量 · GLM"
-          sub={glmConfigured ? "GLM 已翻译原文" : "未配置，暂无用量"}
-          value={glmConfigured ? fmtChars(tr.data?.glm_month_chars ?? 0) : "0 字符"}
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label="本月用量 · GPT"
-          sub={gptConfigured ? "GPT 已翻译原文" : "未配置，暂无用量"}
-          value={gptConfigured ? fmtChars(tr.data?.gpt_month_chars ?? 0) : "0 字符"}
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label="本月用量 · 内置引擎"
-          sub="内置引擎已翻译原文（单独记账，不占任何通道的免费额度）"
-          value={fmtChars(tr.data?.inference_month_chars ?? 0)}
-          last
-        />
-      </Section>
-
-      <Section
-        title="翻译通道切换记录"
-        footnote="翻译主备通道每次自动切换都写一条：时间、从哪条切到哪条、切换原因（失败通道返回的真实错误）。没有切换过就是空的。"
-      >
-        {trSwitches.length === 0 ? (
-          <div className="px-4 py-3">
-            <p className="text-base text-[var(--dim)]">暂无切换记录</p>
-          </div>
-        ) : (
-          trSwitches.map((sw, i) => (
-            <Row
-              key={`${sw.at}-${i}`}
-              icon={I.flip(17)}
-              tint="#ff9500"
-              label={`${trChannelName(sw.from_channel)} → ${trChannelName(sw.to_channel)}`}
-              sub={`${new Date(sw.at).toLocaleString("zh-CN", { hour12: false })} · ${sw.reason}`}
-              last={i === trSwitches.length - 1}
-            />
-          ))
-        )}
-      </Section>
-
-      <Section
-        title="语音识别"
-        footnote="通话字幕的语音识别通道：Deepgram 为主通道，Groq Whisper 为备用——主通道调用失败（网络 / 鉴权 / 额度 / 服务错误）时自动切换，恢复后自动切回，每次切换都记入下方记录。两条通道的密钥都只在服务端配置；都未配置时回退到浏览器自带识别，通话页会照实标注当前通道。本月用量按各通道每次返回的音频时长分别真实累计（Groq 免费档：每小时 7200 秒音频、每天 2000 次）。"
-      >
-        <Row
-          icon={I.mic(17)}
-          tint="#0088ff"
-          label="Deepgram Nova-3"
-          sub="主通道 · 通话实时识别 · 中文 / 越南语"
-          value={chanState(dgConfigured, stt.data?.deepgram_healthy === true)}
-        />
-        <Row
-          icon={I.mic(17)}
-          tint="#8e8e93"
-          label="Groq Whisper"
-          sub="备用通道 · Whisper Large V3 Turbo · 主通道故障时自动接管"
-          value={chanState(gqConfigured, stt.data?.groq_healthy === true)}
-        />
-        <Row
-          icon={I.activity(17)}
-          tint="#34c759"
-          label="当前通道"
-          sub="自动路由现在走的通道"
-          value={
-            stt.isPending
-              ? "…"
-              : stt.data?.active_provider === "deepgram"
-                ? "Deepgram"
-                : stt.data?.active_provider === "groq"
-                  ? "Groq（已切换）"
-                  : "无（未配置）"
-          }
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label="本月用量 · Deepgram"
-          sub={dgConfigured ? "Deepgram 已转写音频" : "未配置，暂无用量"}
-          value={dgConfigured ? fmtUsage(stt.data?.deepgram_month_seconds ?? 0) : "0 秒"}
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label="本月用量 · Groq"
-          sub={gqConfigured ? "Groq 已转写音频（免费档每小时 7200 秒、每天 2000 次）" : "未配置，暂无用量"}
-          value={gqConfigured ? fmtUsage(stt.data?.groq_month_seconds ?? 0) : "0 秒"}
-        />
-        <Row
-          icon={I.activity(17)}
-          tint="#34c759"
-          label="口音识别测试"
-          sub="录音或上传样本，对照各通道结果"
-          chevron
-          onClick={onOpenAccent}
-          last
-        />
-      </Section>
-
-      <Section
-        title="译声（语音合成）"
-        footnote="通话里的译声用手机自带的系统语音，在各自手机上本地合成：我的中文译成越南语后，在对方手机上用越南语系统语音读出；对方的越南语译成中文后，在本机用中文系统语音读给我听。不经过任何服务器合成、不需要配置、不占任何额度，也没有用量计数。通话屏的「译声」开关默认关闭，打开后才读；本机没有对应语言的系统语音时，开关显示不可用、打不开，也不会有任何声音冒充。"
-      >
-        <Row
-          icon={I.volume(17)}
-          tint="#0088ff"
-          label="系统语音（本地合成）"
-          sub="手机自带语音 · 中文 / 越南语"
-          value="无需配置"
-          last
-        />
-      </Section>
-
-      <Section
-        title="通道切换记录"
-        footnote="主备通道每次自动切换都写一条：时间、从哪条切到哪条、切换原因（失败通道返回的真实错误）。没有切换过就是空的。"
-      >
-        {switches.length === 0 ? (
-          <div className="px-4 py-3">
-            <p className="text-base text-[var(--dim)]">暂无切换记录</p>
-          </div>
-        ) : (
-          switches.map((sw, i) => (
-            <Row
-              key={`${sw.at}-${i}`}
-              icon={I.flip(17)}
-              tint="#ff9500"
-              label={`${providerName(sw.from_provider)} → ${providerName(sw.to_provider)}`}
-              sub={`${new Date(sw.at).toLocaleString("zh-CN", { hour12: false })} · ${sw.reason}`}
-              last={i === switches.length - 1}
-            />
-          ))
-        )}
-      </Section>
-
-      <Section
         title="不翻译的语言"
         footnote="设为越南语后，对方发来的越南语消息不再自动附中文译文（聊天页顶部的整聊翻译也会跳过）；设为中文则反之。"
       >
@@ -1535,65 +1361,263 @@ function TranslateSettingsPage({
         </div>
       </Section>
 
-      {/* The one daily decision — auto-translate on/off — stays on
-          the surface above. Direction defaults, subtitle size and
-          history are set-once / look-up-later details: they drop
-          behind 更多设置， one extra tap, unchanged controls. */}
-      <MoreSettings sub="默认方向、字幕字号、翻译历史">
+      <Section
+        title="默认翻译方向"
+        footnote="聊天方向按发送方固定：我发中文、对方发越南语。这里设置的是通话字幕工具打开时的默认方向。"
+      >
+        <div className="px-4 py-3">
+          <p className="pb-2 text-base text-[var(--text)]">源语言</p>
+          <Segmented
+            ariaLabel="源语言"
+            value={s.default_from}
+            onChange={setFrom}
+            options={[
+              { value: "zh", label: "中文" },
+              { value: "vi", label: "Tiếng Việt" },
+            ]}
+          />
+          <p className="pt-4 pb-2 text-base text-[var(--text)]">目标语言</p>
+          <Segmented
+            ariaLabel="目标语言"
+            value={s.default_to}
+            onChange={setTo}
+            options={[
+              { value: "zh", label: "中文" },
+              { value: "vi", label: "Tiếng Việt" },
+            ]}
+          />
+        </div>
+      </Section>
+
+      <Section title="字幕">
+        <div className="px-4 py-3">
+          <p className="pb-2 text-base text-[var(--text)]">通话字幕字号</p>
+          <Segmented
+            ariaLabel="通话字幕字号"
+            value={s.subtitle_size}
+            onChange={(v) => update({ subtitle_size: v })}
+            options={[
+              { value: "small", label: "小" },
+              { value: "standard", label: "标准" },
+              { value: "large", label: "大" },
+            ]}
+          />
+        </div>
+      </Section>
+
+      <Section>
+        <Row
+          icon={I.clock(17)}
+          tint="#ff9500"
+          label="翻译历史"
+          chevron
+          onClick={() => setHistoryOpen(true)}
+          last
+        />
+      </Section>
+
+      <MoreSettings label="通道与用量" sub="语音识别、译声、用量和切换记录">
         <Section
-          title="默认翻译方向"
-          footnote="聊天方向按发送方固定：我发中文、对方发越南语。这里设置的是通话字幕工具打开时的默认方向。"
+          title="文字翻译"
+          footnote="聊天、通话字幕、翻译历史都走同一套翻译通道：GLM-4-Flash 为主通道（有智谱直连密钥走直连，否则走 OpenRouter 上的 GLM 免费模型），GPT 为第二通道（OpenRouter 免费模型）——主通道调用失败（网络 / 鉴权 / 额度 / 服务错误）时自动切换，恢复后自动切回，每次切换都记入下方记录。两条通道的密钥都只在服务端配置；都未配置时由应用内置引擎翻译（本应用一直以来的方式）。词库译法在 GLM / GPT 通道上优先命中。本月用量按原文字符数分通道真实累计。"
         >
-          <div className="px-4 py-3">
-            <p className="pb-2 text-base text-[var(--text)]">源语言</p>
-            <Segmented
-              ariaLabel="源语言"
-              value={s.default_from}
-              onChange={setFrom}
-              options={[
-                { value: "zh", label: "中文" },
-                { value: "vi", label: "Tiếng Việt" },
-              ]}
-            />
-            <p className="pt-4 pb-2 text-base text-[var(--text)]">目标语言</p>
-            <Segmented
-              ariaLabel="目标语言"
-              value={s.default_to}
-              onChange={setTo}
-              options={[
-                { value: "zh", label: "中文" },
-                { value: "vi", label: "Tiếng Việt" },
-              ]}
-            />
-          </div>
+          {tr.isPending ? (
+            <SkeletonLines />
+          ) : !tr.data ? (
+            <LoadErrorRow message="文字翻译通道读取失败" onRetry={() => void tr.refetch()} />
+          ) : (
+            <>
+              <Row
+                icon={I.languages(17)}
+                tint="#0088ff"
+                label="GLM-4-Flash"
+                sub={
+                  tr.data?.glm_route === "direct"
+                    ? "主通道 · 直连智谱"
+                    : tr.data?.glm_route === "openrouter"
+                      ? "主通道 · 经 OpenRouter 免费模型"
+                      : "主通道 · 中越互译"
+                }
+                value={chanStateTr(glmConfigured, tr.data?.glm_healthy === true)}
+              />
+              <Row
+                icon={I.languages(17)}
+                tint="#34c759"
+                label="GPT"
+                sub="第二通道 · OpenRouter 免费模型"
+                value={chanStateTr(gptConfigured, tr.data?.gpt_healthy === true)}
+              />
+              <Row
+                icon={I.activity(17)}
+                tint="#34c759"
+                label="当前通道"
+                sub="自动路由现在走的通道"
+                value={
+                  tr.isPending
+                    ? "…"
+                    : tr.data
+                      ? trChannelName(tr.data.active_channel)
+                      : "读取失败"
+                }
+              />
+              <Row
+                icon={I.clock(17)}
+                tint="#ff9500"
+                label="本月用量 · GLM"
+                sub={glmConfigured ? "GLM 已翻译原文" : "未配置，暂无用量"}
+                value={glmConfigured ? fmtChars(tr.data?.glm_month_chars ?? 0) : "0 字符"}
+              />
+              <Row
+                icon={I.clock(17)}
+                tint="#ff9500"
+                label="本月用量 · GPT"
+                sub={gptConfigured ? "GPT 已翻译原文" : "未配置，暂无用量"}
+                value={gptConfigured ? fmtChars(tr.data?.gpt_month_chars ?? 0) : "0 字符"}
+              />
+              <Row
+                icon={I.clock(17)}
+                tint="#ff9500"
+                label="本月用量 · 内置引擎"
+                sub="内置引擎已翻译原文（单独记账，不占任何通道的免费额度）"
+                value={fmtChars(tr.data?.inference_month_chars ?? 0)}
+                last
+              />
+            </>
+          )}
         </Section>
 
-        <Section title="字幕">
-          <div className="px-4 py-3">
-            <p className="pb-2 text-base text-[var(--text)]">通话字幕字号</p>
-            <Segmented
-              ariaLabel="通话字幕字号"
-              value={s.subtitle_size}
-              onChange={(v) => update({ subtitle_size: v })}
-              options={[
-                { value: "small", label: "小" },
-                { value: "standard", label: "标准" },
-                { value: "large", label: "大" },
-              ]}
-            />
-          </div>
+        <Section
+          title="翻译通道切换记录"
+          footnote="翻译主备通道每次自动切换都写一条：时间、从哪条切到哪条、切换原因（失败通道返回的真实错误）。没有切换过就是空的。"
+        >
+          {tr.isPending ? (
+            <SkeletonLines />
+          ) : !tr.data ? (
+            <LoadErrorRow message="翻译通道切换记录读取失败" onRetry={() => void tr.refetch()} />
+          ) : trSwitches.length === 0 ? (
+            <div className="px-4 py-3">
+              <p className="text-base text-[var(--dim)]">暂无切换记录</p>
+            </div>
+          ) : (
+            trSwitches.map((sw, i) => (
+              <Row
+                key={`${sw.at}-${i}`}
+                icon={I.flip(17)}
+                tint="#ff9500"
+                label={`${trChannelName(sw.from_channel)} → ${trChannelName(sw.to_channel)}`}
+                sub={`${new Date(sw.at).toLocaleString("zh-CN", { hour12: false })} · ${sw.reason}`}
+                last={i === trSwitches.length - 1}
+              />
+            ))
+          )}
         </Section>
 
-        <Section>
+        <Section
+          title="语音识别"
+          footnote="通话字幕的语音识别通道：Deepgram 为主通道，Groq Whisper 为备用——主通道调用失败（网络 / 鉴权 / 额度 / 服务错误）时自动切换，恢复后自动切回，每次切换都记入下方记录。两条通道的密钥都只在服务端配置；都未配置时回退到浏览器自带识别，通话页会照实标注当前通道。本月用量按各通道每次返回的音频时长分别真实累计（Groq 免费档：每小时 7200 秒音频、每天 2000 次）。"
+        >
+          {stt.isPending ? (
+            <SkeletonLines />
+          ) : !stt.data ? (
+            <LoadErrorRow message="语音识别通道读取失败" onRetry={() => void stt.refetch()} />
+          ) : (
+            <>
+              <Row
+                icon={I.mic(17)}
+                tint="#0088ff"
+                label="Deepgram Nova-3"
+                sub="主通道 · 通话实时识别 · 中文 / 越南语"
+                value={chanState(dgConfigured, stt.data?.deepgram_healthy === true)}
+              />
+              <Row
+                icon={I.mic(17)}
+                tint="#8e8e93"
+                label="Groq Whisper"
+                sub="备用通道 · Whisper Large V3 Turbo · 主通道故障时自动接管"
+                value={chanState(gqConfigured, stt.data?.groq_healthy === true)}
+              />
+              <Row
+                icon={I.activity(17)}
+                tint="#34c759"
+                label="当前通道"
+                sub="自动路由现在走的通道"
+                value={
+                  stt.isPending
+                    ? "…"
+                    : stt.data?.active_provider === "deepgram"
+                      ? "Deepgram"
+                      : stt.data?.active_provider === "groq"
+                        ? "Groq（已切换）"
+                        : "无（未配置）"
+                }
+              />
+              <Row
+                icon={I.clock(17)}
+                tint="#ff9500"
+                label="本月用量 · Deepgram"
+                sub={dgConfigured ? "Deepgram 已转写音频" : "未配置，暂无用量"}
+                value={dgConfigured ? fmtUsage(stt.data?.deepgram_month_seconds ?? 0) : "0 秒"}
+              />
+              <Row
+                icon={I.clock(17)}
+                tint="#ff9500"
+                label="本月用量 · Groq"
+                sub={gqConfigured ? "Groq 已转写音频（免费档每小时 7200 秒、每天 2000 次）" : "未配置，暂无用量"}
+                value={gqConfigured ? fmtUsage(stt.data?.groq_month_seconds ?? 0) : "0 秒"}
+              />
+            </>
+          )}
           <Row
-            icon={I.clock(17)}
-            tint="#ff9500"
-            label="翻译历史"
+            icon={I.activity(17)}
+            tint="#34c759"
+            label="口音识别测试"
+            sub="录音或上传样本，对照各通道结果"
             chevron
-            onClick={() => setHistoryOpen(true)}
+            onClick={onOpenAccent}
             last
           />
         </Section>
+
+        <Section
+          title="译声（语音合成）"
+          footnote="通话里的译声用手机自带的系统语音，在各自手机上本地合成：我的中文译成越南语后，在对方手机上用越南语系统语音读出；对方的越南语译成中文后，在本机用中文系统语音读给我听。不经过任何服务器合成、不需要配置、不占任何额度，也没有用量计数。通话屏的「译声」开关默认关闭，打开后才读；本机没有对应语言的系统语音时，开关显示不可用、打不开，也不会有任何声音冒充。"
+        >
+          <Row
+            icon={I.volume(17)}
+            tint="#0088ff"
+            label="系统语音（本地合成）"
+            sub="手机自带语音 · 中文 / 越南语"
+            value="无需配置"
+            last
+          />
+        </Section>
+
+        <Section
+          title="通道切换记录"
+          footnote="主备通道每次自动切换都写一条：时间、从哪条切到哪条、切换原因（失败通道返回的真实错误）。没有切换过就是空的。"
+        >
+          {stt.isPending ? (
+            <SkeletonLines />
+          ) : !stt.data ? (
+            <LoadErrorRow message="语音识别切换记录读取失败" onRetry={() => void stt.refetch()} />
+          ) : switches.length === 0 ? (
+            <div className="px-4 py-3">
+              <p className="text-base text-[var(--dim)]">暂无切换记录</p>
+            </div>
+          ) : (
+            switches.map((sw, i) => (
+              <Row
+                key={`${sw.at}-${i}`}
+                icon={I.flip(17)}
+                tint="#ff9500"
+                label={`${providerName(sw.from_provider)} → ${providerName(sw.to_provider)}`}
+                sub={`${new Date(sw.at).toLocaleString("zh-CN", { hour12: false })} · ${sw.reason}`}
+                last={i === switches.length - 1}
+              />
+            ))
+          )}
+        </Section>
+
       </MoreSettings>
 
       <TranslationHistorySheet open={historyOpen} onClose={() => setHistoryOpen(false)} notify={notify} />
@@ -1802,7 +1826,7 @@ function AccentTestPage({
               className="lg-press flex-1 rounded-2xl bg-[var(--surface-2)] py-3 text-base font-semibold text-[var(--text)] disabled:opacity-50"
               style={
                 recording
-                  ? { backgroundColor: "var(--red)", color: "#fff" }
+                  ? { backgroundColor: "var(--red)", color: "var(--yl-on-danger)" }
                   : undefined
               }
             >
@@ -2462,21 +2486,6 @@ function GeneralPage({
         />
       </Section>
 
-      {/* The two destructive data actions stay on the surface —
-          when a user comes here to clear data, one extra tap on a
-          danger action is pure friction. Everything informational
-          or set-once (notification + privacy toggles, the local
-          record counts) drops into 高级设置 below. */}
-      <Section title="数据与存储">
-        <Row
-          icon={I.trash(17)}
-          tint="#ff9500"
-          label="清空翻译历史"
-          onClick={() => setConfirmClearTrans(true)}
-        />
-        <Row label="清除全部数据" danger onClick={() => setConfirmClear(true)} last />
-      </Section>
-
       <MoreSettings label="高级设置" sub="通知、隐私与本地数据统计">
         <Section
           title="通知"
@@ -2557,6 +2566,18 @@ function GeneralPage({
         </Section>
       </MoreSettings>
 
+      <MoreSettings label="数据管理" sub="清空翻译历史、清除全部数据">
+        <Section title="数据与存储">
+          <Row
+            icon={I.trash(17)}
+            tint="#ff9500"
+            label="清空翻译历史"
+            onClick={() => setConfirmClearTrans(true)}
+          />
+          <Row label="清除全部数据" danger onClick={() => setConfirmClear(true)} last />
+        </Section>
+      </MoreSettings>
+
       <ConfirmSheet
         open={confirmClearTrans}
         title="清空翻译历史？"
@@ -2595,7 +2616,7 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "我的数据存在哪里？",
-    a: "联系人、聊天、通话记录、翻译历史和设置都保存在本应用的数据里，不会同步到其他设备。在「通用 → 数据与存储」里可以随时清除全部数据。",
+    a: "联系人、聊天、通话记录、翻译历史和设置都保存在本应用的数据里，不会同步到其他设备。在「通用 → 数据管理」里可以随时清除全部数据。",
   },
 ];
 
@@ -2612,17 +2633,6 @@ function HelpPage({
   const [content, setContent] = useState("");
   const [contact, setContact] = useState("");
   const [contentError, setContentError] = useState("");
-  const [checking, setChecking] = useState(false);
-  const [checked, setChecked] = useState(false);
-
-  useEffect(() => {
-    if (!checking) return;
-    const t = setTimeout(() => {
-      setChecking(false);
-      setChecked(true);
-    }, 900);
-    return () => clearTimeout(t);
-  }, [checking]);
 
   const feedback = useQuery({
     queryKey: ["feedback"],
@@ -2759,15 +2769,13 @@ function HelpPage({
           )}
         </Section>
 
-        <Section title="版本" footnote="未接入更新服务器，版本检查为本地演示。">
+        <Section title="版本" footnote="当前未接入更新服务，不能判断是否有新版。">
           <Row
             icon={I.sparkle(17)}
             tint="#0088ff"
             label="版本检查"
-            value={checking ? "检查中…" : checked ? "已是最新" : "1.0"}
-            onClick={() => {
-              if (!checking) setChecking(true);
-            }}
+            value="当前 1.0"
+            onClick={() => notify("未接入更新服务，暂时无法检查新版")}
             last
           />
         </Section>
@@ -3090,8 +3098,11 @@ export function SettingsPage({
             <span className="mt-2 max-w-full truncate text-lg font-semibold text-[var(--text)]">
               {s.profile_name}
             </span>
-            <span className="max-w-full truncate text-sm text-[var(--dim)]">
-              {s.email ? s.email : s.account_id}
+            <span className="max-w-full break-words text-sm text-[var(--dim)]">
+              {s.email || s.account_id || "个人资料"}
+            </span>
+            <span aria-hidden="true" className="mt-2 text-sm font-medium text-[var(--accent)]">
+              查看个人资料
             </span>
             <span
               className={`mt-0.5 flex items-center gap-1.5 text-sm font-medium ${
@@ -3107,16 +3118,7 @@ export function SettingsPage({
           </button>
         </div>
 
-        <Section tight>
-          <Row
-            tight
-            icon={I.user(17)}
-            tint="#65aadd"
-            label="个人资料"
-            sub={s.email ? s.email : "名字、性别、地区、邮箱、签名"}
-            chevron
-            onClick={() => setView("profile")}
-          />
+        <Section tight title="常用设置">
           <Row
             tight
             icon={I.shield(17)}
@@ -3140,46 +3142,48 @@ export function SettingsPage({
             icon={I.gear(17)}
             tint="#0088ff"
             label="通用"
-            sub="外观、语言、通知与数据"
+            sub="外观与语言 · 在这里切换浅色或界面语言"
             chevron
             onClick={() => setView("general")}
             last
           />
         </Section>
 
-        <Section tight>
-          <Row
-            tight
-            icon={I.help(17)}
-            tint="#34aadc"
-            label="帮助反馈"
-            sub="常见问题与意见反馈"
-            chevron
-            onClick={() => setView("help")}
-          />
-          <Row
-            tight
-            icon={I.info(17)}
-            tint="#0088ff"
-            label="关于"
-            value="1.0"
-            chevron
-            onClick={() => setView("about")}
-            last
-          />
-        </Section>
+        <MoreSettings label="更多设置" sub="帮助反馈、关于与退出登录">
+          <Section tight>
+            <Row
+              tight
+              icon={I.help(17)}
+              tint="#34aadc"
+              label="帮助反馈"
+              sub="常见问题与意见反馈"
+              chevron
+              onClick={() => setView("help")}
+            />
+            <Row
+              tight
+              icon={I.info(17)}
+              tint="#0088ff"
+              label="关于"
+              value="1.0"
+              chevron
+              onClick={() => setView("about")}
+              last
+            />
+          </Section>
 
-        <Section tight>
-          <Row
-            tight
-            icon={I.logout(17)}
-            tint="#ff3b30"
-            label="退出登录"
-            danger
-            onClick={() => setConfirmLogout(true)}
-            last
-          />
-        </Section>
+          <Section tight>
+            <Row
+              tight
+              icon={I.logout(17)}
+              tint="#ff3b30"
+              label="退出登录"
+              danger
+              onClick={() => setConfirmLogout(true)}
+              last
+            />
+          </Section>
+        </MoreSettings>
       </div>
 
       {view === "profile" ? (
@@ -3342,24 +3346,24 @@ export function DesignSystemPage({ onBack }: { onBack: () => void }) {
     <div className="vt-push-in absolute inset-0 z-30 flex flex-col" style={{ background: "var(--ambient)" }}>
       <PushHeader title="设计规范" onBack={onBack} />
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10">
-        <h2 className="pt-6 pb-2 text-sm font-semibold text-[var(--dim)]">材质 · 玻璃与 Telegram 配色</h2>
+        <h2 className="pt-6 pb-2 text-sm font-semibold text-[var(--dim)]">材质 · 实色界面与浮层</h2>
         <div className="vt-card rounded-[24px] px-4 py-4">
-          <p className="text-base font-semibold text-[var(--text)]">珍珠虹彩 Mesh 底 + 白透玻璃，气泡保持实色</p>
+          <p className="text-base font-semibold text-[var(--text)]">实色背景、清晰内容、轻透浮层</p>
           <h3 className="mt-3 text-sm font-semibold text-[var(--text)]">底</h3>
           <p className="vt-read mt-1 text-sm text-[var(--dim)]">
-            默认外观是「浅色」：全局底是珍珠虹彩 Mesh Gradient——六个径向色块（浅粉 #FFDCE8、奶油黄 #FFEFC0、薄荷绿 #D8F7E6、冰川蓝 #CFE4FE、淡紫 #DDD9FC、中心青 #D3F4F6）各自带一圈更淡的漫反射光晕，在珍珠白底 #F4F1ED 上大半径羽化交融，没有任何线性渐变和颜色分界；顶部一层暖白环境光，中央一处珍珠白高光，表面再叠一层粉—绿—蓝虹彩色散光泽（白色柔化不超过 20%，不洗灰），点阵压到 2.5% 透明度、16px 间距。色块以 75 秒周期 ±16px 缓慢漂移，光泽层 90 秒同步流动；减弱动效时全部静止。视频通话等待态用同一套虹彩底，对方视频到达后背景即视频本身。
+            默认采用浅色。页面与内容使用分层实色，不使用渐变配色；视频通话接通时，用实际画面作背景。
           </p>
           <h3 className="mt-3 text-sm font-semibold text-[var(--text)]">玻璃</h3>
           <p className="vt-read mt-1 text-sm text-[var(--dim)]">
-            功能层玻璃统一配方：填充 rgba(255,255,255,.55–.68)、backdrop blur(24px) saturate(160%) brightness(1.05)、1px 柔和高光描边（外侧细白边 + 顶部内侧亮线 + 底部内阴影），圆角 20–24。浅色下减弱透明度开启时，玻璃回退为实色材质。触感按 Tactile 规则：层级靠明暗阶梯而非加粗放大，弹窗带抓手可下拉关闭；Taste 旋钮定为方差 7 · 运动 5 · 密度 4。
+            玻璃限于导航、浮层和必要控件。保留细边、内高光与环境阴影；正文与聊天气泡用实色，确保字迹清晰。
           </p>
           <h3 className="mt-3 text-sm font-semibold text-[var(--text)]">文字与强调</h3>
           <p className="vt-read mt-1 text-sm text-[var(--dim)]">
-            文字 #000000 / 次级 #5F5F66（注脚 #68686E，均达 4.5:1 对比度）；强调蓝 #0088FF；聊天底 #E8ECEF，气泡保持实色可读（自方深蓝 #0B54D9——白字 6.4:1、译文浅蓝 5.0:1，对方白色）。七色淡彩只留小面积图标底。视频通话等待态的头像、名字与状态胶囊改深色文字保证可读。主要按钮是实色近黑：纯色底、顶部一道内高光、白字——按钮、卡片、控件一律不用渐变配色（只有全局珍珠虹彩底例外，那是识别本身）。卡片与玻璃的投影收紧为两段式：1px 接触影 + 一层短距离环境影，利落不糊。
+            用深色正文、中性色说明和品牌强调色表达层次；主要按钮使用实色。留白比装饰更优先，图标不要抢过文字。
           </p>
           <h3 className="mt-3 text-sm font-semibold text-[var(--text)]">深色与夜色</h3>
           <p className="vt-read mt-1 text-sm text-[var(--dim)]">
-            「深色」与「夜色」只保留为可选外观，在 设置 → 通用 → 外观 里切换，不做默认，两者各有自己的色板：深色按 Telegram 深色走——面 #232E3C、聊天底 #0E1621、文字 #E9EDF1 / 次级 #93A5B5、强调蓝 #0088FF、自方气泡 #0B54D9、对方气泡 #182533，底下是加深的虹彩 Mesh（底 #1A2431）；夜色是独立的丝绸冷灰蓝——#1E2A33 → #26343F 丝绸波纹底、卡片实色冷灰 #26343F、文字 #E8EEF2 / 次级 #A9B8C2、强调 #8BBDFF、自方气泡 #285B96、对方气泡 #2E3D47、状态色压低饱和，玻璃只在功能层（冷灰透光 rgba(230,238,244,.12)）。
+            也可以在 设置 → 通用 → 外观 里选择深色或夜色；它们同样使用实色背景，保留清晰的文本层级。
           </p>
           <button
             type="button"
@@ -3387,23 +3391,15 @@ export function DesignSystemPage({ onBack }: { onBack: () => void }) {
           ))}
         </div>
 
-        <h2 className="pt-7 pb-2 text-sm font-semibold text-[var(--dim)]">色彩 · Telegram 配色</h2>
+        <h2 className="pt-7 pb-2 text-sm font-semibold text-[var(--dim)]">色彩 · 当前外观</h2>
         <div className="grid grid-cols-3 gap-2.5">
           {[
-            { name: "强调蓝", hex: "#0088FF", bg: "#0088FF", fg: "#fff" },
-            { name: "气泡蓝", hex: "#0B54D9", bg: "#0B54D9", fg: "#fff" },
-            { name: "品牌蓝", hex: "#0088CC", bg: "#0088CC", fg: "#fff" },
-            { name: "珍珠虹彩底", hex: "#F4F1ED", bg: "#F4F1ED", fg: "#1C1C1E" },
-            { name: "聊天底", hex: "#E8ECEF", bg: "#E8ECEF", fg: "#1C1C1E" },
-            { name: "次级文字", hex: "#5F5F66", bg: "#5F5F66", fg: "#fff" },
-            { name: "深色背景", hex: "#17212B", bg: "#17212B", fg: "#E9EDF1" },
-            { name: "深色表面", hex: "#232E3C", bg: "#232E3C", fg: "#E9EDF1" },
-            { name: "深色聊天底", hex: "#0E1621", bg: "#0E1621", fg: "#E9EDF1" },
-            { name: "对方气泡·深", hex: "#182533", bg: "#182533", fg: "#E9EDF1" },
-            { name: "次级文字·深", hex: "#93A5B5", bg: "#93A5B5", fg: "#17212B" },
-            { name: "夜色底", hex: "#1E2A33", bg: "#1E2A33", fg: "#E8EEF2" },
-            { name: "夜色卡片", hex: "#26343F", bg: "#26343F", fg: "#E8EEF2" },
-            { name: "夜色强调", hex: "#8BBDFF", bg: "#8BBDFF", fg: "#10181E" },
+            { name: "强调色", hex: "强调", bg: "var(--accent)" },
+            { name: "自方气泡", hex: "聊天", bg: "var(--bubble-me)" },
+            { name: "对方气泡", hex: "聊天", bg: "var(--bubble-them)" },
+            { name: "页面背景", hex: "画布", bg: "var(--bg)" },
+            { name: "卡片表面", hex: "内容", bg: "var(--surface)" },
+            { name: "次级文字", hex: "辅助", bg: "var(--dim)" },
           ].map((c) => (
             <div key={c.name} className="vt-card overflow-hidden rounded-2xl bg-[var(--surface)]">
               <div className="h-11" style={{ backgroundColor: c.bg }} />
