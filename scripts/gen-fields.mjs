@@ -13,9 +13,8 @@
 // `dist/client/field-props.js` (`describeRequest`): form-input
 // attributes read from the same Zod request schema the server enforces,
 // so the page and the server can't disagree about a field's limits.
-// Attribution: @hatch/space-sdk, `describeRequest` / `describe` /
-// `scalar` / `tightest` below are that module's logic, copied verbatim
-// except for this file's ESM context.
+// Object traversal and numeric attribute handling are adapted from
+// @hatch/space-sdk; scalar bounds use the public Zod JSON Schema API.
 //
 // The committed file is only overwritten when the regenerated output
 // differs; otherwise the script reports a byte-for-byte match.
@@ -55,7 +54,6 @@ function resolveEsbuild() {
 
 /* --- Vendored from @hatch/space-sdk dist/client/field-props.js --- */
 const WRAPPERS = new Set(["optional", "nullable", "default", "prefault", "readonly", "catch"]);
-const INTEGER_FORMATS = new Set(["safeint", "int32", "uint32", "int64", "uint64"]);
 /** The fields of a request schema, or `{}` when the request is not an object. */
 export function describeRequest(schema) {
   const node = schema;
@@ -96,30 +94,34 @@ function describe(start, name, active, parentOptional = false) {
 }
 function scalar(node, name, optional) {
   const props = { name };
-  const bag = node._zod.bag;
-  if (node._zod.def.type === "string") {
-    if (bag.minimum !== undefined && bag.minimum > 0) {
-      props.minLength = bag.minimum;
+  const kind = node._zod.def.type;
+  if (kind !== "string" && kind !== "number") return props;
+  // A scalar is already unwrapped by describe(). This public serialization
+  // retains the constraints even when Zod changes internal check storage.
+  const spec = node.toJSONSchema({ io: "input", unrepresentable: "any" });
+  if (kind === "string") {
+    if (spec.minLength !== undefined && spec.minLength > 0) {
+      props.minLength = spec.minLength;
       if (!optional) props.required = true;
     }
-    if (bag.maximum !== undefined) props.maxLength = bag.maximum;
-    if (bag.format === "email" || bag.format === "url") {
-      props.type = bag.format;
+    if (spec.maxLength !== undefined) props.maxLength = spec.maxLength;
+    if (spec.format === "email" || spec.format === "uri") {
+      props.type = spec.format === "uri" ? "url" : "email";
       if (!optional) props.required = true;
     }
     return props;
   }
-  if (node._zod.def.type === "number") {
+  if (kind === "number") {
     // An exclusive bound on an integer becomes the next allowed whole number;
     // on a decimal it stays the bound itself (HTML has no exclusive bound), and
     // the server still rejects the bound with a readable `SpaceActionError`.
-    const integer = bag.format !== undefined && INTEGER_FORMATS.has(bag.format);
+    const integer = spec.type === "integer";
     const step = integer ? 1 : 0;
     props.type = "number";
     props.step = integer ? 1 : "any";
     if (!optional) props.required = true;
-    const min = tightest(Math.max, bag.minimum, bag.exclusiveMinimum, step);
-    const max = tightest(Math.min, bag.maximum, bag.exclusiveMaximum, -step);
+    const min = tightest(Math.max, spec.minimum, spec.exclusiveMinimum, step);
+    const max = tightest(Math.min, spec.maximum, spec.exclusiveMaximum, -step);
     if (min !== undefined) props.min = min;
     if (max !== undefined) props.max = max;
   }
