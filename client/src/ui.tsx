@@ -340,6 +340,78 @@ export function useFlipList<T extends HTMLElement>(idsKey: string) {
   return ref;
 }
 
+const activeDialogs: HTMLElement[] = [];
+const TAB_TARGETS =
+  'a[href], button, input, select, textarea, iframe, summary, [contenteditable="true"], [tabindex]';
+
+function useModalKeyboard(open: boolean, close: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(close);
+  useLayoutEffect(() => {
+    closeRef.current = close;
+  }, [close]);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    activeDialogs.push(dialog);
+    const isTop = () => activeDialogs.at(-1) === dialog;
+    const focusDialog = () => dialog.focus({ preventScroll: true });
+    // Avoid auto-opening a mobile keyboard when a form sheet opens.
+    if (!dialog.contains(document.activeElement)) focusDialog();
+
+    const containFocus = (event: FocusEvent) => {
+      if (isTop() && event.target instanceof Node && !dialog.contains(event.target)) {
+        focusDialog();
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isTop() || event.defaultPrevented) return;
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        if (!event.repeat) closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const tabs = Array.from(dialog.querySelectorAll<HTMLElement>(TAB_TARGETS)).filter((el) =>
+        el.tabIndex >= 0 &&
+        !el.matches(":disabled") &&
+        !el.closest('[hidden], [inert], [aria-hidden="true"]') &&
+        el.getClientRects().length > 0 &&
+        getComputedStyle(el).visibility === "visible",
+      );
+      const first = tabs[0];
+      const last = tabs.at(-1);
+      const current = document.activeElement;
+      const inside = tabs.some((el) => el === current);
+      if (!first || !last) {
+        event.preventDefault();
+        focusDialog();
+      } else if (!inside || (event.shiftKey ? current === first : current === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("focusin", containFocus);
+    return () => {
+      const wasTop = isTop();
+      const index = activeDialogs.lastIndexOf(dialog);
+      if (index !== -1) activeDialogs.splice(index, 1);
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("focusin", containFocus);
+      if (!wasTop) return;
+      const nextDialog = activeDialogs.at(-1);
+      if (restore?.isConnected && (!nextDialog || nextDialog.contains(restore))) {
+        restore.focus({ preventScroll: true });
+      } else {
+        nextDialog?.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
+  return dialogRef;
+}
+
 /* Long-press menu (pattern f): grows out of the pressed element's
    corner — the caller passes the element's rect relative to the
    overlay root; the menu is placed above the element when there is
@@ -358,21 +430,25 @@ export function AnchoredMenu({
   children: ReactNode;
 }) {
   const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | undefined>(undefined);
   const close = () => {
-    if (closing) return;
+    if (closeTimer.current !== undefined) return;
     setClosing(true);
-    window.setTimeout(onClose, reducedMotion() ? 0 : 190);
+    closeTimer.current = window.setTimeout(onClose, reducedMotion() ? 0 : 190);
   };
+  const dialogRef = useModalKeyboard(true, close);
+  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
   const MENU_W = 232;
   const cx = anchor.x + anchor.w / 2;
   const left = Math.max(8, cx - MENU_W / 2);
   const above = anchor.y > 280;
   const originX = Math.min(Math.max(cx - left, 12), MENU_W - 12);
   return (
-    <div className="absolute inset-0 z-50" role="dialog" aria-modal="true" aria-label={label}>
+    <div ref={dialogRef} tabIndex={-1} className="absolute inset-0 z-50" role="dialog" aria-modal="true" aria-label={label}>
       <button
         type="button"
-        aria-label={t("关闭菜单")}
+        tabIndex={-1}
+        aria-hidden="true"
         onClick={close}
         className={`absolute inset-0 h-full w-full cursor-default bg-black/35 ${
           closing ? "vt-scrim-out" : "vt-scrim-in"
@@ -452,11 +528,13 @@ export function Sheet({
   open,
   onClose,
   title,
+  ariaLabel,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title?: string;
+  ariaLabel?: string;
   children: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -480,19 +558,26 @@ export function Sheet({
     }
   }, [open ]);
 
-  if (!open) return null;
+  const closeTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = undefined;
+  }, [open]);
 
   /* Bottom drawer (Tactile): the grab handle is a raised tactile pill
      with a 44pt hit area; dragging it (or tapping it) closes the
      sheet — past min(64px, 15% of its height) or on a downward flick
      it dismisses, otherwise it springs back. */
   const animatedClose = () => {
-    if (exitY !== null) return;
+    if (closeTimer.current !== undefined) return;
     setTouched(true);
     const h = panelRef.current?.offsetHeight ?? 400;
     setExitY(h + 48);
-    window.setTimeout(onClose, reducedMotion() ? 0 : 340);
+    closeTimer.current = window.setTimeout(onClose, reducedMotion() ? 0 : 340);
   };
+  const dialogRef = useModalKeyboard(open, animatedClose);
+
+  if (!open) return null;
 
   const grabDown = (e: React.PointerEvent) => {
     dragRef.current = {
@@ -554,10 +639,11 @@ export function Sheet({
         : undefined;
 
   return (
-    <div className="absolute inset-0 z-50" role="dialog" aria-modal="true" aria-label={title}>
+    <div ref={dialogRef} tabIndex={-1} className="absolute inset-0 z-50" role="dialog" aria-modal="true" aria-label={title ?? ariaLabel ?? t("面板")}>
       <button
         type="button"
-        aria-label={t("关闭")}
+        tabIndex={-1}
+        aria-hidden="true"
         className={`${touched ? "" : "vt-fade-in"} absolute inset-0 h-full w-full cursor-default bg-black/40`}
         style={{
           opacity: scrimOpacity,
@@ -585,21 +671,21 @@ export function Sheet({
           transformOrigin: "50% 100%",
           transition: dragging
             ? "none"
-            : "transform 0.34s cubic-bezier(0.32, 0.72, 0, 1)",
+            : reducedMotion() ? "none" : "transform 0.34s cubic-bezier(0.32, 0.72, 0, 1)",
         }}
       >
-        <div
-          role="button"
+        <button
+          type="button"
           aria-label={t("下拉或点按关闭面板")}
-          onClick={grabClick}
+          onClick={(event) => event.detail === 0 ? animatedClose() : grabClick()}
           onPointerDown={grabDown}
           onPointerMove={grabMove}
           onPointerUp={grabUp}
           onPointerCancel={grabUp}
           className="mx-auto flex h-9 w-full cursor-grab touch-none items-start justify-center pt-2 active:cursor-grabbing"
         >
-          <span className="vt-grab block h-[5px] w-9 rounded-full" />
-        </div>
+          <span aria-hidden="true" className="vt-grab block h-[5px] w-9 rounded-full" />
+        </button>
         {title ? (
           <h2
             onPointerDown={grabDown}
@@ -633,7 +719,7 @@ export function ConfirmSheet({
   onClose: () => void;
 }) {
   return (
-    <Sheet open={open} onClose={onClose}>
+    <Sheet open={open} onClose={onClose} ariaLabel={title}>
       <div className="pb-4">
         <h2 className="text-center text-lg font-semibold text-[var(--text)]">{title}</h2>
         {message ? (

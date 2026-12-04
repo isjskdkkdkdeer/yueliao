@@ -67,7 +67,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   notify_messages: true,
   notify_calls: true,
   show_online: true,
-  read_receipts: true,
+  read_receipts: false,
   two_factor: false,
   ui_language: "zh",
   default_from: "zh",
@@ -439,7 +439,7 @@ function ProfilePage({
               aria-hidden="true"
               className={`h-2 w-2 rounded-full ${s.show_online ? "bg-[var(--green)]" : "bg-[var(--faint)]"}`}
             />
-            {s.show_online ? t("在线") : t("离线")}
+            {s.show_online ? t("状态展示已开启") : t("状态展示已隐藏")}
           </span>
         </div>
       </div>
@@ -499,16 +499,16 @@ function ProfilePage({
 
       {/* 在线状态 is a display preference, not identity data — it
           drops behind 更多设置 so the identity fields own the page. */}
-      <MoreSettings sub={t("在线状态显示")}>
+      <MoreSettings sub={t("资料卡状态标签")}>
         <Section title={t("状态")}>
           <Row
             icon={I.user(17)}
             tint="#34c759"
-            label={t("在线状态")}
-            sub={t("资料卡上显示「在线」")}
+            label={t("资料卡状态标签")}
+            sub={t("显示本人的资料状态标签，不代表实时在线。")}
             control={
               <Toggle
-                ariaLabel={t("在线状态")}
+                ariaLabel={t("资料卡状态标签")}
                 on={s.show_online}
                 onChange={(v) => update({ show_online: v })}
               />
@@ -1842,7 +1842,7 @@ function TranslateSettingsPage({
     tr.isPending ? "…" : !configured ? t("未配置") : healthy ? t("已配置 · 正常") : t("已配置 · 探测未通");
   const fmtChars = (n: number) => t("{n} 字符", { n: n.toLocaleString("zh-CN") });
   const trChannelName = (c: string) =>
-    c === "gemini" ? "Gemini" : c === "glm" ? "GLM-4-Flash" : t("应用内置引擎");
+    c === "gemini" ? "Gemini" : c === "glm" ? "GLM-4-Flash" : t("内置短语库（仅支持固定短语）");
   const trSwitches = tr.data?.recent_switches ?? [];
   const other = (l: "zh" | "vi"): "zh" | "vi" => (l === "zh" ? "vi" : "zh");
 
@@ -1891,13 +1891,13 @@ function TranslateSettingsPage({
 
       <Section
         title={t("文字翻译")}
-        footnote={t("聊天、通话字幕、翻译历史都走同一套翻译通道：Gemini 为主通道（Google AI Studio 免费版），GLM-4-Flash 为第二通道（直连智谱）——主通道调用失败（网络 / 鉴权 / 额度 / 服务错误）时自动切换，恢复后自动切回，每次切换都记入下方记录。两条通道的密钥都只在服务端配置（Gemini 用 GEMINI_API_KEY）；都未配置时由应用内置引擎翻译（本应用一直以来的方式）。词库译法在 Gemini / GLM 通道上优先命中。本月用量按原文字符数分通道真实累计。")}
+        footnote={t("聊天、通话字幕和翻译历史共享通道配置：Gemini 优先，GLM-4-Flash 备用。服务配置或调用失败时按可用通道处理；内置短语库只支持命中的固定短语。云服务的实际费用和额度以部署方的供应商账户为准。")}
       >
         <Row
           icon={I.languages(17)}
           tint="#0088ff"
           label="Gemini"
-          sub={t("主通道 · Gemini 免费版 · 中越互译")}
+          sub={t("主通道 · Gemini · 中越互译")}
           value={chanStateTr(geminiConfigured, tr.data?.gemini_healthy === true)}
         />
         <Row
@@ -1942,7 +1942,7 @@ function TranslateSettingsPage({
           icon={I.clock(17)}
           tint="#ff9500"
           label={t("本月用量 · 内置引擎")}
-          sub={t("内置引擎已翻译原文（单独记账，不占任何通道的免费额度）")}
+          sub={t("内置短语命中统计，不计入云服务用量。")}
           value={fmtChars(tr.data?.inference_month_chars ?? 0)}
           last
         />
@@ -1972,7 +1972,7 @@ function TranslateSettingsPage({
 
       <Section
         title={t("语音识别")}
-        footnote={t("通话字幕的语音识别通道：Deepgram 为主通道，Groq Whisper 为备用——主通道调用失败（网络 / 鉴权 / 额度 / 服务错误）时自动切换，恢复后自动切回，每次切换都记入下方记录。两条通道的密钥都只在服务端配置；都未配置时回退到浏览器自带识别，通话页会照实标注当前通道。本月用量按各通道每次返回的音频时长分别真实累计（Groq 免费档：每小时 7200 秒音频、每天 2000 次）。")}
+        footnote={t("Deepgram 用于优先识别，Groq Whisper 为备用。未配置时可在支持的浏览器上使用内置识别。云服务的额度、费率和可用性以实际配置为准。")}
       >
         <Row
           icon={I.mic(17)}
@@ -2014,7 +2014,7 @@ function TranslateSettingsPage({
           icon={I.clock(17)}
           tint="#ff9500"
           label={t("本月用量 · Groq")}
-          sub={gqConfigured ? t("Groq 已转写音频（免费档每小时 7200 秒、每天 2000 次）") : t("未配置，暂无用量")}
+          sub={gqConfigured ? t("Groq 已转写音频") : t("未配置，暂无用量")}
           value={gqConfigured ? fmtUsage(stt.data?.groq_month_seconds ?? 0) : t("0 秒")}
         />
         <Row
@@ -2590,42 +2590,17 @@ function NetworkDiagPage({ onBack, backLabel }: { onBack: () => void; backLabel?
   );
 }
 
-/* ---------------- 服务状态（容灾总览，语音链路第 10 项） ----------------
-   One page over the unified getServiceStatus action: every
-   channel's configured / healthy state, the channel each router
-   is using now, both failover switch logs, and this month's real
-   usage against each free quota. All numbers come from the
-   server's usage tables — nothing here is estimated except the
-   Deepgram dollar figure, which is labelled as an estimate with
-   its rate range (the key cannot read the real balance; the page
-   says so and points at the Deepgram console). */
-
-function QuotaBar({ used, total, label }: { used: number; total: number; label: string }) {
-  const pct = total > 0 ? Math.min(100, Math.max(0, (used / total) * 100)) : 0;
-  return (
-    <div
-      className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]"
-      role="img"
-      aria-label={t("{label}：已用 {pct}%", { label, pct: pct.toFixed(1) })}
-    >
-      <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
-    </div>
-  );
-}
-
+/* Service status uses recorded application usage, not account quotas, prices
+   or a guessed provider balance. */
 function UsageBlock({
   label,
   value,
   detail,
-  used,
-  total,
   last,
 }: {
   label: string;
   value: string;
   detail: string;
-  used?: number;
-  total?: number;
   last?: boolean;
 }) {
   return (
@@ -2635,11 +2610,6 @@ function UsageBlock({
           <p className="min-w-0 flex-1 truncate text-base text-[var(--text)]">{label}</p>
           <p className="shrink-0 text-base tabular-nums text-[var(--dim)]">{value}</p>
         </div>
-        {used !== undefined && total !== undefined ? (
-          <div className="pt-2">
-            <QuotaBar used={used} total={total} label={label} />
-          </div>
-        ) : null}
         <p className="pt-1.5 text-sm leading-relaxed text-[var(--dim)]">{detail}</p>
       </div>
       {!last ? <div className="vt-hairline ml-4" /> : null}
@@ -2664,21 +2634,9 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
   const fmtChars = (n: number) => t("{n} 字符", { n: n.toLocaleString("zh-CN") });
   const sttName = (p: string) => (p === "groq" ? "Groq Whisper" : "Deepgram Nova-3");
   const trName = (c: string) =>
-    c === "gemini" ? "Gemini" : c === "glm" ? "GLM-4-Flash" : t("应用内置引擎");
+    c === "gemini" ? "Gemini" : c === "glm" ? "GLM-4-Flash" : t("内置短语库（仅支持固定短语）");
   const fmtSwitchTime = (iso: string) =>
     new Date(iso).toLocaleString("zh-CN", { hour12: false });
-
-  // Free-quota yardsticks (verified figures, shown with their
-  // basis on the page): Groq's free tier is rate-based (7200
-  // audio seconds/hour, 2000 requests/day — no monthly bucket,
-  // so no quota bar for it). Deepgram is a one-time $200 credit
-  // priced per minute, so its usage is shown as seconds + an
-  // estimated cost range, never as a fake balance. TTS has no
-  // yardstick at all: it is the device's system speech synthesis,
-  // local and free.
-  const dgMinutes = (d?.stt.deepgram_month_seconds ?? 0) / 60;
-  const dgCostLo = dgMinutes * 0.0048;
-  const dgCostHi = dgMinutes * 0.0058;
 
   return (
     <SubPage title={t("服务状态")} backLabel={backLabel ?? t("返回高级设置")} onBack={onBack}>
@@ -2697,7 +2655,7 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
         <>
           <Section
             title={t("语音识别")}
-            footnote={t("通话字幕的识别通道：Deepgram 为主，Groq Whisper 为备用，主通道失败自动切换、恢复后自动切回。Deepgram 是 $200 一次性额度（Nova-3 约 $0.0048–0.0058 / 分钟），这把密钥读不到余额，下面的费用只是按本月秒数估算，真实余额请看 Deepgram 控制台。Groq 免费档按速率计：每小时 7200 秒音频、每天 2000 次。")}
+            footnote={t("Deepgram 为主，Groq Whisper 为备用。这里显示本应用记录的用量，不代表供应商账单、额度或余额。")}
           >
             <Row
               icon={I.mic(17)}
@@ -2739,11 +2697,9 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
               }
               detail={
                 d.stt.deepgram_configured
-                  ? t("估算费用约 ${costLo}–${costHi}（按 $0.0048–0.0058 / 分钟），出自 $200 一次性额度；余额请看 Deepgram 控制台。", { costLo: dgCostLo.toFixed(2), costHi: dgCostHi.toFixed(2) })
+                  ? t("实际费率和余额请在 Deepgram 控制台查看。")
                   : t("未配置，暂无用量。")
               }
-              used={d.stt.deepgram_configured ? dgCostHi : undefined}
-              total={d.stt.deepgram_configured ? 200 : undefined}
             />
             <UsageBlock
               label="Groq Whisper"
@@ -2754,7 +2710,7 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
               }
               detail={
                 d.stt.groq_configured
-                  ? t("免费档按速率计（每小时 7200 秒音频、每天 2000 次），没有月额度桶；上面是本月真实累计。")
+                  ? t("实际额度请在 Groq 控制台查看。")
                   : t("未配置，暂无用量。")
               }
               last
@@ -2763,13 +2719,13 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
 
           <Section
             title={t("文字翻译")}
-            footnote={t("Gemini 为主通道、GLM-4-Flash 为第二通道（都走免费路线，$0）；都未配置时由应用内置引擎翻译，内置引擎不占任何通道的免费额度。")}
+            footnote={t("优先 Gemini，GLM-4-Flash 备用。内置短语库只支持固定短语，不消耗云服务用量。")}
           >
             <Row
               icon={I.languages(17)}
               tint="#0088ff"
               label="Gemini"
-              sub={t("主通道 · Gemini 免费版 · 中越互译")}
+              sub={t("主通道 · Gemini · 中越互译")}
               value={chanState(d.translation.gemini_configured, d.translation.gemini_healthy)}
             />
             <Row
@@ -2797,17 +2753,17 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
             <UsageBlock
               label="Gemini"
               value={fmtChars(d.translation.gemini_month_chars)}
-              detail={t("Google Gemini 免费版（AI Studio 免费额度），按官方免费额度计。")}
+              detail={t("实际费用与额度以 Google 账户为准。")}
             />
             <UsageBlock
               label="GLM-4-Flash"
               value={fmtChars(d.translation.glm_month_chars)}
-              detail={t("智谱 GLM-4-Flash 免费（$0），无月度字符额度。")}
+              detail={t("实际费用与额度以智谱账户为准。")}
             />
             <UsageBlock
-              label={t("应用内置引擎")}
+              label={t("内置短语库（仅支持固定短语）")}
               value={fmtChars(d.translation.inference_month_chars)}
-              detail={t("单独记账，不占任何通道的免费额度。")}
+              detail={t("只统计命中的内置短语，不计入云服务用量。")}
               last
             />
           </Section>
@@ -2981,7 +2937,7 @@ function AdvancedPage({
     onSuccess: () => {
       qc.invalidateQueries();
       setConfirmClear(false);
-      notify(t("全部数据已清除"));
+      notify(t("当前账号的数据已清除"));
     },
     onError: () => notify(t("清除失败：数据还在，请检查网络后重试"), "error"),
   });
@@ -3015,53 +2971,56 @@ function AdvancedPage({
 
   return (
     <SubPage title={t("高级设置")} backLabel={t("返回设置")} onBack={onBack}>
-      <Section
-        title={t("诊断工具")}
-        footnote={t("口音测试、渠道日志、网络诊断与服务状态：给排障用的技术工具，日常使用不需要打开。")}
-      >
-        <Row
-          icon={I.mic(17)}
-          tint="#0088ff"
-          label={t("口音识别测试")}
-          sub={t("录音或上传样本，对照各通道结果")}
-          chevron
-          onClick={onOpenAccent}
-        />
-        <Row
-          icon={I.activity(17)}
-          tint="#ff9500"
-          label={t("渠道日志")}
-          sub={t("语音识别与翻译通道的切换记录")}
-          chevron
-          onClick={onOpenChannelLogs}
-        />
-        <Row
-          icon={I.wifi(17)}
-          tint="#34c759"
-          label={t("网络诊断")}
-          sub={t("测到通话服务器的延迟与丢包")}
-          chevron
-          onClick={onOpenNetDiag}
-        />
-        <Row
-          icon={I.activity(17)}
-          tint="#34c759"
-          label={t("服务状态")}
-          sub={t("通道状态、本月用量与切换记录")}
-          chevron
-          onClick={onOpenServiceStatus}
-          last
-        />
-      </Section>
+      <MoreSettings label={t("诊断工具")} sub={t("口音测试、渠道日志、网络诊断与服务状态：给排障用的技术工具，日常使用不需要打开。")}>
+        <Section
+          title={t("诊断工具")}
+          footnote={t("口音测试、渠道日志、网络诊断与服务状态：给排障用的技术工具，日常使用不需要打开。")}
+        >
+          <Row
+            icon={I.mic(17)}
+            tint="#0088ff"
+            label={t("口音识别测试")}
+            sub={t("录音或上传样本，对照各通道结果")}
+            chevron
+            onClick={onOpenAccent}
+          />
+          <Row
+            icon={I.activity(17)}
+            tint="#ff9500"
+            label={t("渠道日志")}
+            sub={t("语音识别与翻译通道的切换记录")}
+            chevron
+            onClick={onOpenChannelLogs}
+          />
+          <Row
+            icon={I.wifi(17)}
+            tint="#34c759"
+            label={t("网络诊断")}
+            sub={t("检测浏览器到通话服务的 HTTP 可达性与耗时")}
+            chevron
+            onClick={onOpenNetDiag}
+          />
+          <Row
+            icon={I.activity(17)}
+            tint="#34c759"
+            label={t("服务状态")}
+            sub={t("通道状态、本月用量与切换记录")}
+            chevron
+            onClick={onOpenServiceStatus}
+            last
+          />
+        </Section>
+      </MoreSettings>
 
       <Section
         title={t("通知")}
-        footnote={t("来电提醒打开时，App 打开期间对方来电会全屏响铃；App 未打开时的真推送需服务器支持，等部署到服务器后接入。消息推送同样尚未接入，开关先保存为本机偏好，接入后按此生效。")}
+        footnote={t("来电提醒仅在应用打开时生效。后台来电和消息推送暂未接入；消息通知开关仅保存偏好。")}
       >
         <Row
           icon={I.bell(17)}
           tint="#ff3b30"
           label={t("新消息通知")}
+          sub={t("尚未接入，仅保存偏好")}
           control={
             <Toggle
               ariaLabel={t("新消息通知")}
@@ -3085,15 +3044,15 @@ function AdvancedPage({
         />
       </Section>
 
-      <Section title={t("隐私")} footnote={t("仅影响本应用内的显示方式。")}>
+      <Section title={t("隐私")} footnote={t("显示偏好仅作用于当前账号。主动开启回执后，已读状态会发给消息发送者。")}>
         <Row
           icon={I.lock(17)}
           tint="#8e8e93"
-          label={t("在线状态")}
-          sub={t("资料卡上显示「在线」")}
+          label={t("资料卡状态标签")}
+          sub={t("显示本人的资料状态标签，不代表实时在线。")}
           control={
             <Toggle
-              ariaLabel={t("在线状态")}
+              ariaLabel={t("资料卡状态标签")}
               on={s.show_online}
               onChange={(v) => update({ show_online: v })}
             />
@@ -3102,11 +3061,11 @@ function AdvancedPage({
         <Row
           icon={I.checks(17)}
           tint="#34aadc"
-          label={t("已读回执")}
-          sub={t("自己消息旁的双勾标记")}
+          label={t("发送已读回执")}
+          sub={t("默认关闭。开启后，你在聊天中读到新消息时，对方会看到已读。")}
           control={
             <Toggle
-              ariaLabel={t("已读回执")}
+              ariaLabel={t("发送已读回执")}
               on={s.read_receipts}
               onChange={(v) => update({ read_receipts: v })}
             />
@@ -3115,11 +3074,11 @@ function AdvancedPage({
         />
       </Section>
 
-      <Section title={t("数据统计")}>
+      <Section title={t("数据统计")} footnote={t("本页显示当前账号的联系人、消息和最近通话。")}>
         <Row
           icon={I.database(17)}
           tint="#34aadc"
-          label={t("本地数据")}
+          label={t("账户数据")}
           sub={
             counts.isError
               ? t("统计加载失败，点此重试")
@@ -3139,7 +3098,7 @@ function AdvancedPage({
           label={t("清空翻译历史")}
           onClick={() => setConfirmClearTrans(true)}
         />
-        <Row label={t("清除全部数据")} danger onClick={() => setConfirmClear(true)} last />
+        <Row label={t("清除当前账号的数据")} danger onClick={() => setConfirmClear(true)} last />
       </Section>
 
       <ConfirmSheet
@@ -3153,8 +3112,8 @@ function AdvancedPage({
 
       <ConfirmSheet
         open={confirmClear}
-        title={t("清除全部数据？")}
-        message={t("联系人、聊天、通话记录、翻译历史与反馈都会被删除，无法撤销。设置会保留。")}
+        title={t("清除当前账号的数据？")}
+        message={t("此操作删除当前账号的联系人、聊天副本、通话记录、翻译历史、个人词库和反馈，不会清空对方的副本。设置和登录状态会保留。此操作无法撤销。")}
         confirmLabel={t("全部清除")}
         onClose={() => setConfirmClear(false)}
         onConfirm={() => clearAll.mutate()}
@@ -3184,7 +3143,7 @@ function ChannelLogsPage({ onBack }: { onBack: () => void }) {
   const providerName = (p: string) =>
     p === "groq" ? "Groq Whisper" : "Deepgram Nova-3";
   const trChannelName = (c: string) =>
-    c === "gemini" ? "Gemini" : c === "glm" ? "GLM-4-Flash" : t("应用内置引擎");
+    c === "gemini" ? "Gemini" : c === "glm" ? "GLM-4-Flash" : t("内置短语库（仅支持固定短语）");
 
   return (
     <SubPage title={t("渠道日志")} backLabel={t("返回高级设置")} onBack={onBack}>
@@ -3241,19 +3200,19 @@ function ChannelLogsPage({ onBack }: { onBack: () => void }) {
 const FAQS: { q: string; a: string }[] = [
   {
     q: "译文是怎么生成的？",
-    a: "每条消息的译文都由 AI 实时生成并和原文一起保存，不是预置的假数据。关闭「翻译和字幕 → 消息自动翻译」后，消息只保存原文，需要时再单独翻译。",
+    a: "有可用的翻译通道时，会为原文生成译文；未配置或翻译失败时可以保留原文。你也可以关闭自动翻译，需要时单独翻译。",
   },
   {
     q: "视频通话能真的打给对方吗？",
-    a: "通话服务由管理员在服务端统一配置，用户不需要在 App 里填任何密钥。服务就绪后拨打即走真实音视频；你和对方要在同一联系人上拨打才会进同一个房间，对方没进房时会显示「等待对方加入」。服务未就绪时仍是本地演示，通话页顶部会明确标注「通话服务未就绪，请联系管理员配置」。",
+    a: "通话服务就绪后，拨打并由对方接听，双方媒体连通才算接通。如果未就绪或连接失败，请查看通话页面的具体提示。",
   },
   {
     q: "聊天消息会发到对方手机上吗？",
-    a: "不会。消息推送尚未接入，聊天记录只保存在本应用中，用来练习和整理双语沟通内容。",
+    a: "在应用里查看会话。关闭应用时不会收到系统消息推送；通知开关不会把它变成已读或已送达。",
   },
   {
     q: "我的数据存在哪里？",
-    a: "联系人、聊天、通话记录、翻译历史和设置都保存在本应用的数据里，不会同步到其他设备。在「高级设置 → 数据与存储」里可以随时清除全部数据。",
+    a: "账号与记录由部署方的服务器保存。使用云端翻译、语音识别或视频通话时，配置的服务可能处理对应数据；详情见隐私说明。",
   },
 ];
 
@@ -3270,18 +3229,6 @@ function HelpPage({
   const [content, setContent] = useState("");
   const [contact, setContact] = useState("");
   const [contentError, setContentError] = useState("");
-  const [checking, setChecking] = useState(false);
-  const [checked, setChecked] = useState(false);
-
-  useEffect(() => {
-    if (!checking) return;
-    const t = setTimeout(() => {
-      setChecking(false);
-      setChecked(true);
-    }, 900);
-    return () => clearTimeout(t);
-  }, [checking]);
-
   const feedback = useQuery({
     queryKey: ["feedback"],
     queryFn: () => api.listFeedback({}),
@@ -3295,7 +3242,7 @@ function HelpPage({
       setContent("");
       setContact("");
       setContentError("");
-      notify(t("反馈已保存到本机"));
+      notify(t("反馈已保存到服务器"));
     },
     onError: () => notify(t("反馈保存失败：内容还在输入框里，请检查网络后重试"), "error"),
   });
@@ -3407,7 +3354,7 @@ function HelpPage({
               <div key={f.id} className="px-4 py-3">
                 <p className="text-base leading-relaxed text-[var(--text)]">{f.content}</p>
                 <p className="pt-1 text-sm text-[var(--faint)]">
-                  {t("{time} · 已保存在本机", { time: fmtDayTime(f.created_at) })}
+                  {t("{time} · 已保存在服务器", { time: fmtDayTime(f.created_at) })}
                 </p>
                 {i < arr.length - 1 ? <div className="vt-hairline mt-3" /> : null}
               </div>
@@ -3417,15 +3364,12 @@ function HelpPage({
           )}
         </Section>
 
-        <Section title={t("版本")} footnote={t("未接入更新服务器，版本检查为本地演示。")}>
+        <Section title={t("版本")} footnote={t("未接入在线更新查询。")}>
           <Row
             icon={I.sparkle(17)}
             tint="#0088ff"
-            label={t("版本检查")}
-            value={checking ? t("检查中…") : checked ? t("已是最新") : "1.0"}
-            onClick={() => {
-              if (!checking) setChecking(true);
-            }}
+            label={t("版本号")}
+            value="1.0"
             last
           />
         </Section>
@@ -3441,7 +3385,7 @@ function HelpPage({
             {t("在线客服通道尚未接入。")}
           </p>
           <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
-            {t("目前请在本页下方的「意见反馈」里留言，反馈会保存在本机；客服通道接入后会同步发送，并按你留下的联系方式回复。")}
+            {t("可通过「意见反馈」提交问题。反馈保存在应用服务器；当前没有在线客服或自动回复。")}
           </p>
           <button
             type="button"
@@ -3483,7 +3427,7 @@ function AboutSettingsPage({
         </div>
       </div>
 
-      <Section footnote={t("远端音视频已接入 LiveKit Cloud（凭证由管理员在服务端配置，服务未就绪时为本地演示）；消息推送尚未接入，详情见能力说明。")}>
+      <Section footnote={t("真实音视频需要配置通话服务；后台消息推送暂未接入。")}>
         <Row label={t("版本号")} value="1.0" />
         <Row
           icon={I.info(17)}
@@ -3561,24 +3505,24 @@ function PrivacyPage({
 }) {
   const blocks: { t: string; d: string }[] = [
     {
-      t: "数据保存在哪里",
-      d: "联系人、聊天记录、通话记录、翻译历史、意见反馈和设置都保存在本应用的数据中，不会同步到其他设备，也不会上传到任何第三方服务器。",
+      t: "数据与保存",
+      d: "在自建部署中，账号、联系人、会话、通话记录、字幕和翻译历史等由部署方的服务器保存。设备或浏览器也可能保存语言偏好等本地设置。数据保存期限和备份安排以部署方公布的政策为准。",
     },
     {
-      t: "翻译如何处理文本",
-      d: "你发送的消息和在通话字幕里输入的句子会交给 AI 翻译引擎生成中越译文，译文与原文一起保存在本应用中。关闭自动翻译后，消息只保存原文。",
+      t: "翻译与语音识别",
+      d: "启用云端翻译时，待翻译的文字会发给所配置的翻译服务（例如 Gemini 或智谱）。使用云端语音识别时，麦克风音频片段会发给所配置的识别服务（例如 Deepgram 或 Groq）；使用浏览器内置识别时，音频按浏览器供应商的方式处理。最终通话字幕可能保存在服务器上。",
     },
     {
-      t: "尚未接入的服务",
-      d: "账号是真实的邮箱账号：注册、登录与改邮箱都用邮箱验证码确认（邮件经 Resend 发送，验证码只存哈希、10 分钟有效），密码只存哈希。消息推送、在线客服未接入；远端音视频通过管理员在服务端配置的 LiveKit Cloud 项目传输（凭证只保存在服务端，Secret 不下发前端），服务未就绪时不传输。",
+      t: "登录与邮件",
+      d: "使用邮件验证码时，邮件服务商（例如 Resend）会收到收件地址和发送所需信息。选择 Telegram 登录时，Telegram 会验证授权，应用接收账号标识及授权范围内的资料。密码和邮件验证码以哈希形式保存。",
     },
     {
       t: "你如何控制数据",
-      d: "每条联系人、会话、通话记录和翻译历史都可以单独删除；在「高级设置 → 数据与存储」里可以一键清除全部数据，清除后无法恢复。",
+      d: "在应用中可管理自己有权限的记录。删除自己视图中的记录不代表删除对方的副本或部署方的备份；保存期限及数据请求请向部署方确认。",
     },
     {
-      t: "摄像头",
-      d: "通话服务未就绪时，视频通话只有本地预览，画面不离开本机；服务就绪后，音视频会经服务端配置的 LiveKit Cloud 项目在通话双方之间传输。你可以在通话界面随时关闭摄像头。",
+      t: "媒体与设备权限",
+      d: "远程通话的音视频经部署方配置的 LiveKit 服务传输。麦克风和摄像头由你在设备或浏览器中授权，可在通话中关闭；本地预览本身不会向对方发送画面。",
     },
   ];
   return (
@@ -3588,7 +3532,7 @@ function PrivacyPage({
       onBack={onBack}
     >
       <p className="vt-read px-4 pt-5 text-sm text-[var(--dim)]">
-        {t("本条款说明越聊 1.0 当前版本实际的数据处理方式，与应用内已实现的功能一致；未接入的能力不会收集数据。")}
+        {t("本说明介绍越聊各项功能的数据处理。实际使用的服务以当前部署的配置为准。")}
       </p>
       {blocks.map((b) => (
         <section key={b.t} className="mt-7">
@@ -3616,7 +3560,7 @@ function TermsPage({ onBack }: { onBack: () => void }) {
     },
     {
       t: "账号与邮箱",
-      d: "注册需要一个真实邮箱：验证码发到你的邮箱确认这个邮箱是你的；密码只存哈希，服务器也看不到你的明文密码。退出登录后，用同一个邮箱重新登录即可继续使用。",
+      d: "可使用部署方开通的邮箱或 Telegram 登录。邮箱验证码用于验证地址归属；Telegram 登录由 Telegram 授权。请只使用你有权管理的账号。",
     },
     {
       t: "通话与翻译",
@@ -3624,7 +3568,7 @@ function TermsPage({ onBack }: { onBack: () => void }) {
     },
     {
       t: "你的内容归你",
-      d: "你的联系人、聊天记录和通话记录保存在本机和应用数据中；你可以随时单独删除，也可以在高级设置 → 数据与存储里一键清除。",
+      d: "账号和内容按本应用的隐私说明处理。你可以管理自己有权限的记录；共享内容的其他副本或备份不一定会随之删除。",
     },
     {
       t: "合理使用",
@@ -3937,7 +3881,7 @@ export function SettingsPage({
                 aria-hidden="true"
                 className={`h-2 w-2 rounded-full ${s.show_online ? "bg-[var(--green)]" : "bg-[var(--faint)]"}`}
               />
-              {s.show_online ? t("在线") : t("离线")}
+              {s.show_online ? t("状态展示已开启") : t("状态展示已隐藏")}
             </span>
           </button>
         </div>
@@ -4345,8 +4289,8 @@ export function AboutPage({ onBack }: { onBack: () => void }) {
         <h2 className="pt-7 pb-2 text-sm font-semibold text-[var(--dim)]">{t("已经实现的能力")}</h2>
         <div className="vt-card rounded-[20px] bg-[var(--surface)] px-4 py-2">
           {[
-            [t("AI 中越翻译"), t("聊天消息、通话字幕的译文均由 AI 实时生成，不是预置假数据")],
-            [t("双语聊天记录"), t("联系人、会话与消息保存在本应用中，可搜索、复制、删除")],
+            [t("AI 中越翻译"), t("有可用通道时，可将聊天与字幕在中文、越南语间翻译；通道不可用时保留原文。")],
+            [t("双语聊天记录"), t("可查看、复制和管理有权限的双语记录。")],
             [t("通话字幕"), t("通话中打开实时翻译后，说话自动生成双语字幕并同步给对方；也可打字输入任意一句话生成字幕")],
             [t("Deepgram Nova-3 识别（服务端配置）"), t("服务端配置密钥后，通话字幕改走 Deepgram Nova-3（音频经服务端中继，密钥不进前端），用量按 Deepgram 返回的音频时长真实记录；未配置时自动回退浏览器识别，通话页与设置页都照实标注")],
             [t("LiveKit 真通话（服务端配置）"), t("凭证由管理员在服务端配置，服务就绪后拨打走真实音视频；Token 由服务端签发，Secret 不进前端")],
@@ -4368,7 +4312,7 @@ export function AboutPage({ onBack }: { onBack: () => void }) {
           {[
             [t("远端音视频 · 服务端配置 LiveKit"), t("已接入 LiveKit Cloud：凭证由管理员在服务端统一配置，服务就绪后即为真通话；未就绪时仍为本地演示，界面顶部有明确标注")],
             [t("实时语音字幕 · 依赖浏览器或服务端配置"), t("未配置 Deepgram 时字幕识别用浏览器自带的语音识别：支持的浏览器（Chrome 等）里说话即出字幕，不支持的浏览器只能打字生成字幕，通话页会明确提示")],
-            [t("消息推送"), t("聊天为本机记录，不会把消息真正发送到对方手机")],
+            [t("消息推送"), t("系统消息推送暂未接入，请打开应用查看消息。")],
           ].map(([t, d], i, arr) => (
             <div key={t} className={`py-2.5 ${i < arr.length - 1 ? "border-b border-[var(--hairline)]" : ""}`}>
               <p className="flex items-center gap-2 text-base font-medium text-[var(--text)]">

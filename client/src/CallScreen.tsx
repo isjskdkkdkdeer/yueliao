@@ -31,12 +31,6 @@ const FIELDS = actionFields<typeof Actions>();
 type Phase = "connecting" | "active";
 type CamState = "pending" | "on" | "denied" | "off";
 
-/* Signal ids this very session created as the CALLER. App's
-   incoming-call poller skips them, so hanging up (or the cancel
-   round-trip lagging a beat behind the poller) can never ring the
-   caller's own screen with their own call. */
-export const ownSignalIds = new Set<number>();
-
 /* Confidence floor for INTERIM recognition results (bug fix,
    2026-12-03) — an AUXILIARY filter only. An interim the engine
    itself barely believes is how room noise and echo residue
@@ -81,6 +75,7 @@ export function CallScreen({
   direction = "out",
   signalId = null,
   onClose,
+  onEndedNotice,
   onFirstCall,
 }: {
   contact: { id: number | null; name: string };
@@ -100,6 +95,7 @@ export function CallScreen({
      record set (task 06): `yueliao-signal-<id>`. */
   signalId?: number | null;
   onClose: () => void;
+  onEndedNotice?: (message: string) => void;
   /* Aha (07): fired once ever, when the call that just ended was
      the first one that ever connected. App turns it into the
      milestone toast — unless the wrap-up sheet is up, where the
@@ -172,8 +168,15 @@ export function CallScreen({
   // My outgoing ringing signal (direction "out" only): created on
   // mount, cancelled on hang-up, polled while waiting so a decline
   // reaches me instead of an endless ring.
-  const outSignalRef = useRef<number | null>(null);
+  const activeSignalRef = useRef<number | null>(signalId);
   const [outSignalId, setOutSignalId] = useState<number | null>(null);
+  const activeSignalId = signalId ?? outSignalId;
+  const [callState, setCallState] = useState<Awaited<ReturnType<typeof api.getSignal>>["status"]>(
+    signalId == null ? "ringing" : "accepted",
+  );
+  const mayJoin = callState === "accepted" || callState === "active";
+  const mediaReadyRef = useRef(false);
+  const [mediaReady, setMediaReady] = useState(false);
   // Floating chrome visibility: tapping the video / empty stage
   // hides the status pills, composer and controls for a clean
   // full-screen picture; tapping again brings them back. Captions
@@ -293,7 +296,9 @@ export function CallScreen({
     });
     patchHistory(cap.id, { translation: text, corrected: true });
     if (cap.who === "me") {
-      broadcastSubtitleEdit(cap.original, text, from, cap.uid);
+      const revision = cap.uid ? (myCaptionRevisions.current.get(cap.uid) ?? 1) + 1 : 2;
+      if (cap.uid) myCaptionRevisions.current.set(cap.uid, revision);
+      broadcastSubtitleEdit(cap.original, text, from, cap.uid, revision);
       // Task 06: the correction also lands in the server caption
       // record (same uid — the append upserts the translation), so
       // a peer who catches this caption up by polling later still
@@ -306,6 +311,7 @@ export function CallScreen({
           translation: text,
           from,
           atSec: entry?.atSec ?? secondsRef.current,
+          revision,
         });
       }
     }
@@ -672,12 +678,13 @@ export function CallScreen({
     from: "zh" | "vi",
     to: "zh" | "vi",
     uid?: string,
+    revision = 1,
   ) => {
     const room = roomRef.current;
     if (!room) return;
     try {
       const payload = new TextEncoder().encode(
-        JSON.stringify({ t: "yueliao-subtitle", original, translation, from, to, uid }),
+        JSON.stringify({ t: "yueliao-subtitle", original, translation, from, to, uid, revision }),
       );
       void room.localParticipant
         .publishData(payload, { reliable: true, topic: "subtitle" })
@@ -694,12 +701,13 @@ export function CallScreen({
     translation: string,
     from: "zh" | "vi",
     uid?: string,
+    revision = 1,
   ) => {
     const room = roomRef.current;
     if (!room) return;
     try {
       const payload = new TextEncoder().encode(
-        JSON.stringify({ t: "yueliao-subtitle-edit", original, translation, from, uid }),
+        JSON.stringify({ t: "yueliao-subtitle-edit", original, translation, from, uid, revision }),
       );
       void room.localParticipant
         .publishData(payload, { reliable: true, topic: "subtitle" })
@@ -816,35 +824,25 @@ export function CallScreen({
   );
   const capRoomKeyRef = useRef<string | null>(capRoomKey);
   capRoomKeyRef.current = capRoomKey;
-  const seenCapUidsRef = useRef<Set<string>>(new Set());
-  const capUidSeqRef = useRef(0);
+  const seenRemoteRevisions = useRef(new Map<string, number>());
+  const myCaptionRevisions = useRef(new Map<string, number>());
   const lastCapSeqRef = useRef(0);
   const capSyncBusyRef = useRef(false);
   const myNameRef = useRef("我");
   myNameRef.current = settings?.profile_name || "我";
 
-  const newCapUid = (): string => {
-    capUidSeqRef.current += 1;
-    return `cap-${Date.now().toString(36)}-${capUidSeqRef.current.toString(36)}-${Math.random()
-      .toString(36)
-      .slice(2, 8)}`;
-  };
+  const newCapUid = (): string => crypto.randomUUID();
 
-  /* Write one of MY final captions to the server record. The uid
-     is marked seen BEFORE the write, so when the sync poll later
-     returns my own row it is recognised and skipped — my captions
-     render once, at creation, never again from the poll. The
-     signal for an outgoing call lands a beat after mount, so an
-     early caption waits briefly for the session key; with no key
-     at all the write is skipped (data channel only). */
+  /* Persist only a final caption. Local captions are already rendered;
+     poll results label my own contributions so they aren't duplicated. */
   const persistMyCaption = (p: {
     uid: string;
     original: string;
     translation: string;
     from: "zh" | "vi";
     atSec: number;
+    revision?: number;
   }) => {
-    seenCapUidsRef.current.add(p.uid);
     void (async () => {
       for (let i = 0; i < 10 && !capRoomKeyRef.current; i++) {
         await new Promise((r) => window.setTimeout(r, 300));
@@ -855,6 +853,7 @@ export function CallScreen({
         await api.appendCallCaption({
           room,
           uid: p.uid,
+          revision: p.revision ?? 1,
           who: "me",
           speaker_name: myNameRef.current,
           original: p.original,
@@ -883,10 +882,24 @@ export function CallScreen({
     from: "zh" | "vi";
     to: "zh" | "vi";
     atSec?: number;
+    revision?: number;
   }) => {
+    const revision = p.revision ?? 1;
     if (p.uid) {
-      if (seenCapUidsRef.current.has(p.uid)) return;
-      seenCapUidsRef.current.add(p.uid);
+      const seen = seenRemoteRevisions.current.get(p.uid) ?? 0;
+      if (revision <= seen) return;
+      seenRemoteRevisions.current.set(p.uid, revision);
+      if (seen > 0) {
+        const target = capHistoryRef.current.find((h) => h.who === "them" && h.uid === p.uid);
+        if (target) {
+          updateCaption(target.capId, {
+            ...captionFor(p.original, p.translation, p.from),
+            translation: p.translation, corrected: true,
+          });
+          patchHistory(target.capId, { translation: p.translation, corrected: true });
+        }
+        return;
+      }
     } else if (
       captionsRef.current.some(
         (c) =>
@@ -907,6 +920,7 @@ export function CallScreen({
       translation: p.translation,
       from: p.from,
       uid: p.uid,
+      corrected: revision > 1,
     });
     recordHistory({
       capId: newId,
@@ -916,6 +930,7 @@ export function CallScreen({
       from: p.from,
       atSec: p.atSec ?? secondsRef.current,
       uid: p.uid,
+      corrected: revision > 1,
     });
     // Task 07: hear the peer's sentence in MY language — the
     // translation spoken by THIS device's system speech
@@ -924,7 +939,7 @@ export function CallScreen({
     // minutes ago) renders silently, because reading old history
     // aloud would be noise, not translation.
     const liveArrival = p.atSec == null || secondsRef.current - p.atSec <= 20;
-    if (liveArrival) {
+    if (liveArrival && revision === 1) {
       speakTranslationRef.current({
         text: p.translation,
         lang: p.to,
@@ -961,8 +976,10 @@ export function CallScreen({
       });
       for (const row of res.captions) {
         if (row.seq > lastCapSeqRef.current) lastCapSeqRef.current = row.seq;
+        if (row.who === "me") continue;
         applyRemoteCaptionRef.current({
           uid: row.uid,
+          revision: row.revision,
           original: row.original,
           translation: row.translation,
           from: row.from_lang,
@@ -1320,65 +1337,83 @@ export function CallScreen({
   const handleFinalRef = useRef(handleFinal);
   handleFinalRef.current = handleFinal;
 
-  // ---- Outgoing call signal: ring the callee's open app ----
-  // Written once on mount for outgoing calls. The callee's app
-  // polls it and shows the full-screen incoming screen; answering
-  // there flips the status and joins the same room. Hang-up (and
-  // unmount, as a backstop) cancels a still-ringing signal.
+  // Ring exactly once per outgoing screen. StrictMode rehearsal is deferred.
   useEffect(() => {
-    if (direction !== "out") return;
-    let cancelled = false;
-    void api
-      .signalCall({
+    if (direction !== "out" || !configured || activeSignalRef.current != null) return;
+    let stopped = false;
+    const start = window.setTimeout(() => {
+      void api.signalCall({
         contact_id: contact.id,
         contact_name: contact.name,
         kind,
         session_token: getSessionToken(),
-      })
-      .then((res) => {
-        ownSignalIds.add(res.id);
-        outSignalRef.current = res.id;
-        // Task 06: my signal id keys this call's server caption
-        // record set — the callee derives the same key from the
-        // signal they answered, so both ends sync one session.
-        if (!cancelled) {
-          setOutSignalId(res.id);
-          setCapRoomKey(`yueliao-signal-${res.id}`);
+      }).then(({ id }) => {
+        if (stopped || closingRef.current) {
+          void api.cancelSignal({ id }).catch(() => {});
+          return;
         }
-      })
-      .catch(() => {
-        // Signalling is best-effort: the LiveKit room path below is
-        // unaffected if the signal write fails.
+        activeSignalRef.current = id;
+        setOutSignalId(id);
+        setCapRoomKey(`yueliao-signal-${id}`);
+        setLkState("waiting");
+      }).catch((e: unknown) => {
+        if (stopped || closingRef.current) return;
+        setLkState("error");
+        setLkError(e instanceof Error ? t(e.message) : t("暂时无法拨打，请稍后重试"));
       });
+    }, 0);
+    return () => { stopped = true; window.clearTimeout(start); };
+  }, [configured, contact.id, contact.name, direction, kind, lkAttempt]);
+
+  const deferredEnd = useRef<number | null>(null);
+  useEffect(() => {
+    if (deferredEnd.current != null) window.clearTimeout(deferredEnd.current);
     return () => {
-      cancelled = true;
+      const id = activeSignalRef.current;
+      if (id != null && !closingRef.current) {
+        deferredEnd.current = window.setTimeout(() => void api.cancelSignal({ id }).catch(() => {}), 0);
+      }
     };
-    // Mount only: one signal per call screen.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(
-    () => () => {
-      const id = outSignalRef.current;
-      if (id != null) void api.cancelSignal({ id }).catch(() => {});
-    },
-    [],
-  );
-
-  // While I wait for the peer, watch my signal: a decline must end
-  // the ring promptly instead of leaving me on 等待对方 forever.
   useEffect(() => {
-    if (direction !== "out" || outSignalId == null || hasRemote) return;
-    const iv = window.setInterval(() => {
-      void api
-        .getSignal({ id: outSignalId })
-        .then((res) => {
-          if (res.status === "declined") setDeclinedByPeer(true);
-        })
-        .catch(() => {});
-    }, 2500);
-    return () => window.clearInterval(iv);
-  }, [direction, outSignalId, hasRemote]);
+    if (activeSignalId == null || !configured) return;
+    let stopped = false;
+    let polling = false;
+    let reported = false;
+    const tick = async () => {
+      if (stopped || polling || closingRef.current) return;
+      polling = true;
+      try {
+        const report = mediaReadyRef.current && !reported;
+        const next = await (report
+          ? api.markCallReady({ id: activeSignalId })
+          : api.getSignal({ id: activeSignalId }));
+        if (stopped || closingRef.current) return;
+        if (report) reported = next.status === "accepted" || next.status === "active";
+        setCallState(next.status);
+        if (next.status === "declined") setDeclinedByPeer(true);
+        else if (next.status == null || next.status === "ended" || next.status === "cancelled" || next.status === "missed") {
+          endFromSignalRef.current(next.status);
+        }
+      } catch {
+        // Retries occur on the next bounded poll; only authoritative states end the call.
+      } finally {
+        polling = false;
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 1500);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [activeSignalId, configured, mediaReady]);
+
+  useEffect(() => {
+    if (callState !== "active" || !mediaReady) return;
+    markConnected();
+    notePeerJoined(true);
+    setLkState("connected");
+    setPhase("active");
+  }, [callState, mediaReady]);
 
   // Camera / microphone acquisition (local preview only — real device APIs).
   // Skipped in LiveKit mode: the room publishes the local tracks instead.
@@ -1436,9 +1471,22 @@ export function CallScreen({
 
   // ---- LiveKit: token -> room -> publish local -> render remote ----
   useEffect(() => {
-    if (!configured) return;
+    if (!configured || !mayJoin || activeSignalId == null || closingRef.current) return;
+    const currentSignalId = activeSignalId;
     let cancelled = false;
     let room: Room | null = null;
+    let localPublished = false;
+    let peerGraceTimer: number | undefined;
+    const remoteMedia = new Set<RemoteTrack>();
+    const updateMedia = () => {
+      const ready = localPublished && remoteMedia.size > 0;
+      mediaReadyRef.current = ready;
+      setMediaReady(ready);
+      if (!ready) {
+        notePeerJoined(false);
+        setLkState((state) => state === "connected" ? "waiting" : state);
+      }
+    };
     const attachLocal = () => {
       const pub = room?.localParticipant.getTrackPublication(Track.Source.Camera);
       if (pub?.videoTrack) {
@@ -1458,8 +1506,8 @@ export function CallScreen({
       if (/quota|limit|exceed|402/i.test(msg))
         return t("通话服务额度可能已用完：请联系管理员处理，或等额度恢复后再试。");
       if (/NET_UNREACHABLE|could not establish signal connection|failed to fetch|server was not reachable|network|websocket|timed out/i.test(msg))
-        return t("无法连接通话服务器：当前网络访问不到通话服务，请求在到达服务器前就失败了。常见原因是代理 / VPN 拦截，或当前网络有限制——请关闭代理 / VPN，或切换 Wi-Fi / 移动网络后，点「重新连接」再试。");
-      return t("连接通话服务失败：{msg}", { msg: msg || t("请检查网络后重试") });
+        return t("暂未建立通话连接，请检查网络后重试。");
+      return t("暂未建立通话连接，请检查网络后重试。");
     };
     async function connect() {
       setLkState("token");
@@ -1468,40 +1516,17 @@ export function CallScreen({
       for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
         const res = await api.livekitToken({
-          contact_id: contact.id,
-          contact_name: contact.name,
-          kind,
+          signal_id: currentSignalId,
           session_token: getSessionToken(),
         });
-        if (cancelled) return;
+        if (cancelled || closingRef.current) return;
         if (!res.configured || !res.token) {
           setLkState("error");
           setLkError(res.message || t("通话服务未就绪，请联系管理员配置"));
           return;
         }
-        // The room name stays an internal routing detail — the
-        // waiting copy no longer reads it back to the user.
-        // Reachability preflight: the SDK's own first step for a
-        // LiveKit Cloud URL is a fetch to <host>/settings/regions.
-        // Running it here, before the Room exists, separates
-        // "this browser cannot reach LiveKit at all" (proxy / VPN /
-        // network block — the request dies before any response,
-        // which is exactly what used to surface as the raw
-        // "could not establish signal connection: Failed to fetch")
-        // from "LiveKit answered and refused" (bad credentials,
-        // quota), so each failure gets its own actionable message
-        // and only the reachability kind is auto-retried.
-        const httpBase = res.ws_url.replace(/^wss:/i, "https:").replace(/\/+$/, "");
-        const preCtl = new AbortController();
-        const preTimer = setTimeout(() => preCtl.abort(), 8000);
-        const pre = await fetch(`${httpBase}/settings/regions`, {
-          headers: { authorization: `Bearer ${res.token}` },
-          signal: preCtl.signal,
-        }).catch(() => null);
-        clearTimeout(preTimer);
-        if (cancelled) return;
-        if (!pre) throw new Error("NET_UNREACHABLE");
-        if (pre.status === 401 || pre.status === 403) throw new Error("AUTH_REJECTED");
+        // LiveKit performs region selection itself. The advisory HTTP
+        // diagnostic is never a second prerequisite to a real RTC connection.
         // audioCaptureDefaults aligns LiveKit's capture with the
         // raw getUserMedia path (mic.ts): echoCancellation,
         // noiseSuppression and autoGainControl all explicitly on,
@@ -1518,7 +1543,8 @@ export function CallScreen({
         });
         roomRef.current = room;
         room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _pub: RemoteTrackPublication, _p: RemoteParticipant) => {
-          if (cancelled) return;
+          if (cancelled || closingRef.current) return;
+          window.clearTimeout(peerGraceTimer);
           if (track.kind === Track.Kind.Video) {
             remoteTrackRef.current = track;
             setHasRemoteVideo(true);
@@ -1528,36 +1554,46 @@ export function CallScreen({
             el.setAttribute("data-lk-audio", "1");
             audioSinkRef.current?.appendChild(el);
           }
-          setHasRemote(true);
-          notePeerJoined(true);
-          setLkState("connected");
-          setPhase("active");
-          markConnected();
+          if (track.kind === Track.Kind.Audio || (kind === "video" && track.kind === Track.Kind.Video)) {
+            remoteMedia.add(track);
+            setHasRemote(true);
+            updateMedia();
+          }
           setPeerLeft(false);
         });
         room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack, _pub?: RemoteTrackPublication) => {
-          track.detach();
+          remoteMedia.delete(track);
+          updateMedia();
+          for (const el of track.detach()) if (el.hasAttribute("data-lk-audio")) el.remove();
           if (track.kind === Track.Kind.Video) {
             remoteTrackRef.current = null;
             setHasRemoteVideo(false);
           }
         });
         room.on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => {
-          setHasRemote(true);
-          notePeerJoined(true);
+          if (cancelled || closingRef.current) return;
           setRemoteQ(p.connectionQuality);
-          markConnected();
           setPeerLeft(false);
         });
         room.on(RoomEvent.ParticipantDisconnected, () => {
+          if (cancelled || closingRef.current) return;
           if (room && room.remoteParticipants.size === 0) {
+            remoteMedia.clear();
+            updateMedia();
             setHasRemote(false);
-            notePeerJoined(false);
             setHasRemoteVideo(false);
             setRemoteQ(ConnectionQuality.Unknown);
             // Someone who was in and left reads differently from
             // someone who never showed up: 对方已离开, not 等待加入.
-            if (connectedAtRef.current != null) setPeerLeft(true);
+            if (connectedAtRef.current != null) {
+              setPeerLeft(true);
+              window.clearTimeout(peerGraceTimer);
+              peerGraceTimer = window.setTimeout(() => {
+                if (!cancelled && room?.state === ConnectionState.Connected && room.remoteParticipants.size === 0) {
+                  void api.cancelSignal({ id: currentSignalId }).catch(() => {});
+                }
+              }, 15000);
+            }
             setLkState("waiting");
           }
         });
@@ -1565,95 +1601,61 @@ export function CallScreen({
         // my leg vs the peer's leg are tracked separately so the
         // label can name whose network is the weak one.
         room.on(RoomEvent.ConnectionQualityChanged, (quality: ConnectionQuality, participant: Participant) => {
-          if (cancelled) return;
+          if (cancelled || closingRef.current) return;
           if (participant.isLocal) setLocalQ(quality);
           else setRemoteQ(quality);
         });
         // Bilingual captions from the peer (they translated their own
         // speech for me before sending): render as-is and keep a copy
         // in my translation history.
-        room.on(RoomEvent.DataReceived, (payload: Uint8Array, _participant: RemoteParticipant | undefined, _kind: unknown, topic?: string) => {
-          if (cancelled || topic !== "subtitle") return;
+        room.on(RoomEvent.DataReceived, (payload: Uint8Array, participant: RemoteParticipant | undefined, _kind: unknown, topic?: string) => {
+          if (cancelled || closingRef.current || !participant || topic !== "subtitle" || payload.byteLength > 12000) return;
           try {
-            const msg = JSON.parse(new TextDecoder().decode(payload)) as {
-              t?: string;
-              original?: string;
-              translation?: string;
-              from?: string;
-              to?: string;
-              uid?: string;
-            };
-            if (msg.t === "yueliao-subtitle-edit") {
-              // The peer corrected one of their captions: update
-              // my copy in place and mark it 已更正， in the feed
-              // and in the history alike. Matched by uid when the
-              // packet carries one (task 06), else by the original
-              // text as before.
-              if (!msg.original || !msg.translation) return;
-              const eOriginal: string = msg.original;
-              const eTranslation: string = msg.translation;
-              const eFrom = msg.from === "vi" ? "vi" : "zh";
-              const eUid = typeof msg.uid === "string" ? msg.uid : undefined;
-              const isTarget = (c: { who: string; original?: string; uid?: string }) =>
-                c.who === "them" &&
-                (eUid ? c.uid === eUid : c.original === eOriginal);
-              const editedFeed = captionsRef.current.map((c) =>
-                isTarget(c)
-                  ? {
-                      ...c,
-                      ...captionFor(eOriginal, eTranslation, eFrom),
-                      translation: eTranslation,
-                      corrected: true,
-                    }
-                  : c,
-              );
-              captionsRef.current = editedFeed;
-              setCaptions(editedFeed);
-              capHistoryRef.current = capHistoryRef.current.map((h) =>
-                isTarget(h)
-                  ? { ...h, translation: eTranslation, corrected: true }
-                  : h,
-              );
-              setCapHistory(capHistoryRef.current);
-              return;
-            }
-            if (msg.t !== "yueliao-subtitle" || !msg.original || !msg.translation) return;
+            const msg = JSON.parse(new TextDecoder().decode(payload)) as Record<string, unknown>;
+            if (msg.t !== "yueliao-subtitle" && msg.t !== "yueliao-subtitle-edit") return;
+            if (typeof msg.uid !== "string" || msg.uid.length > 80 ||
+                typeof msg.original !== "string" || msg.original.length > 1000 ||
+                typeof msg.translation !== "string" || msg.translation.length > 1000) return;
             const from = msg.from === "vi" ? "vi" : "zh";
-            const to = msg.to === "zh" ? "zh" : "vi";
-            // Task 06: the shared apply path dedupes by uid
-            // against the server sync poll — whichever path
-            // delivers this caption second drops it.
             applyRemoteCaptionRef.current({
-              uid: typeof msg.uid === "string" ? msg.uid : undefined,
-              original: msg.original,
-              translation: msg.translation,
-              from,
-              to,
+              uid: msg.uid, original: msg.original, translation: msg.translation, from,
+              to: from === "zh" ? "vi" : "zh",
+              revision: typeof msg.revision === "number" && Number.isInteger(msg.revision) && msg.revision > 0 && msg.revision <= 1000
+                ? msg.revision : msg.t === "yueliao-subtitle-edit" ? 2 : 1,
             });
           } catch {
-            // Malformed packet — ignore, captions are best-effort.
+            // Malformed peer packet; server caption delivery remains available.
           }
         });
         room.on(RoomEvent.Reconnecting, () => {
-          if (!cancelled) setLkError(t("网络波动，正在重连 LiveKit…"));
+          if (cancelled || closingRef.current) return;
+          mediaReadyRef.current = false;
+          setMediaReady(false);
+          notePeerJoined(false);
+          setLkState("connecting");
+          setLkError(t("网络波动，正在重连 LiveKit…"));
         });
         room.on(RoomEvent.Reconnected, () => {
-          if (!cancelled) {
+          if (!cancelled && !closingRef.current) {
             setLkError("");
+            setLkState("waiting");
+            updateMedia();
             // Task 06: back on the room — immediately pull any
             // captions the outage swallowed, by sequence number.
             void syncCaptionsRef.current();
           }
         });
         room.on(RoomEvent.Disconnected, () => {
-          if (!cancelled) {
+          if (!cancelled && !closingRef.current) {
+            remoteMedia.clear();
+            updateMedia();
             setLkState("disconnected");
-            setLkError(t("连接已断开。若是对方挂断，通话已结束；若反复断开，请检查网络或 LiveKit 免费额度是否用完。"));
+            setLkError(t("通话连接已断开，请检查网络后重试。"));
           }
         });
         setLkState("connecting");
         await room.connect(res.ws_url, res.token);
-        if (cancelled) {
+        if (cancelled || closingRef.current) {
           await room.disconnect();
           return;
         }
@@ -1670,7 +1672,7 @@ export function CallScreen({
             );
           }
         } catch (permErr) {
-          if (cancelled) return;
+          if (cancelled || closingRef.current) return;
           const msg = permErr instanceof Error ? permErr.message : String(permErr);
           const isPerm = /permission|notallowed|denied|notfound|device/i.test(msg) || (permErr instanceof Error && (permErr.name === "NotAllowedError" || permErr.name === "NotFoundError"));
           if (isPerm) {
@@ -1681,7 +1683,7 @@ export function CallScreen({
             throw permErr;
           }
         }
-        if (cancelled) return;
+        if (cancelled || closingRef.current) return;
         attachLocal();
         // The published microphone track is the call's ONE mic
         // track: register it as the shared tap (mic.ts) so the
@@ -1695,17 +1697,15 @@ export function CallScreen({
             ?.track?.mediaStreamTrack ?? null,
         );
         setMuted(!room.localParticipant.isMicrophoneEnabled);
-        setPhase("active");
+        localPublished = !!room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track
+          || (kind === "video" && !!room.localParticipant.getTrackPublication(Track.Source.Camera)?.track);
         setLocalQ(room.localParticipant.connectionQuality);
         room.remoteParticipants.forEach((p) => setRemoteQ(p.connectionQuality));
-        if (room.remoteParticipants.size > 0) {
-          markConnected();
-          notePeerJoined(true);
-        }
-        setLkState(room.remoteParticipants.size > 0 ? "connected" : "waiting");
+        setLkState(localPublished ? "waiting" : "error");
+        updateMedia();
         return;
       } catch (err) {
-        if (cancelled) return;
+        if (cancelled || closingRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
         // Tear down this attempt's room before any retry, so a
         // half-open signal socket can never shadow the next attempt.
@@ -1721,7 +1721,7 @@ export function CallScreen({
         if (!wasConnected && isReachFailure(msg) && attempt < MAX_ATTEMPTS) {
           setLkError(t("连接未成功，正在自动重试（第 {attempt} 次）…", { attempt: attempt + 1 }));
           await new Promise((r) => setTimeout(r, attempt === 1 ? 700 : 1600));
-          if (cancelled) return;
+          if (cancelled || closingRef.current) return;
           continue;
         }
         setLkState("error");
@@ -1733,7 +1733,10 @@ export function CallScreen({
     void connect();
     return () => {
       cancelled = true;
+      window.clearTimeout(peerGraceTimer);
       remoteTrackRef.current = null;
+      mediaReadyRef.current = false;
+      setMediaReady(false);
       notePeerJoined(false);
       // Disconnect stops the published mic track; clear the
       // shared tap with it.
@@ -1744,7 +1747,7 @@ export function CallScreen({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [configured, lkAttempt, contact.id, kind]);
+  }, [configured, lkAttempt, activeSignalId, mayJoin, kind]);
 
   useEffect(() => () => stopStream(), []);
 
@@ -2103,7 +2106,7 @@ export function CallScreen({
     },
   });
 
-  const hangUp = () => {
+  const hangUp = (remote = false) => {
     if (closingRef.current) return;
     closingRef.current = true;
     vibrate([20, 40, 20]);
@@ -2129,8 +2132,14 @@ export function CallScreen({
     stopStream();
     // A still-ringing outgoing signal dies with the call, so the
     // callee's incoming screen dismisses instead of ringing on.
-    const sigId = outSignalRef.current;
-    if (sigId != null) void api.cancelSignal({ id: sigId }).catch(() => {});
+    const sigId = activeSignalRef.current;
+    if (!remote && sigId != null) {
+      void api.cancelSignal({ id: sigId }).catch(() =>
+        api.cancelSignal({ id: sigId }).catch(() => {}),
+      );
+    }
+    notePeerJoined(false);
+    registerSharedMicTrack(null);
     if (!loggedRef.current) {
       loggedRef.current = true;
       // Duration = time actually connected (from the connect
@@ -2166,6 +2175,13 @@ export function CallScreen({
       return;
     }
     onClose();
+  };
+
+  const endFromSignalRef = useRef<(status: typeof callState) => void>(() => {});
+  endFromSignalRef.current = (status) => {
+    const message = status === "missed" ? "对方未接听" : "通话已结束";
+    onEndedNotice?.(t(message));
+    hangUp(true);
   };
 
   // The callee declined: the status line shows 对方已拒绝 (rendered
@@ -2558,7 +2574,7 @@ export function CallScreen({
               ) : (
                 <>
                   <span className="vt-blink inline-block h-2 w-2 rounded-full bg-[var(--orange)]" />
-                  {t("等待对方加入 · 请对方在联系人里拨打你")}
+                  {t(callState === "ringing" ? "等待对方接听" : "正在接通…")}
                 </>
               )
             ) : lkState === "error" || lkState === "disconnected" ? (
@@ -3006,7 +3022,7 @@ export function CallScreen({
             <button
               type="button"
               aria-label={t("挂断")}
-              onClick={hangUp}
+              onClick={() => hangUp()}
               className="lg-press flex h-16 w-16 items-center justify-center rounded-full border border-white/30 bg-[#FF3B30] text-white shadow-[0_8px_20px_rgba(255,59,48,0.38)]"
             >
               {I.phoneDown(28)}

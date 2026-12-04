@@ -1,238 +1,51 @@
-# 越聊 App — China–Vietnam video-call translation app
+# 越聊 · YueLiao
 
-Mobile-first React + Vite + TypeScript frontend, Node.js / Express +
-SQLite backend (Node 22+, `drizzle-orm` + `@libsql/client`).
-Single repo, two folders: `client/` and `server/`. The server serves the
-built client, so one process runs the whole app.
+面向中文和越南语用户的聊天、语音/视频通话及同传字幕应用。这个仓库是可独立部署的 React + Vite 前端、Node.js + Express 后端和 SQLite 数据库，不需要原托管平台的运行环境。
 
-This is the deployable source package of the live 越聊 App, reconstructed
-from the current hosted version (artifact v63, 2026-12-03). It is **not**
-the older demo package: remote calls, signalling, the voice chain and
-email accounts below are all in this tree.
+- **服务器升级：** [部署、验收与回滚](docs/DEPLOY.zh-CN.md)
+- **本次改动：** [v18 审计修复版说明](docs/RELEASE-v18-AUDIT.zh-CN.md)
+- **本地验证：** [VERIFY.md](VERIFY.md)
+- **配置参考：** [.env.example](.env.example)，不要提交实际配置或密钥。
 
-## What is inside
+## 本地启动
 
-- **Bottom nav, exactly 4 tabs** in order: 联系人 / 通话 / 聊天 / 设置.
-  No separate Translation tab — translation lives inside chat and calls.
-- **Contacts**: list, search, avatar, quick voice/video call buttons,
-  add / edit / delete.
-- **Calls**: recent call log, one-tap call, immersive full-screen call
-  screen with bilingual subtitles, floating glass controls, timer,
-  mute / flip camera / camera off, end call — the call is saved to the log.
-- **Real calls via LiveKit Cloud**: the server issues short-lived join
-  tokens (`livekitToken`, 2h) from credentials stored server-side only
-  (settings write-only fields `livekit_ws_url` / `livekit_api_key` /
-  `livekit_api_secret`, never returned to the client). In-app call
-  signalling (`call_signals` table): ringing → accepted / declined /
-  cancelled / missed; the caller polls the status. A device whose app is
-  closed cannot be reached — true push needs a server + native app and is
-  not faked.
-- **Chat**: native iMessage style — solid background, grey incoming
-  bubbles, blue bilingual bubbles, date pills, message grouping / tails,
-  long-press (480 ms) bottom menu (copy / translate / copy translation
-  only), swipe-back from the left edge, jump-to-latest button. Sending
-  can preview the translation before sending.
-- **AI Assistant** (from the Chat page): minimal streaming chat with
-  suggestion questions.
-- **Real-time voice chain (01–10)**:
-  - 02 Mic: one shared mic stream, WebRTC AEC / noise suppression /
-    AGC, RMS speech gate (`SPEECH_RMS_THRESHOLD = 0.02`, 350 ms hangover).
-  - 03/04 STT: Deepgram Nova-3 primary (chunked 16 kHz WAV relay, zh/vi),
-    Groq Whisper (`whisper-large-v3-turbo`) backup with 60 s cooldown
-    auto-failover and `stt_switches` logging; usage in `stt_usage`.
-    Both channels unconfigured → browser SpeechRecognition fallback.
-  - 05 Translation: one channel layer (`translateViaChannels`) — GLM
-    primary, GPT (OpenRouter free model) second, 60 s cooldown failover,
-    `translation_switches` / `translation_usage` accounting, trade
-    glossary (18 terms) wins over generic rendering. No channel key →
-    OpenRouter-backed inference fallback; no key at all → labelled demo
-    phrasebook fallback (see `server/src/inference.ts`).
-  - 06 Subtitles: server `call_captions` records + polling (no server
-    WebSocket exists on this stack), final-only persistence, dedup by
-    uid, append-only with "有新字幕" capsule. Subtitles only start after
-    the remote peer joins (`peerJoined` gate); interim results update
-    one bubble in place (stable uid); low-confidence interim results
-    are filtered. Interim confidence of 0 means "not reported"
-    (Chrome/Safari sentinel) and is never used as a pass/fail signal —
-    the RMS gate is the first line of defence.
-  - 07 Voice translation (译声): system `speechSynthesis` on each
-    device (local synthesis per side, no LiveKit audio track), switch
-    default off, final subtitles only, unavailable when the device has
-    no voice for the target language.
-  - 08 Calls: LiveKit (above). 09 Push: not built (needs paid Apple
-    Developer $99/yr + native app + deployed server — documented in
-    `DATA-PLAN.md`). 10 Failover overview: Settings → 通用 → 服务状态
-    (`getServiceStatus`) aggregates every channel's configured / healthy
-    state, active channel, switch log and monthly usage.
-- **Email accounts**: register, password-or-code login, change email
-  with re-verification. 6-digit codes, hashed, 10-minute expiry,
-  single-use, locked after 5 wrong attempts; mail via Resend
-  (`RESEND_API_KEY`). Without a key the UI honestly shows
-  "邮件服务未配置".
-- **Settings**: 7 entries, each with its own sub-page — 个人资料,
-  账号安全, 翻译, 通用, 帮助反馈, 关于, 退出登录. Profile fields:
-  名字 / 性别 / 地区 / 邮箱 / ID / 二维码 / 签名. ID is `VT` + 9 digits,
-  generated once, copyable; the QR code is generated from the ID itself.
-- **Design**: Apple HIG + minimalist. Telegram colours (accent
-  `#0088FF`, own bubbles deep blue `#0B54D9`), pearl iridescent mesh
-  background as the app identity, Liquid Glass only on the functional
-  layer (tab bars, sheets, call controls). AI Canvas Line icons.
-  Appearance: 跟随系统 / 浅色 / 深色 / 夜色.
-
-## Honest labels — what is NOT connected
-
-- **Remote audio/video needs LiveKit credentials.** Without them
-  `livekitStatus` reports `configured=false` and the call screen says
-  so; nothing is faked.
-- **STT / translation channels report "未配置"** until their keys are
-  set. Deepgram/Groq/GLM/GPT calls are never faked.
-- **Real-time speech recognition** falls back to the browser Web Speech
-  API when no STT channel is configured; otherwise the app says so.
-- **Push (09)** is not built; the app never pretends a closed device
-  can be rung.
-
-## Requirements
-
-- Node.js **22 or newer**
-- npm
-
-## Install & run
+需要 Node.js 22 或以上和 npm。根目录不使用 npm workspaces；前后端分别用各自提交的锁文件。
 
 ```bash
-# 1. Install dependencies (client + server)
 npm run install:all
-
-# 2. (Optional) enable real services — copy and fill in
-cp .env.example .env
-# edit .env: RESEND_API_KEY, DEEPGRAM_API_KEY, GROQ_API_KEY,
-# ZHIPU_API_KEY, OPENROUTER_API_KEY, ...
-
-# 3. Build the client and the server
 npm run build
-
-# 4. Start the server (serves the built client + API on :3001)
 npm start
-# Open http://localhost:3001
 ```
 
-Development (hot reload, `/actions` proxied to :3001):
+打开 `http://localhost:3001`。要配置可选服务，先把 `.env.example` 复制为仓库根目录 `.env`，再填写所需要的服务器配置。开发时，在独立终端运行 `npm start`（修改后端后要重新构建），再运行 `npm run dev` 启动 Vite 代理。
+
+## 服务与限制
+
+| 功能 | 服务及需求 |
+| --- | --- |
+| 网页浏览、存储 | Node + SQLite。未配置第三方服务时，不代表所有功能都可用。 |
+| 邮箱验证码 | Resend 和可用发件地址。 |
+| Telegram 登录 | Telegram OIDC 客户端凭据，以及在 BotFather 中允许实际 HTTPS 回调地址。 |
+| 语音/视频 | 同一 LiveKit 项目的 URL、API Key、API Secret。浏览器还需出站连通性及麦克风/摄像头权限。 |
+| 云端文字翻译与 AI | Gemini 作为主通道；配置直连 Zhipu 时可做文字翻译备选。没有提供商时，离线短语库只覆盖有限常用语，不等于通用翻译。 |
+| 云端语音转写 | Deepgram 主通道、Groq 备用；具体可用性以服务状态和设备实测为准。 |
+| 后台来电 | 关闭网页、锁屏后不保证收到来电；网页在线来电、操作系统推送是不同能力。 |
+
+## API 与数据
+
+- 同源网页通过 `POST /actions` 发送 `{action,args,actionCallId}`，通常返回 `{data}` 或 `{error,code,requestId}`。部署时同域代理前端和 /actions，不另开放跨域 RPC。
+- 浏览器会话使用 HttpOnly Cookie。自建 API 客户端如需返回 JSON bearer token，仅非浏览器的登录请求可明确发送 `X-YueLiao-Token-Transport: bearer`，之后用 `Authorization: Bearer …`，且不带浏览器 Cookie。
+- `GET /api/health` 在数据库迁移验证成功、服务已启动后返回版本、构建标识及 clientBuilt。它不是供应商的健康检查。
+- `DB_PATH` 建议绝对路径，生产数据放在持久卷，不随发布替换。默认是 `server/data/yueliao.db`。迁移历史分歧会阻止启动；不要改数据库或 journal 伪造通过。
+- 历史上不能确定归属的旧联系人、消息等数据不得自动归给最后登录的账号。升级前备份，有归属问题走独立人工恢复流程。
+
+## 维护
 
 ```bash
-npm start            # terminal 1 — server on :3001
-npm run dev          # terminal 2 — Vite on :5173
-```
-
-Typecheck both sides:
-
-```bash
+npm run generate:fields      # 改动动作请求 schema 之后
+npm run check:fields         # 只校对，不写文件
 npm run typecheck
+npm run build
 ```
 
-## API
-
-The client talks to the server through one RPC endpoint:
-
-| Method | Path | Description |
-|---|---|---|
-| POST | /actions | `{action, args}` → `{data}` or `{error}` (52 actions) |
-| GET | /api/health | Health check |
-
-Action names (see `server/src/actions.ts`): contacts, conversations,
-messages, calls, call signalling (`signalCall`, `pollIncomingCall`,
-`respondCall`, `cancelSignal`, `getSignal`), translation
-(`translateText`, `translateFast`, `translateMessage`,
-`saveTranslation`, `listTranslations`), captions
-(`appendCallCaption`, `listCallCaptions`), STT (`getSttStatus`,
-`transcribeSpeech`), translation status (`getTranslationStatus`),
-service status (`getServiceStatus`), LiveKit (`livekitToken`,
-`livekitStatus`, `livekitDiagInfo`), glossary, call notes
-(`generateCallNote`, `askCallAssistant`), settings, feedback, mail /
-accounts (`getMailStatus`, `sendEmailCode`, `registerAccount`,
-`loginWithPassword`, `loginWithCode`, `changeAccountEmail`,
-`changePassword`), assistant (`askAssistant`).
-
-## Data
-
-SQLite file: `server/data/yueliao.db` (created on first run, migrations
-`drizzle/0001`–`0013` applied at boot). The app **starts empty** — no
-seed contacts; add your first contact in the app. Delete
-`server/data/yueliao.db` to reset (a new account ID is generated).
-
-## Environment variables
-
-See `.env.example`. Keys are env-var-only (or server-side settings-table
-fields for LiveKit / Deepgram / Groq, written through the app's
-write-only settings fields and never returned by `getSettings`).
-**Never commit a real key.** LiveKit credentials are not env vars.
-
-## Smoke test
-
-```bash
-npm start            # terminal 1
-npm run test:smoke   # terminal 2 — contacts, messages, translation,
-                     # calls, settings ID, STT/service/LiveKit status
-```
-
-Verified results for this package are recorded in `VERIFY.md`.
-
-## Deploy
-
-Any Node 22+ host works. Example (single process):
-
-```bash
-npm run install:all && npm run build
-PORT=3001 npm start
-```
-
-Put it behind a reverse proxy (nginx / Caddy) with TLS for production,
-and set keys in the environment instead of a `.env` file when possible.
-The database file must be writable and persisted (mount a volume for
-`server/data/` in Docker).
-
-## Project layout
-
-```
-yueliao/
-  README.md  VERIFY.md  DATA-PLAN.md  .env.example  package.json
-  client/                 # React + Vite + TypeScript
-    src/App.tsx           # shell, 4-tab nav, theme, call overlay
-    src/api.ts            # typed RPC client (POST /actions)
-    src/rpc.ts            # action client, QueryClient, base64 helpers
-    src/CallScreen.tsx    # immersive call screen + live subtitles
-    src/ChatRoom.tsx      # iMessage-style chat
-    src/mic.ts            # shared mic stream, RMS SpeechGate, MicGateMonitor
-    src/deepgram.ts       # Deepgram chunked streaming client
-    src/settings.tsx  src/pages.tsx  src/ai.tsx  src/ui.tsx
-    src/icons/            # AI Canvas Line icons (821 files)
-    src/fields.generated.ts  # form field props from server zod schemas
-  server/
-    src/host.ts           # Express entry: /actions, static client, boot
-    src/actions.ts        # 52 actions (contacts/calls/STT/translation/...)
-    src/privileged.ts     # keyed third-party calls (Resend/Deepgram/...)
-    src/privileged.contract.ts  # privileged contracts (generated shape)
-    src/schema.ts         # drizzle schema
-    src/sdk.ts            # minimal action/ctx shim (replaces Hatch SDK)
-    src/inference.ts      # OpenRouter-backed inference + no-key fallback
-    src/db.ts             # libsql + drizzle, migrations runner
-    src/smoke.mjs         # smoke test
-  drizzle/                # 0001–0013 migrations
-  scripts/gen-fields.mjs  # regenerates client/src/fields.generated.ts
-```
-
-`client/src/fields.generated.ts` is generated from the server's zod
-schemas — regenerate after changing a request schema:
-
-```bash
-node scripts/gen-fields.mjs
-```
-
-## How this package relates to the hosted app
-
-The hosted 越聊 App runs on the Muse artifact runtime; this repo is a
-standalone port of the same code. The port keeps `server/src/actions.ts`,
-`server/src/privileged.ts`, `server/src/schema.ts` and `client/src`
-verbatim except for the hosting glue: the Hatch action SDK is replaced
-by `server/src/sdk.ts` + `server/src/host.ts`, and the client's SDK RPC
-client is replaced by `client/src/rpc.ts` (same `{action, args}` →
-`{data}` wire shape). Behaviour, response shapes and the database
-schema are unchanged, so the same client works against either backend.
+`client/src` 是前端；`server/src` 是后端；`drizzle/` 是 SQLite 前向迁移与 journal。保留旧迁移和两个锁文件。评审设计和演进历史见 [DATA-PLAN](DATA-PLAN.md)，不要把历史决策当作当前部署参数。

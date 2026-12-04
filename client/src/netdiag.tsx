@@ -2,16 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { t } from "./i18n";
 import { I, copyText, vibrate } from "./ui";
+import { callProbeEndpoint, probeCallService, type RtcProbeResult } from "./rtc-probe";
 
-/* Weak-network diagnostics (inspired by LiveKit Meet's debug mode
-   and Linphone's self-check). Everything here is measured for real
-   in THIS browser: timed fetches to the configured LiveKit host's
-   /settings/regions endpoint (the same first step the call flow
-   itself makes). What a web page genuinely cannot measure is
-   labelled as such — packet loss is reported as the request
-   failure rate it actually is, and proxy state is an inference
-   from reachability, never a fake "detected" claim. Used by
-   设置 → 高级设置 → 网络诊断 and by the call screen's failure banner. */
+/* Best-effort HTTP diagnostic. It never infers WebRTC loss or VPN status. */
 
 interface DiagRow {
   label: string;
@@ -32,10 +25,12 @@ export function NetworkDiagnostics({
   const [advice, setAdvice] = useState<string[]>([]);
   const [report, setReport] = useState("");
   const [copied, setCopied] = useState(false);
-  const runIdRef = useRef(0);
+  const runRef = useRef<AbortController | null>(null);
 
   const run = useCallback(async () => {
-    const runId = ++runIdRef.current;
+    runRef.current?.abort();
+    const check = new AbortController();
+    runRef.current = check;
     setRunning(true);
     setCopied(false);
     const out: { label: string; value: string; tone: DiagRow["tone"] }[] = [];
@@ -67,8 +62,9 @@ export function NetworkDiagnostics({
     let configured = false;
     let infoFailed = false;
     let wsUrl = "";
+    const infoTimeout = setTimeout(() => check.abort(), 6000);
     try {
-      const info = await api.livekitDiagInfo({});
+      const info = await api.livekitDiagInfo({}, { signal: check.signal });
       configured = info.configured;
       wsUrl = info.ws_url;
     } catch {
@@ -76,8 +72,10 @@ export function NetworkDiagnostics({
       // "not configured" — report it as its own state so the user
       // is not sent to an admin for a network problem.
       infoFailed = true;
+    } finally {
+      clearTimeout(infoTimeout);
     }
-    if (runId !== runIdRef.current) return;
+    if (runRef.current !== check) return;
     out.push({
       label: t("通话服务配置"),
       value: configured
@@ -88,71 +86,35 @@ export function NetworkDiagnostics({
       tone: configured ? "ok" : "bad",
     });
 
-    if (configured && wsUrl) {
-      const host = wsUrl.replace(/^wss?:\/\//i, "").replace(/\/.*$/, "");
-      const httpBase = wsUrl.replace(/^wss:/i, "https:").replace(/\/+$/, "");
-      // 5 timed probes: latency from the successes, loss from the
-      // failure share. A 401/403 still proves reachability — the
-      // server answered; only a rejected fetch counts as a loss.
-      const times: number[] = [];
-      let failures = 0;
-      let refused = false;
-      for (let i = 0; i < 5; i++) {
-        const t0 = performance.now();
-        try {
-          const ctl = new AbortController();
-          const timer = setTimeout(() => ctl.abort(), 6000);
-          const res = await fetch(`${httpBase}/settings/regions`, {
-            signal: ctl.signal,
-            cache: "no-store",
-          });
-          clearTimeout(timer);
-          times.push(performance.now() - t0);
-          if (res.status === 401 || res.status === 403) refused = true;
-        } catch {
-          failures += 1;
-        }
-        if (runId !== runIdRef.current) return;
+    const endpoint = configured ? callProbeEndpoint(wsUrl) : null;
+    if (endpoint) {
+      const probes: RtcProbeResult[] = [];
+      for (let i = 0; i < 3; i++) {
+        probes.push(await probeCallService(endpoint, check.signal, 3000));
+        if (runRef.current !== check) return;
       }
-      const lossPct = Math.round((failures / 5) * 100);
-      if (times.length > 0) {
-        const avg = Math.round(times.reduce((a, b) => a + b, 0) / times.length);
-        out.push({
-          label: t("到通话服务器延迟（{host}）", { host }),
-          value: t("平均 {avg} ms", { avg }),
-          tone: avg <= 250 ? "ok" : avg <= 600 ? "warn" : "bad",
-        });
-      } else {
-        out.push({
-          label: t("到通话服务器延迟（{host}）", { host }),
-          value: t("测不到（请求全部失败）"),
-          tone: "bad",
-        });
-      }
+      const responses = probes.filter((probe) => probe.kind === "response");
+      const count = responses.length;
+      const elapsed = count ? Math.round(responses.reduce((sum, response) => sum + response.ms, 0) / count) : 0;
+      const statuses = [...new Set(responses.map((response) => response.status))].join(" / ");
+      const hasError = responses.some((response) => response.status < 200 || response.status >= 300);
       out.push({
-        label: t("丢包（请求失败率）"),
-        value: t("{lossPct}%（5 次探测失败 {failures} 次）", { lossPct, failures }),
-        tone: lossPct === 0 ? "ok" : lossPct <= 40 ? "warn" : "bad",
+        label: t("通话服务 HTTP 探测"),
+        value: count
+          ? t("{host}：{count}/3 次有响应，平均 {ms} ms（HTTP {status}）",
+              { host: endpoint.host, count, ms: elapsed, status: statuses })
+          : t("没有可读取的 HTTP 响应；可能是跨域规则、超时或网络问题"),
+        tone: count === 3 && !hasError && elapsed < 600 ? "ok" : "warn",
       });
       out.push({
-        label: t("代理 / VPN 状态"),
-        value:
-          failures === 5
-            ? t("疑似被拦截：浏览器在线但请求到不了服务器，常见原因是代理 / VPN 或网络限制（网页无法直接检测代理开关，这是根据可达性推断）")
-            : refused
-              ? t("服务器可达（返回了鉴权响应）；是否经过代理无法从网页直接检测")
-              : t("服务器可达，未发现拦截迹象；是否经过代理无法从网页直接检测"),
-        tone: failures === 5 ? "bad" : "dim",
+        label: t("实际通话质量"),
+        value: t("未测试：这个检测不能测出实时通话延迟、丢包或代理状态"),
+        tone: "dim",
       });
-      if (failures === 5) {
-        tips.push(t("关闭代理 / VPN 后重新检测（这是目前最常见的原因）"));
-        tips.push(t("换一个 Wi-Fi，或切到手机流量再试"));
-        tips.push(t("把诊断报告复制下来发给管理员，里面有完整的探测结果"));
-      } else if (failures > 0 || (times.length && times.reduce((a, b) => a + b, 0) / times.length > 600)) {
-        tips.push(t("网络不稳定：靠近路由器、关掉占带宽的下载，或切到 4G/5G 再打"));
-        tips.push(t("通话时尽量避开多人共用的拥挤 Wi-Fi"));
-      } else {
-        tips.push(t("网络探测正常。如果通话仍失败，多半不是网络问题，把报告发给管理员排查服务配置"));
+      if (count === 0) tips.push(t("可继续尝试拨打；若持续失败，换网络或把诊断报告发给管理员"));
+      else if (hasError) tips.push(t("HTTP 有响应不代表通话已接通；若无法拨打，请把报告发给管理员"));
+      else if (count < 3 || elapsed > 600) {
+        tips.push(t("HTTP 响应偏慢或不稳定，可换网络重测；通话质量以实际连接为准"));
       }
     } else if (infoFailed) {
       tips.push(t("连诊断信息都读不到，先检查设备网络，再点「重新检测」"));
@@ -177,6 +139,10 @@ export function NetworkDiagnostics({
 
   useEffect(() => {
     if (autoRun) void run();
+    return () => {
+      runRef.current?.abort();
+      runRef.current = null;
+    };
   }, [autoRun, run]);
 
   const ink = onDark ? "text-white" : "text-[var(--text)]";
@@ -194,13 +160,13 @@ export function NetworkDiagnostics({
     <div>
       {rows === null && !running ? (
         <p className={`text-sm leading-relaxed ${dim}`}>
-          {t("一键检测这台设备到通话服务器的延迟、丢包与可达性，生成可复制的报告。")}
+          {t("检查浏览器与通话服务的 HTTP 通信，生成可复制的报告。")}
         </p>
       ) : null}
       {running && rows === null ? (
         <p className={`flex items-center gap-2 text-sm ${dim}`}>
           <span className="vt-blink inline-block h-2 w-2 rounded-full bg-[var(--orange)]" />
-          {t("正在探测通话服务器（5 次）…")}
+          {t("正在探测通话服务器（最多 3 次）…")}
         </p>
       ) : null}
       {rows ? (

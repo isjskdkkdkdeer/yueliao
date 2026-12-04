@@ -8,11 +8,13 @@
 // fallback. OpenRouter is no longer used.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./sdk.js";
-import { and, asc, desc, eq, gt, gte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { AccessToken } from "livekit-server-sdk";
 import { privileged } from "./privileged.contract.js";
 import * as schema from "./schema.js";
+import { hashCode, hashPassword, hashSessionToken, hexEqual, randomCode, randomHex, verifyPassword } from "./credentials.js";
+import { activeRoomName, callSignalStatus, readParticipantSignal, RING_WINDOW_MS, signalIdArgs, signalParticipants, signalSession } from "./call-lifecycle.js";
 
 const lang = z.enum(["zh", "vi"]);
 
@@ -47,10 +49,9 @@ async function loadGlossaryPairs(
   ctx: Ctx,
 ): Promise<{ zh: string; vi: string }[]> {
   const db = ctx.db<typeof schema>();
-  const rows = await db
-    .select()
-    .from(schema.glossary)
-    .orderBy(asc(schema.glossary.id));
+  const owner = await resolveSessionAccount(ctx);
+  const rows = owner ? await db.select().from(schema.glossary)
+    .where(eq(schema.glossary.ownerAccountId, owner.id)).orderBy(asc(schema.glossary.id)) : [];
   const userPairs = rows.map((r) => ({ zh: r.zh, vi: r.vi }));
   return [...userPairs, ...BUILTIN_TERMS];
 }
@@ -110,6 +111,62 @@ const translateFailover: { active: TranslateChannel; retryPrimaryAt: number } = 
   retryPrimaryAt: 0,
 };
 
+interface TranslationConfig {
+  gemini_configured: boolean;
+  glm_configured: boolean;
+}
+
+function translationOrder(config: TranslationConfig): TranslateChannel[] {
+  const order = TRANSLATE_CHANNEL_ORDER.filter(
+    (channel) => channel === "gemini" ? config.gemini_configured : config.glm_configured,
+  );
+  const backup = translateFailover.active;
+  return backup !== "gemini" && Date.now() < translateFailover.retryPrimaryAt && order.includes(backup)
+    ? [backup, ...order.filter((channel) => channel !== backup)]
+    : order;
+}
+
+function isUsableTranslation(source: string, target: string, from: "zh" | "vi"): boolean {
+  if (!target.trim()) return false;
+  // Treat a visible source-language echo as failure, not as something to bill
+  // or save as a translation. Language-neutral IDs and numbers may legitimately
+  // remain unchanged, as can some cross-language proper names.
+  const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[\p{Punctuation}\p{Separator}]/gu, "");
+  if (normalize(source) !== normalize(target)) return true;
+  const sourceScriptVisible = from === "zh" ? /\p{Script=Han}/u.test(source) :
+    /[ăâđêôơưàáảãạầấẩẫậằắẳẵặèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/iu.test(source.normalize("NFC")) ||
+    /[A-Za-z]\s+[A-Za-z]/.test(source);
+  return !sourceScriptVisible;
+}
+
+async function translationRollup(ctx: Ctx) {
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const [rows, switches] = await Promise.all([
+    db.select({
+      channel: schema.translationUsage.channel,
+      chars: sql<number>`sum(${schema.translationUsage.chars})`,
+    }).from(schema.translationUsage)
+      .where(gte(schema.translationUsage.createdAt, monthStart))
+      .groupBy(schema.translationUsage.channel),
+    db.select().from(schema.translationSwitches).orderBy(desc(schema.translationSwitches.id)).limit(5),
+  ]);
+  const chars = (channel: string) => rows.find((row) => row.channel === channel)?.chars ?? 0;
+  return {
+    gemini_month_chars: chars("gemini"),
+    glm_month_chars: chars("glm"),
+    inference_month_chars: chars("inference"),
+    month_chars: rows.reduce((total, row) => total + row.chars, 0),
+    recent_switches: switches.map((row) => ({
+      from_channel: row.fromChannel,
+      to_channel: row.toChannel,
+      reason: row.reason,
+      at: row.createdAt.toISOString(),
+    })),
+  };
+}
+
 async function logTranslationSwitch(
   ctx: Ctx,
   from: TranslateChannel,
@@ -168,7 +225,7 @@ async function inferenceTranslate(
           "Translation engine. Output only the translation: faithful, natural, keep names and numbers. No notes." +
           hint,
         schema: z.object({ translation: z.string() }),
-        timeout_secs: 30,
+        timeout_secs: 4,
       },
     );
     return result.translation;
@@ -199,43 +256,29 @@ async function translateViaChannels(
   to: "zh" | "vi",
   fast: boolean,
 ): Promise<string> {
-  const pairs = await loadGlossaryPairs(ctx);
-  const hint = glossaryHint(pairs);
-  const config = await ctx.executePrivileged(
-    privileged.translationConfig,
-    {},
-  );
-  const configured: TranslateChannel[] = TRANSLATE_CHANNEL_ORDER.filter(
-    (c) => (c === "gemini" ? config.gemini_configured : config.glm_configured),
-  );
+  if (from === to) throw new Error("请选择两种不同的翻译语言");
+  const config = await ctx.executePrivileged(privileged.translationConfig, {});
+  const configured = translationOrder(config);
+  const hint = configured.length > 0 ? glossaryHint(await loadGlossaryPairs(ctx)) : "";
   if (configured.length === 0) {
     // Built-in engine serves — and books its usage under the
     // "inference" channel like every other successful call, so
     // the usage table reflects ALL translations, not only the
     // ones an external channel happened to serve.
     const translated = await inferenceTranslate(ctx, text, from, to, fast, hint);
+    if (!isUsableTranslation(text, translated, from)) throw new Error("没有获得可用译文，请重试");
     await recordTranslationUsage(ctx, "inference", text.length);
     return translated;
   }
-  const runChannel = async (
-    channel: TranslateChannel,
-  ): Promise<TranslateChanResult> => {
-    if (channel === "gemini") {
-      return ctx.executePrivileged(privileged.geminiTranslate, {
-        text,
-        from,
-        to,
-        hint,
-        fast,
-      });
+  const runChannel = async (channel: TranslateChannel): Promise<TranslateChanResult> => {
+    const args = { text, from, to, hint, fast };
+    const result = channel === "gemini"
+      ? await ctx.executePrivileged(privileged.geminiTranslate, args)
+      : await ctx.executePrivileged(privileged.glmTranslate, args);
+    if (result.ok && !isUsableTranslation(text, result.translation, from)) {
+      return { ...result, ok: false, translation: "", error: "没有获得可用译文" };
     }
-    return ctx.executePrivileged(privileged.glmTranslate, {
-      text,
-      from,
-      to,
-      hint,
-      fast,
-    });
+    return result;
   };
 
   // Only one channel configured: it serves directly. Using the
@@ -252,19 +295,12 @@ async function translateViaChannels(
   // While a primary-outage cooldown runs, calls start from the
   // channel the router sits on; the first call after the cooldown
   // retries the primary first again.
-  const now = Date.now();
   const sitting = translateFailover.active;
-  const order: TranslateChannel[] =
-    sitting !== "gemini" &&
-    now < translateFailover.retryPrimaryAt &&
-    configured.includes(sitting)
-      ? [sitting, ...configured.filter((c) => c !== sitting)]
-      : [...configured];
   // One switch record per call at most: from the channel the
   // router was sitting on to the channel that actually served —
   // or, when nothing served, to the router's new resting channel.
   const errors = new Map<TranslateChannel, string>();
-  for (const channel of order) {
+  for (const channel of configured) {
     const res = await runChannel(channel);
     if (res.ok) {
       if (channel !== sitting) {
@@ -491,6 +527,9 @@ const messageOut = z.object({
   id: z.number(),
   conversation_id: z.number(),
   sender: z.enum(["me", "them"]),
+  source_lang: lang.optional(),
+  delivered: z.boolean().optional(),
+  read_at: z.string().optional(),
   original: z.string(),
   translation: z.string(),
   corrected: z.boolean(),
@@ -566,66 +605,15 @@ function normalizeYueliaoId(raw: string): string {
   return cleaned.startsWith("VT") ? cleaned.slice(2) : cleaned;
 }
 
-/* `sessionToken` is the calling DEVICE's session token (see
-   account_sessions) and it is the ONLY source of identity here:
-   every account-bound field below — signed-in state, YueLiao ID,
-   account email, provider, profile name / picture, Telegram
-   username — is read from THAT device's account. A request with
-   no token, or a token that no longer resolves, is signed out:
-   identity fields are the empty defaults, NEVER the shared
-   settings keys. (The old no-token fallback to the global
-   session marker is what merged two phones with two different
-   Telegram accounts into one identity, and let a device that
-   never signed in inherit the last account that did.) App
-   preferences (theme, language, subtitle size…) stay shared
-   settings in both modes — they are not account identity. */
+/* Account settings never inherit data from the legacy shared settings table. */
 async function readSettings(
   ctx: Ctx,
   sessionToken?: string,
 ): Promise<SettingsRow> {
-  const db = ctx.db<typeof schema>();
-  const rows = await db.select().from(schema.settings);
-  const map = new Map(rows.map((r) => [r.key, r.value]));
-  // LiveKit configured state follows the same resolution as
-  // readLiveKitCreds: stored settings first, the LIVEKIT_*
-  // server environment variables as the per-field fallback —
-  // so the flags the client gates real calls on agree with
-  // what livekitToken can actually do on an env-only
-  // deployment.
-  const lkCreds = mergeLiveKitCreds(
-    {
-      wsUrl: map.get("livekit_ws_url") ?? "",
-      apiKey: map.get("livekit_api_key") ?? "",
-      apiSecret: map.get("livekit_api_secret") ?? "",
-    },
-    await readLiveKitEnv(ctx),
-  );
-  // ID is the unique, immutable account identifier. Generate and
-  // persist it once on first read so the QR code (whose content is
-  // exactly this ID) is stable across opens.
-  let accountId = map.get("account_id") ?? "";
-  if (!accountId) {
-    accountId = generateAccountId();
-    await db
-      .insert(schema.settings)
-      .values({ key: "account_id", value: accountId })
-      .onConflictDoNothing();
-    // Re-read in case a concurrent write won the race.
-    const fresh = await db.select().from(schema.settings);
-    const freshMap = new Map(fresh.map((r) => [r.key, r.value]));
-    accountId = freshMap.get("account_id") ?? accountId;
-  }
-  // Signed in: the ID shown (profile, QR, invite) is the ACCOUNT's
-  // own YueLiao ID — the handle friends add each other by — not
-  // the device ID above. Accounts created before yueliao_id
-  // existed are backfilled here, on first use. Signed out, the
-  // device ID stands unchanged. The session account is resolved
-  // provider-agnostically (see resolveSessionAccount): email and
-  // Telegram accounts both land here.
   const sessionAccount = await resolveSessionAccount(ctx, sessionToken);
-  if (sessionAccount) {
-    accountId = await ensureAccountYueliaoId(ctx, sessionAccount);
-  }
+  const map = sessionAccount ? await readAccountSettings(ctx, sessionAccount.id) : new Map<string, string>();
+  const lkCreds = await readLiveKitCreds(ctx);
+  const accountId = sessionAccount ? await ensureAccountYueliaoId(ctx, sessionAccount) : "";
   const theme = map.get("theme");
   const subtitle = map.get("subtitle_size");
   const from = map.get("default_from");
@@ -643,7 +631,7 @@ async function readSettings(
     profile_name: sessionAccount?.profileName || "我",
     gender: genderRaw === "male" || genderRaw === "female" ? genderRaw : "hidden",
     region: map.get("region") ?? "",
-    email: sessionAccount?.email ?? "",
+    email: sessionAccount?.email ?? map.get("email") ?? "",
     account_id: accountId,
     signature: map.get("signature") ?? "",
     // Default appearance is 浅色 (pearl white-translucent) — the
@@ -658,7 +646,7 @@ async function readSettings(
     notify_messages: map.get("notify_messages") !== "0",
     notify_calls: map.get("notify_calls") !== "0",
     show_online: map.get("show_online") !== "0",
-    read_receipts: map.get("read_receipts") !== "0",
+    read_receipts: map.get("read_receipts") === "1",
     two_factor: map.get("two_factor") === "1",
     ui_language: map.get("ui_language") === "vi" ? "vi" : "zh",
     no_translate_lang:
@@ -683,7 +671,7 @@ async function readSettings(
     telegram_username: sessionAccount?.telegramUsername ?? "",
     profile_picture: sessionAccount?.profilePicture ?? "",
     // The credentials themselves never leave the server; the client
-    // only learns whether they resolve (settings table or .env).
+    // only learns whether the deployment environment is configured.
     livekit_api_secret_set: Boolean(lkCreds.apiSecret),
     livekit_configured: Boolean(lkCreds.wsUrl && lkCreds.apiKey && lkCreds.apiSecret),
   };
@@ -706,7 +694,6 @@ const CODE_TTL_MS = 10 * 60 * 1000;
 const CODE_COOLDOWN_MS = 60 * 1000;
 const CODE_MAX_ATTEMPTS = 5;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PBKDF2_ITERATIONS = 100_000;
 
 type CodePurpose = "register" | "login" | "change";
 
@@ -714,87 +701,6 @@ function normalizeEmail(raw: string): string {
   const email = raw.trim().toLowerCase();
   if (!EMAIL_RE.test(email)) throw new Error("邮箱格式不正确");
   return email;
-}
-
-function toHex(bytes: Uint8Array): string {
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function randomHex(byteCount: number): string {
-  const bytes = new Uint8Array(byteCount);
-  crypto.getRandomValues(bytes);
-  return toHex(bytes);
-}
-
-function randomCode(): string {
-  const n = new Uint32Array(1);
-  crypto.getRandomValues(n);
-  return String((n[0] ?? 0) % 1_000_000).padStart(6, "0");
-}
-
-/* Constant-time string compare for hash hex strings. */
-function hexEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
-async function hashCode(code: string, salt: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`${salt}:${code}`),
-  );
-  return toHex(new Uint8Array(digest));
-}
-
-async function pbkdf2Hex(
-  password: string,
-  salt: string,
-  iterations: number,
-): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"],
-  );
-  const bits = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      salt: new TextEncoder().encode(salt),
-      iterations,
-      hash: "SHA-256",
-    },
-    key,
-    256,
-  );
-  return toHex(new Uint8Array(bits));
-}
-
-async function hashPassword(password: string): Promise<string> {
-  const salt = randomHex(16);
-  const digest = await pbkdf2Hex(password, salt, PBKDF2_ITERATIONS);
-  return `pbkdf2:${PBKDF2_ITERATIONS}:${salt}:${digest}`;
-}
-
-async function verifyPassword(
-  password: string,
-  stored: string,
-): Promise<boolean> {
-  const parts = stored.split(":");
-  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
-  const iterations = Number(parts[1]);
-  const salt = parts[2] ?? "";
-  const digest = parts[3] ?? "";
-  if (!Number.isFinite(iterations) || iterations <= 0 || !salt || !digest) {
-    return false;
-  }
-  const candidate = await pbkdf2Hex(password, salt, iterations);
-  return hexEqual(candidate, digest);
 }
 
 async function findAccount(ctx: Ctx, email: string) {
@@ -872,37 +778,27 @@ async function ensureAccountYueliaoId(
 
 type AccountRow = typeof schema.accounts.$inferSelect;
 
-async function setSettingKeys(
-  ctx: Ctx,
-  writes: { key: string; value: string }[],
+async function readAccountSettings(ctx: Ctx, accountId: number): Promise<Map<string, string>> {
+  const rows = await ctx.db<typeof schema>().select().from(schema.accountSettings)
+    .where(eq(schema.accountSettings.accountId, accountId));
+  return new Map(rows.map(({ key, value }) => [key, value]));
+}
+
+async function setAccountSettings(
+  ctx: Ctx, accountId: number, writes: { key: string; value: string }[],
 ): Promise<void> {
-  const db = ctx.db<typeof schema>();
   for (const w of writes) {
-    await db
-      .insert(schema.settings)
-      .values(w)
-      .onConflictDoUpdate({
-        target: schema.settings.key,
-        set: { value: w.value },
-      });
+    await ctx.db<typeof schema>().insert(schema.accountSettings).values({ accountId, ...w }).onConflictDoUpdate({
+      target: [schema.accountSettings.accountId, schema.accountSettings.key],
+      set: { value: w.value },
+    });
   }
 }
 
-/* ---------- Device sessions ----------
-   A login mints a random token for the calling device only; the
-   client stores it locally and presents it as `session_token`.
-   Only the token's SHA-256 hash is stored server-side. When a
-   token is presented it is AUTHORITATIVE: it resolves to its own
-   account or to nothing — it never falls back to the global
-   marker, which is exactly the fallback that merged two phones
-   with two different Telegram accounts into one identity. */
-
-async function hashSessionToken(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`yl-session:${token}`),
-  );
-  return toHex(new Uint8Array(digest));
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+function requestSessionToken(ctx: Ctx, supplied?: string): string | undefined {
+  const token = (ctx.sessionToken ?? supplied)?.trim();
+  return token && /^[0-9a-f]{64}$/.test(token) ? token : undefined;
 }
 
 async function createDeviceSession(
@@ -930,32 +826,20 @@ async function deleteDeviceSession(
     );
 }
 
-/* Resolves the account the calling device is signed in as, or
-   null when signed out. The device session token is the ONLY
-   credential: no token (or one that no longer resolves) means
-   signed out. There is deliberately NO fallback to the legacy
-   global markers (`session_account_id` / `account_email` in the
-   shared settings keys): that fallback resolved a token-less
-   request to whichever account signed in last on the server, so
-   two phones with two different Telegram accounts — and even a
-   phone that never signed in — all inherited one identity. The
-   marker keys are still written at sign-in (see
-   startAccountSession) purely as bookkeeping for the global
-   close-out checks in updateSettings / deleteAccount; nothing
-   resolves identity from them anymore. */
 async function resolveSessionAccount(
   ctx: Ctx,
   sessionToken?: string,
 ): Promise<AccountRow | null> {
-  if (!sessionToken?.trim()) return null;
+  const token = requestSessionToken(ctx, sessionToken);
+  if (!token) return null;
   const db = ctx.db<typeof schema>();
   const [session] = await db
     .select({ accountId: schema.accountSessions.accountId })
     .from(schema.accountSessions)
     .where(
-      eq(
-        schema.accountSessions.tokenHash,
-        await hashSessionToken(sessionToken.trim()),
+      and(
+        eq(schema.accountSessions.tokenHash, await hashSessionToken(token)),
+        gt(schema.accountSessions.createdAt, new Date(Date.now() - SESSION_TTL_MS)),
       ),
     )
     .limit(1);
@@ -968,33 +852,18 @@ async function resolveSessionAccount(
   return account ?? null;
 }
 
-/* Opens the session for an account, whichever provider proved
-   it. The session IS the fresh DEVICE session token minted here:
-   returned to the caller and stored by that client only, it is
-   the sole credential resolveSessionAccount honours. Other
-   devices keep their own tokens and their own accounts. The
-   legacy global marker keys are still written, but only as
-   bookkeeping for the global close-out checks in updateSettings
-   / deleteAccount — no identity is ever resolved from them.
-   Email accounts also bind the profile email; Telegram accounts
-   have no email, so the profile email is cleared instead of
-   inheriting a previous account's. */
 async function startAccountSession(
   ctx: Ctx,
   account: AccountRow,
 ): Promise<{ settings: SettingsRow; session_token: string }> {
-  await setSettingKeys(ctx, [
-    { key: "session_account_id", value: String(account.id) },
-    { key: "account_email", value: account.email ?? "" },
-    { key: "email", value: account.email ?? "" },
-    { key: "logged_out", value: "0" },
-  ]);
+  const previous = requestSessionToken(ctx);
+  if (previous) await deleteDeviceSession(ctx, previous);
   const session_token = await createDeviceSession(ctx, account.id);
   ctx.invalidateQueries();
   // Read back through the NEW token: identity comes from the
   // token's account, and a token-less read would (correctly)
   // report this device as signed out.
-  return { settings: await readSettings(ctx, session_token), session_token };
+  return { settings: await readSettings({ ...ctx, sessionToken: session_token }), session_token };
 }
 
 async function startSession(
@@ -1013,6 +882,63 @@ async function requireSessionAccount(
   const account = await resolveSessionAccount(ctx, sessionToken);
   if (!account) throw new Error("请先登录");
   return account;
+}
+
+async function requireOwnedContact(ctx: Ctx, id: number) {
+  const account = await requireSessionAccount(ctx);
+  const [row] = await ctx.db<typeof schema>().select().from(schema.contacts)
+    .where(and(eq(schema.contacts.id, id), eq(schema.contacts.ownerAccountId, account.id))).limit(1);
+  if (!row) throw new Error("联系人不存在");
+  return row;
+}
+
+async function requireOwnedConversation(ctx: Ctx, id: number) {
+  const account = await requireSessionAccount(ctx);
+  const [row] = await ctx.db<typeof schema>().select({ id: schema.conversations.id, contact: schema.contacts })
+    .from(schema.conversations)
+    .innerJoin(schema.contacts, eq(schema.contacts.id, schema.conversations.contactId))
+    .where(and(eq(schema.conversations.id, id), eq(schema.contacts.ownerAccountId, account.id))).limit(1);
+  if (!row) throw new Error("会话不存在");
+  return row;
+}
+
+async function getOrCreateOwnedConversationId(db: ReturnType<Ctx["db"]>, contactId: number): Promise<number> {
+  // The NOT EXISTS check and insert are a single serialized SQLite write.
+  await db.run(sql`INSERT INTO conversations (contact_id, created_at)
+    SELECT ${contactId}, ${Date.now()} WHERE EXISTS (SELECT 1 FROM contacts WHERE id = ${contactId})
+    AND NOT EXISTS (SELECT 1 FROM conversations WHERE contact_id = ${contactId})`);
+  const [row] = await db.select({ id: schema.conversations.id }).from(schema.conversations)
+    .where(eq(schema.conversations.contactId, contactId)).orderBy(asc(schema.conversations.id)).limit(1);
+  if (!row) throw new Error("会话不存在");
+  return row.id;
+}
+
+async function requireOwnedMessage(ctx: Ctx, id: number) {
+  const account = await requireSessionAccount(ctx);
+  const [row] = await ctx.db<typeof schema>().select({ message: schema.messages })
+    .from(schema.messages)
+    .innerJoin(schema.conversations, eq(schema.conversations.id, schema.messages.conversationId))
+    .innerJoin(schema.contacts, eq(schema.contacts.id, schema.conversations.contactId))
+    .where(and(eq(schema.messages.id, id), eq(schema.contacts.ownerAccountId, account.id))).limit(1);
+  if (!row) throw new Error("消息不存在");
+  return row.message;
+}
+
+function ownedDeletionStatements(ctx: Ctx, accountId: number): [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]] {
+  const db = ctx.db<typeof schema>();
+  const contacts = db.select({ id: schema.contacts.id }).from(schema.contacts)
+    .where(eq(schema.contacts.ownerAccountId, accountId));
+  const conversations = db.select({ id: schema.conversations.id }).from(schema.conversations)
+    .where(sql`${schema.conversations.contactId} in (${contacts})`);
+  return [
+    db.delete(schema.messages).where(sql`${schema.messages.conversationId} in (${conversations})`),
+    db.delete(schema.conversations).where(sql`${schema.conversations.contactId} in (${contacts})`),
+    db.delete(schema.calls).where(eq(schema.calls.ownerAccountId, accountId)),
+    db.delete(schema.translations).where(eq(schema.translations.ownerAccountId, accountId)),
+    db.delete(schema.feedback).where(eq(schema.feedback.ownerAccountId, accountId)),
+    db.delete(schema.glossary).where(eq(schema.glossary.ownerAccountId, accountId)),
+    db.delete(schema.contacts).where(eq(schema.contacts.ownerAccountId, accountId)),
+  ];
 }
 
 /* For the email-only flows (change email, change password,
@@ -1057,7 +983,8 @@ async function verifyEmailCode(
     db
       .update(schema.emailCodes)
       .set({ consumed: 1 })
-      .where(eq(schema.emailCodes.id, row.id));
+      .where(and(eq(schema.emailCodes.id, row.id), eq(schema.emailCodes.consumed, 0)))
+      .returning({ id: schema.emailCodes.id });
   if (row.expiresAt.getTime() <= Date.now()) {
     await consume();
     throw new Error("验证码已过期，请重新获取");
@@ -1069,11 +996,17 @@ async function verifyEmailCode(
   if (!hexEqual(await hashCode(code, row.salt), row.codeHash)) {
     await db
       .update(schema.emailCodes)
-      .set({ attempts: row.attempts + 1 })
-      .where(eq(schema.emailCodes.id, row.id));
+      .set({ attempts: sql`${schema.emailCodes.attempts} + 1` })
+      .where(and(eq(schema.emailCodes.id, row.id), eq(schema.emailCodes.consumed, 0),
+        sql`${schema.emailCodes.attempts} < ${CODE_MAX_ATTEMPTS}`));
     throw new Error("验证码不正确");
   }
-  await consume();
+  const used = await db.update(schema.emailCodes).set({ consumed: 1 })
+    .where(and(eq(schema.emailCodes.id, row.id), eq(schema.emailCodes.consumed, 0),
+      gt(schema.emailCodes.expiresAt, new Date()),
+      sql`${schema.emailCodes.attempts} < ${CODE_MAX_ATTEMPTS}`))
+    .returning({ id: schema.emailCodes.id });
+  if (used.length === 0) throw new Error("验证码已失效，请重新获取");
 }
 
 /* STT failover state (voice chain task 04). Deepgram is the
@@ -1108,29 +1041,8 @@ async function logSttSwitch(
   });
 }
 
-/* LiveKit credential resolution, shared by every consumer
-   (call tokens, status, diagnostics, the settings flags): the
-   settings table wins FIELD BY FIELD; any field the table
-   leaves empty falls back to the LIVEKIT_WS_URL /
-   LIVEKIT_API_KEY / LIVEKIT_API_SECRET server environment
-   variables (read by the privileged livekitEnvCreds handler —
-   action code never touches process.env). That keeps a
-   deployment whose database lost the stored credentials
-   configurable from .env alone, Telegram/Resend-style. The
-   secret signs call tokens here on the server only; it never
-   reaches the client. Every action whose handler reaches this
-   helper (directly or through readSettings) declares
-   privileged.livekitEnvCreds. */
-async function readLiveKitEnv(ctx: Ctx): Promise<{ wsUrl: string; apiKey: string; apiSecret: string }> {
-  // The .env fallback is an OPTIONAL enhancement to credential
-  // resolution — it must never take down the caller. readSettings
-  // routes through here, so a throw here (privileged contract
-  // missing or mismatched in a deployment, handler error) would
-  // fail getSettings, listContacts and every other settings
-  // reader at once, surfacing as a bare "加载失败" on pages that
-  // have nothing to do with LiveKit. On any failure, degrade to
-  // "no env creds": stored settings still apply, and LiveKit
-  // simply resolves as unconfigured-from-env.
+/* Resolve the full credential set from server environment only. */
+async function readLiveKitCreds(ctx: Ctx) {
   try {
     const env = await ctx.executePrivileged(privileged.livekitEnvCreds, {});
     return { wsUrl: env.ws_url, apiKey: env.api_key, apiSecret: env.api_secret };
@@ -1139,64 +1051,21 @@ async function readLiveKitEnv(ctx: Ctx): Promise<{ wsUrl: string; apiKey: string
   }
 }
 
-function mergeLiveKitCreds(
-  stored: { wsUrl: string; apiKey: string; apiSecret: string },
-  env: { wsUrl: string; apiKey: string; apiSecret: string },
-): { wsUrl: string; apiKey: string; apiSecret: string } {
-  return {
-    wsUrl: stored.wsUrl || env.wsUrl,
-    apiKey: stored.apiKey || env.apiKey,
-    apiSecret: stored.apiSecret || env.apiSecret,
-  };
-}
-
-async function readLiveKitCreds(ctx: Ctx): Promise<{ wsUrl: string; apiKey: string; apiSecret: string }> {
-  const db = ctx.db<typeof schema>();
-  const rows = await db.select().from(schema.settings);
-  const map = new Map(rows.map((r) => [r.key, r.value]));
-  return mergeLiveKitCreds(
-    {
-      wsUrl: map.get("livekit_ws_url") ?? "",
-      apiKey: map.get("livekit_api_key") ?? "",
-      apiSecret: map.get("livekit_api_secret") ?? "",
-    },
-    await readLiveKitEnv(ctx),
-  );
-}
-
-/* The Deepgram API key stored server-side in the settings table
-   (written through updateSettings, same pattern as the LiveKit
-   credentials above; getSettings never returns it and the client
-   never sees it). The STT actions pass it to the privileged
-   Deepgram handlers, which prefer it and fall back to the
-   DEEPGRAM_API_KEY server environment variable when nothing is
-   stored. "" when unset. */
-async function readDeepgramKey(ctx: Ctx): Promise<string> {
-  const db = ctx.db<typeof schema>();
-  const rows = await db.select().from(schema.settings);
-  const map = new Map(rows.map((r) => [r.key, r.value]));
-  return map.get("deepgram_api_key") ?? "";
-}
-
-/* The Groq API key stored server-side in the settings table
-   (written through updateSettings, same pattern as the Deepgram
-   key above; getSettings never returns it and the client never
-   sees it). The STT actions pass it to the privileged Groq
-   handlers, which prefer it and fall back to the GROQ_API_KEY
-   server environment variable when nothing is stored.
-   "" when unset. */
-async function readGroqKey(ctx: Ctx): Promise<string> {
-  const db = ctx.db<typeof schema>();
-  const rows = await db.select().from(schema.settings);
-  const map = new Map(rows.map((r) => [r.key, r.value]));
-  return map.get("groq_api_key") ?? "";
+async function requireCaptionRoom(ctx: Ctx, room: string, token?: string, write = false) {
+  const actor = await requireSessionAccount(ctx, token);
+  const id = Number(/^yueliao-signal-([1-9]\d*)$/.exec(room)?.[1]);
+  const signal = Number.isSafeInteger(id) ? await readParticipantSignal(ctx, id, actor.id) : undefined;
+  if (!signal || (signal.status !== "active" && (write || signal.status !== "ended"))) {
+    throw new Error("当前通话字幕不可用");
+  }
+  return actor;
 }
 
 export const Actions = {
   // ---------- Contacts ----------
   listContacts: defineAction({
     description:
-      "Lists all contacts, in creation order. With a device session token, 'my own ID' in the friend-pair filter is that device's account.",
+      "Lists the authenticated account’s contacts in creation order.",
     request: z.object({
       session_token: z.string().trim().max(128).optional(),
     }),
@@ -1204,35 +1073,11 @@ export const Actions = {
     privileged: [privileged.livekitEnvCreds],
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.contacts)
-        .orderBy(asc(schema.contacts.id));
-      // A friend relation is stored as a pair of contact rows,
-      // one per side (see addFriendById). The row carrying MY OWN
-      // YueLiao ID is the other side's entry for me — it must
-      // never appear in my own list. Applies only while signed
-      // in; signed out nothing is filtered, and rows with no
-      // yueliao_id (hand-added entries) always show.
-      // The filter is a refinement, not the list itself: if
-      // identity resolution fails on a deployment (a settings /
-      // session read error), the contacts page must still render
-      // its rows — degrade to the unfiltered list rather than
-      // failing the whole page with a bare load error.
-      let signedIn = false;
-      let myAccountId = "";
-      try {
-        const settings = await readSettings(ctx, args.session_token);
-        signedIn = settings.account_provider !== "none" && !settings.logged_out;
-        myAccountId = settings.account_id;
-      } catch {
-        signedIn = false;
-      }
-      const visible = signedIn
-        ? rows.filter((r) => r.yueliaoId !== myAccountId)
-        : rows;
+      const owner = await requireSessionAccount(ctx, args.session_token);
+      const rows = await db.select().from(schema.contacts)
+        .where(eq(schema.contacts.ownerAccountId, owner.id)).orderBy(asc(schema.contacts.id));
       return {
-        contacts: visible.map((r) => ({
+        contacts: rows.map((r) => ({
           id: r.id,
           name: r.name,
           phone: r.phone,
@@ -1293,55 +1138,25 @@ export const Actions = {
       });
       // Already friends (judged by the verified ID): hand back
       // the existing contact, create nothing.
-      const [existing] = await db
-        .select()
-        .from(schema.contacts)
-        .where(eq(schema.contacts.yueliaoId, targetId))
-        .orderBy(asc(schema.contacts.id))
-        .limit(1);
-      if (existing) {
-        return { contact: toOut(existing), already_friend: true };
-      }
-      // The pair, atomically: my contact for them (the name I
-      // chose, their verified ID on the note and the yueliao_id
-      // column) and their contact for me (named by my profile
-      // name, carrying my ID the same way). The reverse row is
-      // skipped if one already exists (e.g. the forward row was
-      // deleted by hand and the friendship is being re-added).
-      const [reverse] = await db
-        .select({ id: schema.contacts.id })
-        .from(schema.contacts)
-        .where(eq(schema.contacts.yueliaoId, myId))
-        .limit(1);
-      const statements: BatchItem<"sqlite">[] = [
+      const [newContact] = await db.batch([
         db.insert(schema.contacts).values({
-          name: args.name,
-          phone: "",
-          note: `越聊 ID：${targetId}`,
-          yueliaoId: targetId,
-        }),
-      ];
-      if (!reverse) {
-        statements.push(
-          db.insert(schema.contacts).values({
-            name: settings.profile_name,
-            phone: "",
-            note: `越聊 ID：${myId}`,
-            yueliaoId: myId,
-          }),
-        );
-      }
-      const [first, ...rest] = statements;
-      if (first) await db.batch([first, ...rest]);
+          ownerAccountId: me.id, name: args.name, phone: "",
+          note: `越聊 ID：${targetId}`, yueliaoId: targetId,
+        }).onConflictDoNothing().returning({ id: schema.contacts.id }),
+        db.insert(schema.contacts).values({
+          ownerAccountId: target.id, name: settings.profile_name, phone: "",
+          note: `越聊 ID：${myId}`, yueliaoId: myId,
+        }).onConflictDoNothing(),
+      ]);
       const [created] = await db
         .select()
         .from(schema.contacts)
-        .where(eq(schema.contacts.yueliaoId, targetId))
+        .where(and(eq(schema.contacts.yueliaoId, targetId), eq(schema.contacts.ownerAccountId, me.id)))
         .orderBy(desc(schema.contacts.id))
         .limit(1);
       if (!created) throw new Error("添加失败，请稍后重试");
       ctx.invalidateQueries();
-      return { contact: toOut(created), already_friend: false };
+      return { contact: toOut(created), already_friend: newContact.length === 0 };
     },
   }),
 
@@ -1354,10 +1169,11 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .insert(schema.contacts)
-        .values({ name: args.name, phone: args.phone, note: args.note })
+        .values({ ownerAccountId: owner.id, name: args.name, phone: args.phone, note: args.note })
         .returning({ id: schema.contacts.id });
       if (!row) throw new Error("addContact: insert returned no rows");
       ctx.invalidateQueries();
@@ -1375,11 +1191,12 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       await db
         .update(schema.contacts)
         .set({ name: args.name, phone: args.phone, note: args.note })
-        .where(eq(schema.contacts.id, args.id));
+        .where(and(eq(schema.contacts.id, args.id), eq(schema.contacts.ownerAccountId, owner.id)));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1391,24 +1208,18 @@ export const Actions = {
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const owner = await requireSessionAccount(ctx);
+      await requireOwnedContact(ctx, args.id);
       const db = ctx.db<typeof schema>();
-      const convs = await db
-        .select({ id: schema.conversations.id })
-        .from(schema.conversations)
+      const convs = db.select({ id: schema.conversations.id }).from(schema.conversations)
         .where(eq(schema.conversations.contactId, args.id));
-      for (const c of convs) {
-        await db
-          .delete(schema.messages)
-          .where(eq(schema.messages.conversationId, c.id));
-      }
-      await db
-        .delete(schema.conversations)
-        .where(eq(schema.conversations.contactId, args.id));
-      await db
-        .update(schema.calls)
-        .set({ contactId: null })
-        .where(eq(schema.calls.contactId, args.id));
-      await db.delete(schema.contacts).where(eq(schema.contacts.id, args.id));
+      await db.batch([
+        db.delete(schema.messages).where(sql`${schema.messages.conversationId} IN (${convs})`),
+        db.delete(schema.conversations).where(eq(schema.conversations.contactId, args.id)),
+        db.update(schema.calls).set({ contactId: null })
+          .where(and(eq(schema.calls.contactId, args.id), eq(schema.calls.ownerAccountId, owner.id))),
+        db.delete(schema.contacts).where(and(eq(schema.contacts.id, args.id), eq(schema.contacts.ownerAccountId, owner.id))),
+      ]);
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1435,40 +1246,33 @@ export const Actions = {
       ),
     }),
     async handler(ctx) {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
-      const convs = await db
-        .select()
-        .from(schema.conversations)
-        .orderBy(asc(schema.conversations.id));
-      const out = [];
-      for (const conv of convs) {
-        const [contact] = await db
-          .select()
-          .from(schema.contacts)
-          .where(eq(schema.contacts.id, conv.contactId));
-        const msgs = await db
-          .select()
-          .from(schema.messages)
-          .where(eq(schema.messages.conversationId, conv.id))
-          .orderBy(desc(schema.messages.id));
-        const last = msgs[0];
-        out.push({
-          id: conv.id,
-          contact_id: conv.contactId,
-          contact_name: contact?.name ?? "已删除的联系人",
-          contact_note: contact?.note ?? "",
-          last_original: last?.original ?? "",
-          last_translation: last?.translation ?? "",
-          last_sender: last ? last.sender : null,
-          last_at: last ? last.createdAt.toISOString() : null,
-          message_count: msgs.length,
-          sort_at: last ? last.createdAt.getTime() : conv.createdAt.getTime(),
-        });
-      }
-      out.sort((a, b) => b.sort_at - a.sort_at);
-      return {
-        conversations: out.map(({ sort_at: _sort, ...rest }) => rest),
-      };
+      const rows = await db.select({
+        id: schema.conversations.id,
+        contact_id: schema.contacts.id,
+        contact_name: schema.contacts.name,
+        contact_note: schema.contacts.note,
+        last_original: schema.messages.original,
+        last_translation: schema.messages.translation,
+        last_sender: schema.messages.sender,
+        last_at: schema.messages.createdAt,
+        message_count: sql<number>`(SELECT COUNT(*) FROM messages AS all_msg WHERE all_msg.conversation_id = ${schema.conversations.id})`,
+      }).from(schema.conversations)
+        .innerJoin(schema.contacts, eq(schema.contacts.id, schema.conversations.contactId))
+        .leftJoin(schema.messages, sql`${schema.messages.id} = (
+          SELECT last_msg.id FROM messages AS last_msg
+          WHERE last_msg.conversation_id = ${schema.conversations.id}
+          ORDER BY last_msg.id DESC LIMIT 1
+        )`)
+        .where(eq(schema.contacts.ownerAccountId, owner.id))
+        .orderBy(desc(sql`COALESCE(${schema.messages.createdAt}, ${schema.conversations.createdAt})`));
+      return { conversations: rows.map((r) => ({
+        ...r,
+        last_original: r.last_original ?? "",
+        last_translation: r.last_translation ?? "",
+        last_at: r.last_at?.toISOString() ?? null,
+      })) };
     },
   }),
 
@@ -1477,39 +1281,42 @@ export const Actions = {
     request: z.object({ contact_id: z.number().int().positive() }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      await requireOwnedContact(ctx, args.contact_id);
       const db = ctx.db<typeof schema>();
-      const existing = await db
-        .select({ id: schema.conversations.id })
-        .from(schema.conversations)
-        .where(eq(schema.conversations.contactId, args.contact_id))
-        .limit(1);
-      if (existing[0]) return { id: existing[0].id };
-      const [row] = await db
-        .insert(schema.conversations)
-        .values({ contactId: args.contact_id })
-        .returning({ id: schema.conversations.id });
-      if (!row) throw new Error("getOrCreateConversation: insert failed");
+      const id = await getOrCreateOwnedConversationId(db, args.contact_id);
       ctx.invalidateQueries();
-      return { id: row.id };
+      return { id };
     },
   }),
 
   listMessages: defineAction({
     description: "Lists a conversation's messages, oldest first.",
-    request: z.object({ conversation_id: z.number().int().positive() }),
-    response: z.object({ messages: z.array(messageOut) }),
+    request: z.object({
+      conversation_id: z.number().int().positive(),
+      before_id: z.number().int().positive().optional(),
+      limit: z.number().int().min(1).max(150).default(80),
+    }),
+    response: z.object({ messages: z.array(messageOut), next_before_id: z.number().nullable() }),
     async handler(ctx, args) {
+      await requireOwnedConversation(ctx, args.conversation_id);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
         .from(schema.messages)
-        .where(eq(schema.messages.conversationId, args.conversation_id))
-        .orderBy(asc(schema.messages.id));
+        .where(and(eq(schema.messages.conversationId, args.conversation_id),
+          args.before_id ? sql`${schema.messages.id} < ${args.before_id}` : undefined))
+        .orderBy(desc(schema.messages.id)).limit(args.limit + 1);
+      const hasEarlier = rows.length > args.limit;
+      const page = rows.slice(0, args.limit).reverse();
       return {
-        messages: rows.map((r) => ({
+        next_before_id: hasEarlier ? page[0]?.id ?? null : null,
+        messages: page.map((r) => ({
           id: r.id,
           conversation_id: r.conversationId,
           sender: r.sender,
+          source_lang: r.sourceLang ?? undefined,
+          delivered: r.delivered ?? undefined,
+          read_at: r.peerReadAt?.toISOString(),
           original: r.original,
           translation: r.translation,
           corrected: r.corrected === 1,
@@ -1519,63 +1326,125 @@ export const Actions = {
     },
   }),
 
+  markConversationRead: defineAction({
+    description: "Sends a read receipt only when the authenticated recipient opted in and read this conversation.",
+    request: z.object({
+      conversation_id: z.number().int().positive(),
+      through_id: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const owner = await requireSessionAccount(ctx);
+      const view = await requireOwnedConversation(ctx, args.conversation_id);
+      const prefs = await readAccountSettings(ctx, owner.id);
+      if (prefs.get("read_receipts") !== "1" || !owner.yueliaoId || !view.contact.yueliaoId) return { ok: true };
+      const db = ctx.db<typeof schema>();
+      // Match only reciprocal, server-created mirrored rows. A client
+      // never supplies an outgoing message ID or a sender identity.
+      await db.run(sql`
+        UPDATE messages AS outgoing
+        SET peer_read_at = ${Date.now()}
+        WHERE outgoing.sender = 'me' AND outgoing.delivered = 1
+          AND outgoing.peer_read_at IS NULL
+          AND outgoing.conversation_id IN (
+            SELECT c.id FROM conversations c
+            JOIN contacts f ON f.id = c.contact_id
+            JOIN accounts a ON a.id = f.owner_account_id
+            WHERE a.yueliao_id = ${view.contact.yueliaoId} AND f.yueliao_id = ${owner.yueliaoId}
+          )
+          AND EXISTS (
+            SELECT 1 FROM messages AS incoming
+            JOIN conversations c ON c.id = outgoing.conversation_id
+            JOIN contacts f ON f.id = c.contact_id
+            WHERE incoming.conversation_id = ${args.conversation_id}
+              AND incoming.sender = 'them' AND incoming.id <= ${args.through_id}
+              AND incoming.client_id = 'in:' || f.owner_account_id || ':' || c.id || ':' || substr(outgoing.client_id, 5)
+          )
+      `);
+      return { ok: true };
+    },
+  }),
+
   sendMessage: defineAction({
-    description:
-      "Saves a chat message and, when auto-translate is on, attaches a real AI translation (my messages zh->vi, the contact's vi->zh).",
+    description: "Stores the sender’s original immediately; verified friends receive their own copy in the same database transaction.",
     request: z.object({
       conversation_id: z.number().int().positive(),
       sender: z.enum(["me", "them"]),
       text: z.string().trim().min(1).max(1000),
-      // 发送前翻译预览： the user previewed (and could check) this
-      // exact translation before sending, so it is stored as-is
-      // instead of re-translating behind their back.
+      source_lang: lang.optional(),
+      client_message_id: z.string().trim().min(1).max(128).optional(),
       translation_override: z.string().trim().max(1000).optional(),
     }),
-    response: z.object({ message: messageOut }),
-    privileged: [
-      privileged.translationConfig,
-      privileged.geminiTranslate,
-      privileged.glmTranslate,
-      privileged.livekitEnvCreds,
-    ],
+    response: z.object({ message: messageOut, delivered: z.boolean() }),
     async handler(ctx, args) {
+      if (args.sender !== "me") throw new Error("不能代替对方发送消息");
+      const owner = await requireSessionAccount(ctx);
+      const owned = await requireOwnedConversation(ctx, args.conversation_id);
       const db = ctx.db<typeof schema>();
-      const settings = await readSettings(ctx);
-      const srcLang = args.sender === "me" ? "zh" : "vi";
-      let translation = "";
-      if (args.translation_override) {
-        translation = args.translation_override;
-      } else if (
-        settings.auto_translate &&
-        settings.no_translate_lang !== srcLang
-      ) {
-        translation =
-          args.sender === "me"
-            ? await aiTranslate(ctx, args.text, "zh", "vi")
-            : await aiTranslate(ctx, args.text, "vi", "zh");
-      }
-      const [row] = await db
-        .insert(schema.messages)
-        .values({
-          conversationId: args.conversation_id,
-          sender: args.sender,
-          original: args.text,
-          translation,
-        })
-        .returning();
-      if (!row) throw new Error("sendMessage: insert returned no rows");
-      ctx.invalidateQueries();
-      return {
+      const key = args.client_message_id ?? randomHex(16);
+      const clientId = `out:${key}`;
+      const sourceLang = args.source_lang ?? "zh";
+      const translation = args.translation_override ?? "";
+      const messageResponse = (message: typeof schema.messages.$inferSelect, delivered: boolean) => ({
         message: {
-          id: row.id,
-          conversation_id: row.conversationId,
-          sender: row.sender,
-          original: row.original,
-          translation: row.translation,
-          corrected: row.corrected === 1,
-          created_at: row.createdAt.toISOString(),
+          id: message.id, conversation_id: message.conversationId, sender: message.sender,
+          original: message.original, translation: message.translation,
+          source_lang: message.sourceLang ?? undefined, delivered: message.delivered ?? delivered,
+          read_at: message.peerReadAt?.toISOString(),
+          corrected: message.corrected === 1, created_at: message.createdAt.toISOString(),
         },
+        delivered,
+      });
+      if (args.client_message_id) {
+        const [previous] = await db.select().from(schema.messages)
+          .where(and(eq(schema.messages.conversationId, args.conversation_id),
+            eq(schema.messages.clientId, clientId))).limit(1);
+        if (previous) {
+          if (previous.original !== args.text || previous.sourceLang !== sourceLang) {
+            throw new Error("重试编号冲突，请重新发送");
+          }
+          return messageResponse(previous, previous.delivered === true);
+        }
+      }
+      let peerConversationId: number | null = null;
+      if (owned.contact.yueliaoId) {
+        const [peerContact] = await db.select({ id: schema.contacts.id })
+          .from(schema.accounts)
+          .innerJoin(schema.contacts, and(
+            eq(schema.contacts.ownerAccountId, schema.accounts.id),
+            eq(schema.contacts.yueliaoId, owner.yueliaoId ?? ""),
+          ))
+          .where(and(eq(schema.accounts.yueliaoId, owned.contact.yueliaoId),
+            sql`${schema.accounts.id} <> ${owner.id}`)).limit(1);
+        if (!peerContact) throw new Error("当前无法向此联系人投递，请重新确认好友关系");
+        peerConversationId = await getOrCreateOwnedConversationId(db, peerContact.id);
+      }
+      const value = {
+        conversationId: args.conversation_id,
+        sender: "me" as const,
+        original: args.text,
+        translation,
+        sourceLang,
+        clientId,
+        delivered: peerConversationId !== null,
       };
+      const outgoing = db.insert(schema.messages).values(value).onConflictDoNothing({
+        target: [schema.messages.conversationId, schema.messages.clientId],
+      }).returning();
+      const peerValue = peerConversationId === null ? null : db.insert(schema.messages).values({
+        ...value, conversationId: peerConversationId, sender: "them", delivered: null,
+        clientId: `in:${owner.id}:${args.conversation_id}:${key}`,
+      }).onConflictDoNothing({ target: [schema.messages.conversationId, schema.messages.clientId] });
+      const fresh = peerValue ? (await db.batch([outgoing, peerValue]))[0] : await outgoing;
+      const [message] = fresh.length ? fresh : await db.select().from(schema.messages)
+        .where(and(eq(schema.messages.conversationId, args.conversation_id),
+          eq(schema.messages.clientId, clientId))).limit(1);
+      if (!message) throw new Error("消息保存失败，请重试");
+      ctx.invalidateQueries();
+      if (message.original !== args.text || message.sourceLang !== sourceLang) {
+        throw new Error("重试编号冲突，请重新发送");
+      }
+      return messageResponse(message, peerConversationId !== null);
     },
   }),
 
@@ -1590,15 +1459,9 @@ export const Actions = {
     ],
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const [msg] = await db
-        .select()
-        .from(schema.messages)
-        .where(eq(schema.messages.id, args.message_id));
-      if (!msg) throw new Error("消息不存在");
-      const translation =
-        msg.sender === "me"
-          ? await aiTranslate(ctx, msg.original, "zh", "vi")
-          : await aiTranslate(ctx, msg.original, "vi", "zh");
+      const msg = await requireOwnedMessage(ctx, args.message_id);
+      const from = msg.sourceLang ?? (msg.sender === "me" ? "zh" : "vi");
+      const translation = await aiTranslate(ctx, msg.original, from, from === "zh" ? "vi" : "zh");
       await db
         .update(schema.messages)
         .set({ translation })
@@ -1617,6 +1480,7 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      await requireOwnedMessage(ctx, args.message_id);
       const db = ctx.db<typeof schema>();
       await db
         .update(schema.messages)
@@ -1632,13 +1496,12 @@ export const Actions = {
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      await requireOwnedConversation(ctx, args.id);
       const db = ctx.db<typeof schema>();
-      await db
-        .delete(schema.messages)
-        .where(eq(schema.messages.conversationId, args.id));
-      await db
-        .delete(schema.conversations)
-        .where(eq(schema.conversations.id, args.id));
+      await db.batch([
+        db.delete(schema.messages).where(eq(schema.messages.conversationId, args.id)),
+        db.delete(schema.conversations).where(eq(schema.conversations.id, args.id)),
+      ]);
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1665,10 +1528,12 @@ export const Actions = {
       ),
     }),
     async handler(ctx) {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
         .from(schema.calls)
+        .where(eq(schema.calls.ownerAccountId, owner.id))
         .orderBy(desc(schema.calls.id))
         .limit(200);
       return {
@@ -1702,10 +1567,13 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
+      if (args.contact_id !== null) await requireOwnedContact(ctx, args.contact_id);
       const [row] = await db
         .insert(schema.calls)
         .values({
+          ownerAccountId: owner.id,
           contactId: args.contact_id,
           contactName: args.contact_name,
           kind: args.kind,
@@ -1725,8 +1593,9 @@ export const Actions = {
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
-      await db.delete(schema.calls).where(eq(schema.calls.id, args.id));
+      await db.delete(schema.calls).where(and(eq(schema.calls.id, args.id), eq(schema.calls.ownerAccountId, owner.id)));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1737,166 +1606,168 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx): Promise<z.infer<typeof okResponse>> => {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
-      await db.delete(schema.calls);
+      await db.delete(schema.calls).where(eq(schema.calls.ownerAccountId, owner.id));
       ctx.invalidateQueries();
       return { ok: true };
     },
   }),
 
   // ---------- Call signalling (in-app incoming calls) ----------
-  // The caller writes a ringing signal when the call screen opens;
-  // an open app polls for it and shows the full-screen incoming
-  // screen; answering flips it to accepted and both sides join the
-  // same deterministic LiveKit room. Reaching a closed app needs a
-  // push service on a server — not connected, and the UI says so.
   signalCall: defineAction({
-    description:
-      "Creates a ringing call signal for an outgoing call so an open callee app can show the incoming-call screen.",
+    description: "Rings the specific signed-in friend, if real audio/video is configured.",
     request: z.object({
       contact_id: z.number().int().positive().nullable(),
       contact_name: z.string().max(40),
       kind: z.enum(["video", "voice"]),
-      // The caller's device session: stamps the signal with the
-      // calling account so the incoming poller can keep the ring
-      // away from every device signed in as the caller.
-      session_token: z.string().trim().max(128).optional(),
+      ...signalSession,
     }),
     response: z.object({ id: z.number() }),
+    privileged: [privileged.livekitEnvCreds],
     async handler(ctx, args) {
+      const caller = await requireSessionAccount(ctx, args.session_token);
+      const creds = await readLiveKitCreds(ctx);
+      if (!/^wss:\/\//i.test(creds.wsUrl) || !creds.apiKey || !creds.apiSecret) {
+        throw new Error("通话服务未就绪，暂时无法拨打");
+      }
+      if (args.contact_id == null) throw new Error("请先通过越聊号添加好友");
       const db = ctx.db<typeof schema>();
-      const caller = await resolveSessionAccount(ctx, args.session_token);
-      const [row] = await db
-        .insert(schema.callSignals)
-        .values({
-          contactId: args.contact_id,
-          contactName: args.contact_name,
-          kind: args.kind,
-          status: "ringing",
-          fromAccountId: caller?.id ?? null,
-        })
-        .returning({ id: schema.callSignals.id });
-      if (!row) throw new Error("signalCall: insert returned no rows");
+      const [contact] = await db.select().from(schema.contacts)
+        .where(and(eq(schema.contacts.id, args.contact_id), eq(schema.contacts.ownerAccountId, caller.id))).limit(1);
+      if (!contact) throw new Error("好友账号不可用");
+      if (!contact.yueliaoId || !caller.yueliaoId) throw new Error("请先通过越聊号添加好友");
+      const [callee] = await db.select({ id: schema.accounts.id }).from(schema.accounts)
+        .where(eq(schema.accounts.yueliaoId, contact.yueliaoId)).limit(1);
+      if (!callee || callee.id === caller.id) throw new Error("好友账号不可用");
+      const [reciprocal] = await db.select({ id: schema.contacts.id, name: schema.contacts.name }).from(schema.contacts)
+        .where(and(eq(schema.contacts.ownerAccountId, callee.id), eq(schema.contacts.yueliaoId, caller.yueliaoId))).limit(1);
+      if (!reciprocal) throw new Error("请先通过越聊号添加好友");
+      const [row] = await db.insert(schema.callSignals).values({
+        contactId: reciprocal.id,
+        contactName: reciprocal.name,
+        fromAccountId: caller.id,
+        calleeAccountId: callee.id,
+        kind: args.kind,
+        status: "ringing",
+      }).returning({ id: schema.callSignals.id });
+      if (!row) throw new Error("暂时无法拨打，请稍后重试");
       return { id: row.id };
     },
   }),
 
   pollIncomingCall: defineAction({
-    description:
-      "Returns the freshest still-ringing incoming call signal (60s ring window), lazily marking stale ringing signals as missed; null when nobody is calling. The poller must present a valid device session token — a token-less (signed-out) poller is always told nobody is calling, so a ring can never surface on a device that is not signed in. A signal stamped with the polling device's own account (from_account_id) is never returned to it — your own outgoing call cannot ring your own phone, even in a fresh session.",
-    request: z.object({
-      session_token: z.string().trim().max(128).optional(),
-    }),
+    description: "Returns the signed-in account's newest incoming in-app call.",
+    request: z.object(signalSession),
     response: z.object({
-      call: z
-        .object({
-          id: z.number(),
-          contact_id: z.number().nullable(),
-          contact_name: z.string(),
-          kind: z.enum(["video", "voice"]),
-          created_at: z.string(),
-        })
-        .nullable(),
+      call: z.object({
+        id: z.number(),
+        contact_id: z.number().nullable(),
+        contact_name: z.string(),
+        kind: z.enum(["video", "voice"]),
+        created_at: z.string(),
+      }).nullable(),
     }),
     async handler(ctx, args) {
+      const actor = await resolveSessionAccount(ctx, args.session_token);
+      if (!actor) return { call: null };
       const db = ctx.db<typeof schema>();
-      const me = await resolveSessionAccount(ctx, args.session_token);
-      // Signed out (no token, or one that no longer resolves):
-      // nobody is calling THIS device. Without this gate a
-      // token-less poller would be handed other accounts' rings.
-      if (!me) return { call: null };
-      const rows = await db
-        .select()
-        .from(schema.callSignals)
-        .where(eq(schema.callSignals.status, "ringing"))
-        .orderBy(desc(schema.callSignals.id))
-        .limit(5);
-      const now = Date.now();
-      for (const r of rows) {
-        // My own outgoing call, ringing for someone else: never
-        // raise my own incoming screen for it.
-        if (r.fromAccountId === me.id) continue;
-        if (now - r.createdAt.getTime() > 60_000) {
-          await db
-            .update(schema.callSignals)
-            .set({ status: "missed", updatedAt: new Date() })
-            .where(eq(schema.callSignals.id, r.id));
-          continue;
-        }
-        return {
-          call: {
-            id: r.id,
-            contact_id: r.contactId,
-            contact_name: r.contactName,
-            kind: r.kind,
-            created_at: r.createdAt.toISOString(),
-          },
-        };
-      }
-      return { call: null };
+      const [row] = await db.select().from(schema.callSignals)
+        .where(and(eq(schema.callSignals.calleeAccountId, actor.id),
+          eq(schema.callSignals.status, "ringing"),
+          gte(schema.callSignals.createdAt, new Date(Date.now() - RING_WINDOW_MS))))
+        .orderBy(desc(schema.callSignals.id)).limit(1);
+      return { call: row ? {
+        id: row.id,
+        contact_id: row.contactId,
+        contact_name: row.contactName,
+        kind: row.kind,
+        created_at: row.createdAt.toISOString(),
+      } : null };
     },
   }),
 
   respondCall: defineAction({
-    description:
-      "Answers a ringing call signal from the incoming-call screen: accepted joins the same room, declined tells the caller the call was refused.",
-    request: z.object({
-      id: z.number().int().positive(),
-      response: z.enum(["accepted", "declined"]),
-    }),
+    description: "Only the intended callee can accept or decline a current ringing call.",
+    request: z.object({ ...signalIdArgs, response: z.enum(["accepted", "declined"]), answer_key: z.string().uuid().optional() }),
     response: z.object({ ok: z.literal(true) }),
-    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const actor = await requireSessionAccount(ctx, args.session_token);
       const db = ctx.db<typeof schema>();
-      await db
-        .update(schema.callSignals)
-        .set({ status: args.response, updatedAt: new Date() })
-        .where(
-          and(
-            eq(schema.callSignals.id, args.id),
-            eq(schema.callSignals.status, "ringing"),
-          ),
-        );
+      const [changed] = await db.update(schema.callSignals)
+        .set({ status: args.response, updatedAt: new Date(), acceptedAt: args.response === "accepted" ? new Date() : null,
+          answerKey: args.response === "accepted" ? args.answer_key : null })
+        .where(and(eq(schema.callSignals.id, args.id),
+          eq(schema.callSignals.calleeAccountId, actor.id),
+          eq(schema.callSignals.status, "ringing"),
+          gte(schema.callSignals.createdAt, new Date(Date.now() - RING_WINDOW_MS))))
+        .returning({ id: schema.callSignals.id });
+      if (!changed) {
+        const current = await readParticipantSignal(ctx, args.id, actor.id);
+        const matched = current?.calleeAccountId === actor.id &&
+          ((args.response === "declined" && current.status === "declined")
+            || (args.response === "accepted" && args.answer_key && current.answerKey === args.answer_key
+              && (current.status === "accepted" || current.status === "active")));
+        if (!matched) throw new Error("来电已结束或已在其他设备接听");
+      }
       return { ok: true };
     },
   }),
 
   cancelSignal: defineAction({
-    description:
-      "Cancels a still-ringing outgoing call signal when the caller hangs up before pickup, so the callee's incoming screen dismisses.",
-    request: z.object({ id: z.number().int().positive() }),
+    description: "Idempotently cancels the caller's ringing call or ends an accepted call from either participant.",
+    request: z.object(signalIdArgs),
     response: z.object({ ok: z.literal(true) }),
-    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const actor = await requireSessionAccount(ctx, args.session_token);
+      const signal = await readParticipantSignal(ctx, args.id, actor.id);
+      if (!signal) throw new Error("当前通话不可用");
       const db = ctx.db<typeof schema>();
-      await db
-        .update(schema.callSignals)
-        .set({ status: "cancelled", updatedAt: new Date() })
-        .where(
-          and(
-            eq(schema.callSignals.id, args.id),
-            eq(schema.callSignals.status, "ringing"),
-          ),
-        );
+      // Do not split ringing-cancel from accepted-end into two writes:
+      // the callee may accept at the same instant that the caller hangs up.
+      await db.update(schema.callSignals)
+        .set({
+          status: sql`CASE WHEN ${schema.callSignals.status} IN ('accepted','active') THEN 'ended' ELSE 'cancelled' END`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(schema.callSignals.id, args.id), signalParticipants(actor.id),
+          or(eq(schema.callSignals.status, "accepted"), eq(schema.callSignals.status, "active"),
+            and(eq(schema.callSignals.status, "ringing"), eq(schema.callSignals.fromAccountId, actor.id)))));
       return { ok: true };
     },
   }),
 
   getSignal: defineAction({
-    description:
-      "Returns one call signal's current status (ringing / accepted / declined / cancelled / missed), or null when it does not exist.",
-    request: z.object({ id: z.number().int().positive() }),
-    response: z.object({
-      status: z
-        .enum(["ringing", "accepted", "declined", "cancelled", "missed"])
-        .nullable(),
-    }),
+    description: "Returns call status to its authenticated participants only.",
+    request: z.object(signalIdArgs),
+    response: z.object({ status: callSignalStatus.nullable() }),
     async handler(ctx, args) {
+      const actor = await resolveSessionAccount(ctx, args.session_token);
+      const signal = actor && await readParticipantSignal(ctx, args.id, actor.id);
+      return { status: signal ? signal.status : null };
+    },
+  }),
+
+  markCallReady: defineAction({
+    description: "Records usable media from one participant; both must report readiness before the call is active.",
+    request: z.object(signalIdArgs),
+    response: z.object({ status: callSignalStatus.nullable() }),
+    async handler(ctx, args) {
+      const actor = await requireSessionAccount(ctx, args.session_token);
+      const signal = await readParticipantSignal(ctx, args.id, actor.id);
+      if (!signal) return { status: null };
+      if (signal.status !== "accepted" && signal.status !== "active") return { status: signal.status };
       const db = ctx.db<typeof schema>();
-      const [row] = await db
-        .select({ status: schema.callSignals.status })
-        .from(schema.callSignals)
-        .where(eq(schema.callSignals.id, args.id))
-        .limit(1);
-      return { status: row ? row.status : null };
+      const caller = signal.fromAccountId === actor.id;
+      const peerReady = caller ? schema.callSignals.calleeReady : schema.callSignals.callerReady;
+      const [row] = await db.update(schema.callSignals).set({
+        ...(caller ? { callerReady: 1 } : { calleeReady: 1 }),
+        status: sql`CASE WHEN ${peerReady} = 1 THEN 'active' ELSE 'accepted' END`,
+        updatedAt: new Date(),
+      }).where(and(eq(schema.callSignals.id, args.id), signalParticipants(actor.id),
+        or(eq(schema.callSignals.status, "accepted"), eq(schema.callSignals.status, "active"))))
+        .returning({ status: schema.callSignals.status });
+      return { status: row?.status ?? (await readParticipantSignal(ctx, args.id, actor.id))?.status ?? null };
     },
   }),
 
@@ -1916,9 +1787,11 @@ export const Actions = {
       privileged.glmTranslate,
     ],
     async handler(ctx, args) {
+      const owner = await resolveSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       const translation = await aiTranslate(ctx, args.text, args.from, args.to);
-      await db.insert(schema.translations).values({
+      if (owner) await db.insert(schema.translations).values({
+        ownerAccountId: owner.id,
         sourceText: args.text,
         translatedText: translation,
         fromLang: args.from,
@@ -1946,9 +1819,11 @@ export const Actions = {
     ],
     async handler(ctx, args) {
       const translation = await aiTranslateFast(ctx, args.text, args.from, args.to);
-      if (args.record) {
+      const owner = args.record ? await resolveSessionAccount(ctx) : null;
+      if (owner) {
         const db = ctx.db<typeof schema>();
         await db.insert(schema.translations).values({
+          ownerAccountId: owner.id,
           sourceText: args.text,
           translatedText: translation,
           fromLang: args.from,
@@ -1971,8 +1846,10 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       await db.insert(schema.translations).values({
+        ownerAccountId: owner.id,
         sourceText: args.source_text,
         translatedText: args.translated_text,
         fromLang: args.from,
@@ -1994,10 +1871,12 @@ export const Actions = {
   // key, unique per room. Interim captions are never written here.
   appendCallCaption: defineAction({
     description:
-      "Persists one FINAL call caption under the call's session key with the next per-call sequence number (idempotent by caption uid — a retry or a correction with the same uid updates the stored translation instead of duplicating). Returns the assigned sequence number.",
+      "Persists one FINAL call caption under the call's session key with the next per-call sequence number (idempotent by caption uid — a retry or a correction with the same uid updates the stored translation instead of duplicating). Each accepted correction advances the change sequence.",
     request: z.object({
       room: z.string().trim().min(1).max(80),
       uid: z.string().trim().min(1).max(80),
+      revision: z.number().int().positive().max(1000).default(1),
+      ...signalSession,
       who: z.enum(["me", "them"]),
       speaker_name: z.string().max(40).default(""),
       original: z.string().trim().min(1).max(1000),
@@ -2007,63 +1886,43 @@ export const Actions = {
     }),
     response: z.object({ seq: z.number() }),
     async handler(ctx, args) {
+      const actor = await requireCaptionRoom(ctx, args.room, args.session_token, true);
       const db = ctx.db<typeof schema>();
-      // One statement: the sequence is MAX(seq)+1 for the room,
-      // computed inside the insert itself so two near-simultaneous
-      // appends from the two ends can never take the same number;
-      // the WHERE NOT EXISTS makes a retry with the same uid a
-      // no-op instead of a duplicate row.
+      const now = Date.now();
+      const call = schema.callSignals;
+      const callId = Number(args.room.slice("yueliao-signal-".length));
       await db.run(sql`
-        INSERT INTO call_captions (room, uid, seq, who, speaker_name, original, translation, from_lang, at_sec, created_at)
+        INSERT INTO call_captions (room, uid, seq, who, speaker_name, original, translation, from_lang, at_sec, created_at, author_account_id, revision)
         SELECT ${args.room}, ${args.uid},
           COALESCE((SELECT MAX(seq) FROM call_captions WHERE room = ${args.room}), 0) + 1,
-          ${args.who}, ${args.speaker_name}, ${args.original}, ${args.translation}, ${args.from}, ${args.at_sec}, ${Date.now()}
-        WHERE NOT EXISTS (SELECT 1 FROM call_captions WHERE room = ${args.room} AND uid = ${args.uid})
+          'me', ${actor.profileName || "越聊用户"}, ${args.original}, ${args.translation}, ${args.from}, ${args.at_sec}, ${now}, ${actor.id}, ${args.revision}
+        WHERE EXISTS (SELECT 1 FROM ${call} WHERE ${call.id} = ${callId} AND ${call.status} = 'active')
+        ON CONFLICT(room, uid) DO UPDATE SET
+          translation = excluded.translation, seq = excluded.seq, revision = excluded.revision
+        WHERE call_captions.author_account_id = excluded.author_account_id AND call_captions.revision < excluded.revision
       `);
-      const [row] = await db
-        .select({
-          seq: schema.callCaptions.seq,
-          translation: schema.callCaptions.translation,
-        })
-        .from(schema.callCaptions)
-        .where(
-          and(
-            eq(schema.callCaptions.room, args.room),
-            eq(schema.callCaptions.uid, args.uid),
-          ),
-        )
-        .limit(1);
-      if (!row) throw new Error("appendCallCaption: row missing after insert");
-      // Same uid, different translation = the speaker corrected
-      // this caption: the stored record follows the correction, so
-      // a peer who catches up later still gets the corrected text.
-      if (row.translation !== args.translation) {
-        await db
-          .update(schema.callCaptions)
-          .set({ translation: args.translation })
-          .where(
-            and(
-              eq(schema.callCaptions.room, args.room),
-              eq(schema.callCaptions.uid, args.uid),
-            ),
-          );
-      }
+      const [row] = await db.select({ seq: schema.callCaptions.seq }).from(schema.callCaptions)
+        .where(and(eq(schema.callCaptions.room, args.room), eq(schema.callCaptions.uid, args.uid),
+          eq(schema.callCaptions.authorAccountId, actor.id))).limit(1);
+      if (!row) throw new Error("当前通话字幕不可用");
       return { seq: row.seq };
     },
   }),
 
   listCallCaptions: defineAction({
     description:
-      "Returns one call's persisted final captions with sequence numbers greater than after_seq, in sequence order — the catch-up read behind the caption sync poll (reconnect backfill and data-channel fallback). Rows are author-relative: the speaker's own captions read who='me' in their record.",
+      "Returns one call's persisted final captions with sequence numbers greater than after_seq, in sequence order — the catch-up read behind the caption sync poll (reconnect backfill and data-channel fallback). The who flag is relative to the requesting participant.",
     request: z.object({
       room: z.string().trim().min(1).max(80),
       after_seq: z.number().int().min(0).default(0),
       limit: z.number().int().positive().max(200).default(100),
+      ...signalSession,
     }),
     response: z.object({
       captions: z.array(
         z.object({
           seq: z.number(),
+          revision: z.number(),
           uid: z.string(),
           who: z.enum(["me", "them"]),
           speaker_name: z.string(),
@@ -2076,6 +1935,7 @@ export const Actions = {
       ),
     }),
     async handler(ctx, args) {
+      const actor = await requireCaptionRoom(ctx, args.room, args.session_token);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -2083,6 +1943,7 @@ export const Actions = {
         .where(
           and(
             eq(schema.callCaptions.room, args.room),
+            sql`${schema.callCaptions.authorAccountId} IS NOT NULL`,
             gt(schema.callCaptions.seq, args.after_seq),
           ),
         )
@@ -2092,7 +1953,8 @@ export const Actions = {
         captions: rows.map((r) => ({
           seq: r.seq,
           uid: r.uid,
-          who: r.who,
+          revision: r.revision,
+          who: r.authorAccountId === actor.id ? "me" as const : "them" as const,
           speaker_name: r.speakerName,
           original: r.original,
           translation: r.translation,
@@ -2152,10 +2014,12 @@ export const Actions = {
       ),
     }),
     async handler(ctx, args) {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
         .from(schema.translations)
+        .where(eq(schema.translations.ownerAccountId, owner.id))
         .orderBy(desc(schema.translations.id))
         .limit(args.limit);
       return {
@@ -2176,8 +2040,9 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx): Promise<z.infer<typeof okResponse>> => {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
-      await db.delete(schema.translations);
+      await db.delete(schema.translations).where(eq(schema.translations.ownerAccountId, owner.id));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -2186,15 +2051,10 @@ export const Actions = {
   // ---------- LiveKit (real calls via LiveKit Cloud) ----------
   livekitToken: defineAction({
     description:
-      "Issues a short-lived LiveKit join token signed server-side with the resolved LiveKit Cloud credentials (settings table first, LIVEKIT_* server environment variables as fallback). Returns configured=false when no credentials resolve; the API secret never leaves the server.",
+      "Issues a short-lived LiveKit join token only after the intended callee accepts. Credentials are server environment only; the API secret never leaves the server.",
     request: z.object({
-      contact_id: z.number().int().positive().nullable().default(null),
-      contact_name: z.string().max(40).default(""),
-      kind: z.enum(["video", "voice"]).default("video"),
-      // The caller's device session: the LiveKit identity and
-      // display name minted into the token are THIS device's
-      // account's, not whichever account signed in last.
-      session_token: z.string().trim().max(128).optional(),
+      signal_id: z.number().int().positive(),
+      ...signalSession,
     }),
     response: z.object({
       configured: z.boolean(),
@@ -2227,16 +2087,17 @@ export const Actions = {
           message: "通话服务未就绪，请联系管理员配置",
         };
       }
-      const settings = await readSettings(ctx, args.session_token);
-      const roomName = args.contact_id
-        ? `yueliao-contact-${args.contact_id}`
-        : "yueliao-general";
-      const suffix = Math.random().toString(36).slice(2, 8);
-      const identity = `${settings.account_id || "yueliao-user"}-${suffix}`;
+      const actor = await requireSessionAccount(ctx, args.session_token);
+      const signal = await readParticipantSignal(ctx, args.signal_id, actor.id);
+      if (!signal || (signal.status !== "accepted" && signal.status !== "active")) {
+        throw new Error("当前通话不可用");
+      }
+      const roomName = activeRoomName(signal.id);
+      const identity = `yueliao-${actor.id}`;
       const at = new AccessToken(creds.apiKey, creds.apiSecret, {
         identity,
-        name: settings.profile_name || "越聊用户",
-        ttl: "2h",
+        name: actor.profileName || "越聊用户",
+        ttl: "5m",
       });
       at.addGrant({
         roomJoin: true,
@@ -2259,7 +2120,7 @@ export const Actions = {
 
   livekitStatus: defineAction({
     description:
-      "Reports whether LiveKit Cloud credentials resolve (settings table first, LIVEKIT_* server environment variables as fallback), without exposing the secret.",
+      "Reports whether LiveKit server environment credentials are complete, without exposing the secret.",
     request: z.object({}),
     response: z.object({
       configured: z.boolean(),
@@ -2283,11 +2144,9 @@ export const Actions = {
     response: sttStatusResponse,
     privileged: [privileged.deepgramStatus, privileged.groqStatus],
     handler: async (ctx): Promise<z.infer<typeof sttStatusResponse>> => {
-      const dgKey = await readDeepgramKey(ctx);
-      const gqKey = await readGroqKey(ctx);
       const [dg, gq] = await Promise.all([
-        ctx.executePrivileged(privileged.deepgramStatus, { api_key: dgKey }),
-        ctx.executePrivileged(privileged.groqStatus, { api_key: gqKey }),
+        ctx.executePrivileged(privileged.deepgramStatus, {}),
+        ctx.executePrivileged(privileged.groqStatus, {}),
       ]);
       const db = ctx.db<typeof schema>();
       const now = new Date();
@@ -2345,7 +2204,7 @@ export const Actions = {
 
   transcribeSpeech: defineAction({
     description:
-      "Transcribes one audio chunk or sample through the server-side STT relay (both keys live server-side only — the settings store first, the server environment as fallback). Channel 'auto' (call captions) routes to Deepgram Nova-3 and fails over automatically to Groq Whisper on any Deepgram failure — and back when Deepgram recovers — logging each switch; an explicit channel ('deepgram'/'groq', used by the accent test) runs that channel only, with no failover and no switch record. Returns configured=false when the serving channel has no key so callers fall back honestly. Every successful transcription writes one usage row under the serving provider, carrying the audio duration that provider itself reported.",
+      "Transcribes one audio chunk or sample through the server-side STT relay (both keys live in the server environment only). Channel 'auto' (call captions) routes to Deepgram Nova-3 and fails over automatically to Groq Whisper on any Deepgram failure — and back when Deepgram recovers — logging each switch; an explicit channel ('deepgram'/'groq', used by the accent test) runs that channel only, with no failover and no switch record. Returns configured=false when the serving channel has no key so callers fall back honestly. Every successful transcription writes one usage row under the serving provider, carrying the audio duration that provider itself reported.",
     request: z.object({
       // Base64 audio: ~2.5s WAV chunks from calls, up to ~60s
       // recorded/uploaded samples from the accent test.
@@ -2359,16 +2218,15 @@ export const Actions = {
     privileged: [
       privileged.deepgramTranscribe,
       privileged.groqTranscribe,
-      privileged.deepgramStatus,
-      privileged.groqStatus,
+      privileged.speechConfig,
     ],
     handler: async (ctx, args): Promise<z.infer<typeof transcribeSpeechResponse>> => {
-      const dgKey = await readDeepgramKey(ctx);
-      const gqKey = await readGroqKey(ctx);
       const payload = {
         audio_base64: args.audio_base64,
         content_type: args.content_type,
         language: args.language,
+        fast: args.purpose === "call",
+        api_key: "",
       };
       type ChanResult = {
         ok: boolean;
@@ -2378,18 +2236,10 @@ export const Actions = {
         confidence: number;
         error: string;
       };
-      const runChannel = async (
-        provider: SttProvider,
-      ): Promise<ChanResult> =>
+      const runChannel = (provider: SttProvider): Promise<ChanResult> =>
         provider === "deepgram"
-          ? await ctx.executePrivileged(privileged.deepgramTranscribe, {
-              ...payload,
-              api_key: dgKey,
-            })
-          : await ctx.executePrivileged(privileged.groqTranscribe, {
-              ...payload,
-              api_key: gqKey,
-            });
+          ? ctx.executePrivileged(privileged.deepgramTranscribe, payload)
+          : ctx.executePrivileged(privileged.groqTranscribe, payload);
       const finish = async (
         provider: SttProvider | "none",
         res: ChanResult,
@@ -2425,11 +2275,10 @@ export const Actions = {
         return finish(args.channel, res, false);
       }
 
-      const [dgStatus, gqStatus] = await Promise.all([
-        ctx.executePrivileged(privileged.deepgramStatus, { api_key: dgKey }),
-        ctx.executePrivileged(privileged.groqStatus, { api_key: gqKey }),
-      ]);
-      if (!dgStatus.configured && !gqStatus.configured) {
+      // Presence is local. Do not run billable/slow provider reachability
+      // checks before each audio chunk; those belong to the status page.
+      const configured = await ctx.executePrivileged(privileged.speechConfig, {});
+      if (!configured.deepgram && !configured.groq) {
         return {
           configured: false,
           ok: false,
@@ -2444,10 +2293,10 @@ export const Actions = {
 
       // Only one channel configured: it serves directly. Using the
       // sole channel is not a failover, so no switch is logged.
-      if (!dgStatus.configured) {
+      if (!configured.deepgram) {
         return finish("groq", await runChannel("groq"), false);
       }
-      if (!gqStatus.configured) {
+      if (!configured.groq) {
         const res = await runChannel("deepgram");
         if (res.ok && sttFailover.active === "groq") {
           // Deepgram is back and Groq is gone: return to primary.
@@ -2462,9 +2311,10 @@ export const Actions = {
       // outage cooldown runs, chunks go straight to Groq; the
       // first chunk after the cooldown retries Deepgram.
       const now = Date.now();
+      let triedGroq: ChanResult | undefined;
       if (sttFailover.active === "groq" && now < sttFailover.retryDeepgramAt) {
-        const res = await runChannel("groq");
-        if (res.ok) return finish("groq", res, false);
+        triedGroq = await runChannel("groq");
+        if (triedGroq.ok) return finish("groq", triedGroq, false);
         // Groq failed too — fall through and try Deepgram now
         // rather than failing the chunk outright.
       }
@@ -2488,7 +2338,7 @@ export const Actions = {
       if (wasActive === "deepgram") {
         await logSttSwitch(ctx, "deepgram", "groq", reason);
       }
-      const gqRes = await runChannel("groq");
+      const gqRes = triedGroq ?? await runChannel("groq");
       if (gqRes.ok) return finish("groq", gqRes, wasActive === "deepgram");
       return finish("groq", {
         ...gqRes,
@@ -2500,7 +2350,7 @@ export const Actions = {
   // ---------- Translation channels (Gemini primary / GLM second) ----------
   getTranslationStatus: defineAction({
     description:
-      "Reports the two zh<->vi translation channels — Gemini (primary; Google AI Studio free tier) and GLM-4-Flash (second; direct Zhipu only): each one's configured state (server env key presence only, keys never leave the server) and live health from a read-only probe, the channel the router would use now ('inference' when no external channel is configured and the platform's built-in engine serves), this month's real per-channel usage in source characters from the usage table — including the built-in engine's own 'inference' rows and an all-channels month total — and recent failover switch records.",
+      "Reports the two zh<->vi translation channels — Gemini (primary; Google AI Studio free tier) and GLM-4-Flash (second; direct Zhipu only): each one's configured state (server env key presence only, keys never leave the server) and health from provider diagnostics, the channel the router would use now ('inference' when no external channel is configured and the platform's built-in engine serves), this month's real per-channel usage in source characters from the usage table — including the built-in engine's own 'inference' rows and an all-channels month total — and recent failover switch records.",
     request: z.object({}),
     response: translationStatusResponse,
     privileged: [privileged.translationChannelsStatus],
@@ -2511,56 +2361,10 @@ export const Actions = {
         privileged.translationChannelsStatus,
         {},
       );
-      const db = ctx.db<typeof schema>();
-      const now = new Date();
-      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-      const rows = await db
-        .select()
-        .from(schema.translationUsage)
-        .where(gte(schema.translationUsage.createdAt, monthStart));
-      let geminiChars = 0;
-      let glmChars = 0;
-      let inferenceChars = 0;
-      let legacyChars = 0;
-      for (const r of rows) {
-        if (r.channel === "gemini") geminiChars += r.chars;
-        else if (r.channel === "glm") glmChars += r.chars;
-        else if (r.channel === "inference") inferenceChars += r.chars;
-        else legacyChars += r.chars;
-      }
-      const switchRows = await db
-        .select()
-        .from(schema.translationSwitches)
-        .orderBy(desc(schema.translationSwitches.id))
-        .limit(5);
-      const configuredOf = (c: TranslateChannel): boolean =>
-        c === "gemini" ? status.gemini_configured : status.glm_configured;
-      // The router's sitting channel only counts when it is
-      // actually configured; otherwise the first configured
-      // channel in order serves, and with none configured the
-      // built-in inference engine does.
-      const active: z.infer<typeof translationStatusResponse>["active_channel"] =
-        configuredOf(translateFailover.active)
-          ? translateFailover.active
-          : (TRANSLATE_CHANNEL_ORDER.find((c) => configuredOf(c)) ??
-            "inference");
       return {
-        gemini_configured: status.gemini_configured,
-        gemini_healthy: status.gemini_healthy,
-        glm_configured: status.glm_configured,
-        glm_route: status.glm_route,
-        glm_healthy: status.glm_healthy,
-        active_channel: active,
-        gemini_month_chars: geminiChars,
-        glm_month_chars: glmChars,
-        inference_month_chars: inferenceChars,
-        month_chars: geminiChars + glmChars + inferenceChars + legacyChars,
-        recent_switches: switchRows.map((r) => ({
-          from_channel: r.fromChannel,
-          to_channel: r.toChannel,
-          reason: r.reason,
-          at: r.createdAt.toISOString(),
-        })),
+        ...status,
+        active_channel: translationOrder(status)[0] ?? "inference",
+        ...(await translationRollup(ctx)),
       };
     },
   }),
@@ -2568,7 +2372,7 @@ export const Actions = {
   // ---------- Unified service status (voice chain task 10) ----------
   getServiceStatus: defineAction({
     description:
-      "Unified failover overview (voice chain task 10): in ONE response, every channel of the realtime voice chain — STT (Deepgram primary / Groq Whisper backup) and text translation (Gemini primary / GLM-4-Flash second / built-in inference fallback) — plus the TTS note: translated voice is synthesized on each device by the system speech engine (browser speechSynthesis), so it reports mode='system' with nothing to configure, probe or count. Each server channel reports configured (server-side key presence only; keys never leave the server) and healthy (the same read-only probes the per-area status actions use), the channel each router would use right now, the most recent failover switches, and this month's real usage summed from the usage tables — STT in provider-reported audio seconds plus call counts per channel, translation in characters per channel. Nothing is estimated or hard-coded: unconfigured channels report configured=false and zero usage.",
+      "Unified failover overview (voice chain task 10): in ONE response, every channel of the realtime voice chain — STT (Deepgram primary / Groq Whisper backup) and text translation (Gemini primary / GLM-4-Flash second / built-in inference fallback) — plus the TTS note: translated voice is synthesized on each device by the system speech engine (browser speechSynthesis), so it reports mode='system' with nothing to configure, probe or count. Each server channel reports configured (server-side key presence only; keys never leave the server) and healthy (the same diagnostics the per-area status actions use), the channel each router would use right now, the most recent failover switches, and this month's real usage summed from the usage tables — STT in provider-reported audio seconds plus call counts per channel, translation in characters per channel. Nothing is estimated or hard-coded: unconfigured channels report configured=false and zero usage.",
     request: z.object({}),
     response: serviceStatusResponse,
     privileged: [
@@ -2577,13 +2381,11 @@ export const Actions = {
       privileged.translationChannelsStatus,
     ],
     handler: async (ctx): Promise<z.infer<typeof serviceStatusResponse>> => {
-      const dgKey = await readDeepgramKey(ctx);
-      const gqKey = await readGroqKey(ctx);
       // The same read-only probes the per-area status actions
       // run — the Groq probe serves the STT backup channel.
       const [dg, gq, trStatus] = await Promise.all([
-        ctx.executePrivileged(privileged.deepgramStatus, { api_key: dgKey }),
-        ctx.executePrivileged(privileged.groqStatus, { api_key: gqKey }),
+        ctx.executePrivileged(privileged.deepgramStatus, {}),
+        ctx.executePrivileged(privileged.groqStatus, {}),
         ctx.executePrivileged(privileged.translationChannelsStatus, {}),
       ]);
       const db = ctx.db<typeof schema>();
@@ -2628,34 +2430,7 @@ export const Actions = {
               ? "groq"
               : "none";
 
-      // ---- Translation usage: characters per channel ----
-      const trRows = await db
-        .select()
-        .from(schema.translationUsage)
-        .where(gte(schema.translationUsage.createdAt, monthStart));
-      let geminiChars = 0;
-      let glmChars = 0;
-      let inferenceChars = 0;
-      let legacyChars = 0;
-      for (const r of trRows) {
-        if (r.channel === "gemini") geminiChars += r.chars;
-        else if (r.channel === "glm") glmChars += r.chars;
-        else if (r.channel === "inference") inferenceChars += r.chars;
-        else legacyChars += r.chars;
-      }
-      const trSwitchRows = await db
-        .select()
-        .from(schema.translationSwitches)
-        .orderBy(desc(schema.translationSwitches.id))
-        .limit(5);
-      const trConfiguredOf = (c: TranslateChannel): boolean =>
-        c === "gemini" ? trStatus.gemini_configured : trStatus.glm_configured;
-      // Same active-channel rule as getTranslationStatus.
-      const trActive: z.infer<typeof serviceStatusResponse>["translation"]["active_channel"] =
-        trConfiguredOf(translateFailover.active)
-          ? translateFailover.active
-          : (TRANSLATE_CHANNEL_ORDER.find((c) => trConfiguredOf(c)) ??
-            "inference");
+      const trRollup = await translationRollup(ctx);
 
       const round1 = (n: number) => Math.round(n * 10) / 10;
       return {
@@ -2679,22 +2454,9 @@ export const Actions = {
           })),
         },
         translation: {
-          gemini_configured: trStatus.gemini_configured,
-          gemini_healthy: trStatus.gemini_healthy,
-          glm_configured: trStatus.glm_configured,
-          glm_route: trStatus.glm_route,
-          glm_healthy: trStatus.glm_healthy,
-          active_channel: trActive,
-          gemini_month_chars: geminiChars,
-          glm_month_chars: glmChars,
-          inference_month_chars: inferenceChars,
-          month_chars: geminiChars + glmChars + inferenceChars + legacyChars,
-          recent_switches: trSwitchRows.map((r) => ({
-            from_channel: r.fromChannel,
-            to_channel: r.toChannel,
-            reason: r.reason,
-            at: r.createdAt.toISOString(),
-          })),
+          ...trStatus,
+          active_channel: translationOrder(trStatus)[0] ?? "inference",
+          ...trRollup,
         },
         // TTS is the device's own system speech synthesis —
         // local, free, unconfigured by design; nothing counted.
@@ -2719,10 +2481,12 @@ export const Actions = {
       ),
     }),
     async handler(ctx) {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
         .from(schema.glossary)
+        .where(eq(schema.glossary.ownerAccountId, owner.id))
         .orderBy(asc(schema.glossary.id));
       return {
         terms: [
@@ -2747,11 +2511,12 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       const [existing] = await db
         .select({ id: schema.glossary.id })
         .from(schema.glossary)
-        .where(eq(schema.glossary.zh, args.zh))
+        .where(and(eq(schema.glossary.zh, args.zh), eq(schema.glossary.ownerAccountId, owner.id)))
         .limit(1);
       if (existing) {
         await db
@@ -2763,7 +2528,7 @@ export const Actions = {
       }
       const [row] = await db
         .insert(schema.glossary)
-        .values({ zh: args.zh, vi: args.vi })
+        .values({ ownerAccountId: owner.id, zh: args.zh, vi: args.vi })
         .returning({ id: schema.glossary.id });
       if (!row) throw new Error("addGlossaryTerm: insert returned no rows");
       ctx.invalidateQueries();
@@ -2776,8 +2541,9 @@ export const Actions = {
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
-      await db.delete(schema.glossary).where(eq(schema.glossary.id, args.id));
+      await db.delete(schema.glossary).where(and(eq(schema.glossary.id, args.id), eq(schema.glossary.ownerAccountId, owner.id)));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -2814,6 +2580,8 @@ export const Actions = {
       privileged.glmTranslate,
     ],
     async handler(ctx, args) {
+      await requireSessionAccount(ctx);
+      if (args.contact_id) await requireOwnedContact(ctx, args.contact_id);
       const usable = args.captions.filter(
         (c) => c.original.trim() && c.translation.trim(),
       );
@@ -3008,18 +2776,22 @@ export const Actions = {
     response: z.object({ settings: settingsOut }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      // Device-session mode: the token decides whose profile this
-      // edit touches and whose logout this is. A PROFILE edit
-      // whose session does not resolve — stale token, or no token
-      // at all — must not silently land in the shared profile
-      // keys (where it would surface as another device's name):
-      // that edit is refused. Preference-only writes (language,
-      // theme…) carry no account identity and proceed as before,
-      // so a stale token can never wedge the signed-out welcome
-      // page's own settings.
+      if ([args.livekit_ws_url, args.livekit_api_key, args.livekit_api_secret,
+          args.deepgram_api_key, args.groq_api_key].some((field) => field !== undefined)) {
+        throw new Error("服务配置仅由服务器管理员修改");
+      }
+      if (args.logged_out === true) {
+        const token = requestSessionToken(ctx, args.session_token);
+        if (token) await deleteDeviceSession(ctx, token);
+        return { settings: await readSettings(ctx) };
+      }
       const tokenAccount = await resolveSessionAccount(ctx, args.session_token);
-      if (!tokenAccount && args.profile_name !== undefined) {
-        throw new Error("登录已失效，请重新登录");
+      if (!tokenAccount) {
+        if (Object.keys(args).every((key) => key === "ui_language" || key === "session_token")) {
+          // Signed-out language is local to the browser.
+          return { settings: await readSettings(ctx) };
+        }
+        throw new Error("请先登录");
       }
       // A bound account's email is the login credential: it may
       // only change through the verified change-email flow in
@@ -3080,51 +2852,9 @@ export const Actions = {
         writes.push({ key: "default_to", value: args.default_to });
       if (args.no_translate_lang !== undefined)
         writes.push({ key: "no_translate_lang", value: args.no_translate_lang });
-      if (args.logged_out !== undefined) {
-        if (args.session_token && tokenAccount) {
-          // Per-device logout: end ONLY this device's session.
-          // The shared logged_out flag flips only when the global
-          // session is this same account — another phone signed
-          // in as a different account stays signed in.
-          if (args.logged_out) {
-            await deleteDeviceSession(ctx, args.session_token);
-            const rows = await db.select().from(schema.settings);
-            const map = new Map(rows.map((r) => [r.key, r.value]));
-            if (map.get("session_account_id") === String(tokenAccount.id)) {
-              writes.push({ key: "logged_out", value: "1" });
-            }
-          }
-        } else {
-          writes.push({ key: "logged_out", value: args.logged_out ? "1" : "0" });
-        }
-      }
-      if (args.livekit_ws_url !== undefined)
-        writes.push({ key: "livekit_ws_url", value: args.livekit_ws_url });
-      if (args.livekit_api_key !== undefined)
-        writes.push({ key: "livekit_api_key", value: args.livekit_api_key });
-      if (args.livekit_api_secret !== undefined)
-        writes.push({ key: "livekit_api_secret", value: args.livekit_api_secret });
-      if (args.deepgram_api_key !== undefined)
-        writes.push({ key: "deepgram_api_key", value: args.deepgram_api_key });
-      if (args.groq_api_key !== undefined)
-        writes.push({ key: "groq_api_key", value: args.groq_api_key });
-      for (const w of writes) {
-        await db
-          .insert(schema.settings)
-          .values(w)
-          .onConflictDoUpdate({
-            target: schema.settings.key,
-            set: { value: w.value },
-          });
-      }
-      // In device-session mode a profile-name edit belongs to the
-      // account itself, so it follows the account to every device
-      // signed in as it — and never leaks into another account's
-      // profile through the shared settings key.
-      if (args.profile_name !== undefined && tokenAccount) {
-        await db
-          .update(schema.accounts)
-          .set({ profileName: args.profile_name })
+      await setAccountSettings(ctx, tokenAccount.id, writes.filter((w) => w.key !== "profile_name"));
+      if (args.profile_name !== undefined) {
+        await db.update(schema.accounts).set({ profileName: args.profile_name })
           .where(eq(schema.accounts.id, tokenAccount.id));
       }
       ctx.invalidateQueries();
@@ -3134,22 +2864,12 @@ export const Actions = {
 
   clearAllData: defineAction({
     description:
-      "Deletes all contacts, conversations, messages, call logs, translation history and feedback.",
+      "Deletes only data owned by the authenticated account.",
     request: z.object({}),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx): Promise<z.infer<typeof okResponse>> => {
-      const db = ctx.db<typeof schema>();
-      await db.delete(schema.messages);
-      await db.delete(schema.conversations);
-      await db.delete(schema.calls);
-      await db.delete(schema.translations);
-      await db.delete(schema.feedback);
-      await db.delete(schema.sttUsage);
-      await db.delete(schema.sttSwitches);
-      await db.delete(schema.translationUsage);
-      await db.delete(schema.translationSwitches);
-      await db.delete(schema.ttsUsage);
-      await db.delete(schema.contacts);
+      const owner = await requireSessionAccount(ctx);
+      await ctx.db<typeof schema>().batch(ownedDeletionStatements(ctx, owner.id));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -3165,10 +2885,11 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .insert(schema.feedback)
-        .values({ content: args.content, contact: args.contact })
+        .values({ ownerAccountId: owner.id, content: args.content, contact: args.contact })
         .returning({ id: schema.feedback.id });
       if (!row) throw new Error("submitFeedback: insert returned no rows");
       ctx.invalidateQueries();
@@ -3190,10 +2911,12 @@ export const Actions = {
       ),
     }),
     async handler(ctx) {
+      const owner = await requireSessionAccount(ctx);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
         .from(schema.feedback)
+        .where(eq(schema.feedback.ownerAccountId, owner.id))
         .orderBy(desc(schema.feedback.id))
         .limit(50);
       return {
@@ -3429,10 +3152,15 @@ export const Actions = {
         throw new Error("当前密码不正确");
       }
       const db = ctx.db<typeof schema>();
-      await db
-        .update(schema.accounts)
-        .set({ passwordHash: await hashPassword(args.new_password) })
-        .where(eq(schema.accounts.email, current));
+      const token = requestSessionToken(ctx, args.session_token);
+      if (!token) throw new Error("请先登录");
+      const tokenHash = await hashSessionToken(token);
+      await db.batch([
+        db.update(schema.accounts).set({ passwordHash: await hashPassword(args.new_password) })
+          .where(eq(schema.accounts.id, account.id)),
+        db.delete(schema.accountSessions).where(and(eq(schema.accountSessions.accountId, account.id),
+          sql`${schema.accountSessions.tokenHash} <> ${tokenHash}`)),
+      ]);
       return { settings: await readSettings(ctx, args.session_token) };
     },
   }),
@@ -3580,7 +3308,7 @@ export const Actions = {
 
   deleteAccount: defineAction({
     description:
-      "Permanently deletes the signed-in account (email or Telegram provider alike) together with its related data: the account row, its device sessions, its outstanding email codes, and the friend-pair contact rows that carry its YueLiao ID. The session is closed; local chats and call logs on this device are not account data and stay, exactly as after a logout. The account is resolved from the caller's device token when one is presented, so one phone can never delete another phone's account.",
+      "Permanently deletes the authenticated account, its owned records, and its sessions. Other accounts’ data is preserved.",
     request: z.object({
       session_token: z.string().trim().max(128).optional(),
     }),
@@ -3589,58 +3317,14 @@ export const Actions = {
     async handler(ctx, args) {
       const account = await requireSessionAccount(ctx, args.session_token);
       const db = ctx.db<typeof schema>();
-      const myId = account.yueliaoId;
-      const statements: BatchItem<"sqlite">[] = [];
+      const statements = ownedDeletionStatements(ctx, account.id);
       statements.push(
-        db
-          .delete(schema.accountSessions)
-          .where(eq(schema.accountSessions.accountId, account.id)),
+        db.delete(schema.accountSettings).where(eq(schema.accountSettings.accountId, account.id)),
+        db.delete(schema.accountSessions).where(eq(schema.accountSessions.accountId, account.id)),
       );
-      if (account.email) {
-        statements.push(
-          db
-            .delete(schema.emailCodes)
-            .where(eq(schema.emailCodes.email, account.email)),
-        );
-      }
-      if (myId) {
-        // The friend-pair rows carrying MY ID are the other
-        // accounts' contact entries for me (and any stale local
-        // row keyed by it) — they die with the account.
-        statements.push(
-          db
-            .delete(schema.contacts)
-            .where(eq(schema.contacts.yueliaoId, myId)),
-        );
-      }
-      statements.push(
-        db.delete(schema.accounts).where(eq(schema.accounts.id, account.id)),
-      );
-      const [first, ...rest] = statements;
-      if (first) await db.batch([first, ...rest]);
-      // Close the global session markers only when they belong
-      // to the deleted account. (requireSessionAccount above has
-      // already refused a token-less call, so a token is always
-      // present here.) Another device's account holding the
-      // global marker is not this deletion's business.
-      let closeGlobal = !args.session_token;
-      if (args.session_token) {
-        const rows = await db.select().from(schema.settings);
-        const map = new Map(rows.map((r) => [r.key, r.value]));
-        closeGlobal =
-          map.get("session_account_id") === String(account.id) ||
-          map.get("account_email") === (account.email ?? "");
-      }
-      if (closeGlobal) {
-        await setSettingKeys(ctx, [
-          { key: "session_account_id", value: "" },
-          { key: "account_email", value: "" },
-          { key: "email", value: "" },
-          { key: "telegram_username", value: "" },
-          { key: "profile_picture", value: "" },
-          { key: "logged_out", value: "1" },
-        ]);
-      }
+      if (account.email) statements.push(db.delete(schema.emailCodes).where(eq(schema.emailCodes.email, account.email)));
+      statements.push(db.delete(schema.accounts).where(eq(schema.accounts.id, account.id)));
+      await db.batch(statements);
       ctx.invalidateQueries();
       return { settings: await readSettings(ctx, args.session_token) };
     },

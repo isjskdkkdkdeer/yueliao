@@ -1,6 +1,13 @@
 import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
+export const accountSettings = sqliteTable("account_settings", {
+  accountId: integer("account_id").notNull(),
+  key: text("key").notNull(),
+  value: text("value").notNull(),
+}, (t) => [uniqueIndex("account_settings_owner_key").on(t.accountId, t.key)]);
+
 export const contacts = sqliteTable("contacts", {
+  ownerAccountId: integer("owner_account_id"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull(),
   phone: text("phone").notNull().default(""),
@@ -29,10 +36,14 @@ export const conversations = sqliteTable("conversations", {
 
 export const messages = sqliteTable("messages", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  clientId: text("client_id"),
+  delivered: integer("delivered", { mode: "boolean" }),
+  peerReadAt: integer("peer_read_at", { mode: "timestamp_ms" }),
+  sourceLang: text("source_lang", { enum: ["zh", "vi"] }),
   conversationId: integer("conversation_id")
     .notNull()
     .references(() => conversations.id),
-  // "me" = the user speaking Chinese; "them" = the contact speaking Vietnamese.
+  // Sender is relative to the authenticated conversation owner.
   sender: text("sender", { enum: ["me", "them"] }).notNull(),
   original: text("original").notNull(),
   // AI translation of `original` (zh->vi for "me", vi->zh for "them").
@@ -47,6 +58,7 @@ export const messages = sqliteTable("messages", {
 });
 
 export const calls = sqliteTable("calls", {
+  ownerAccountId: integer("owner_account_id"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   contactId: integer("contact_id"),
   contactName: text("contact_name").notNull().default(""),
@@ -67,6 +79,7 @@ export const calls = sqliteTable("calls", {
 });
 
 export const translations = sqliteTable("translations", {
+  ownerAccountId: integer("owner_account_id"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   sourceText: text("source_text").notNull(),
   translatedText: text("translated_text").notNull(),
@@ -96,9 +109,15 @@ export const callSignals = sqliteTable("call_signals", {
   // session on the caller's own phone. Null on signals created
   // before this column existed / without a session token.
   fromAccountId: integer("from_account_id"),
+  // Older rows lack a recipient and are never used for new calls.
+  calleeAccountId: integer("callee_account_id"),
+  acceptedAt: integer("accepted_at", { mode: "timestamp_ms" }),
+  answerKey: text("answer_key"),
+  callerReady: integer("caller_ready").notNull().default(0),
+  calleeReady: integer("callee_ready").notNull().default(0),
   kind: text("kind", { enum: ["video", "voice"] }).notNull(),
   status: text("status", {
-    enum: ["ringing", "accepted", "declined", "cancelled", "missed"],
+    enum: ["ringing", "accepted", "active", "declined", "cancelled", "missed", "ended"],
   })
     .notNull()
     .default("ringing"),
@@ -201,6 +220,7 @@ export const emailCodes = sqliteTable("email_codes", {
    Translation prompts include these pairs so they win over the
    model's generic rendering. */
 export const glossary = sqliteTable("glossary", {
+  ownerAccountId: integer("owner_account_id"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   zh: text("zh").notNull(),
   vi: text("vi").notNull(),
@@ -210,6 +230,7 @@ export const glossary = sqliteTable("glossary", {
 });
 
 export const feedback = sqliteTable("feedback", {
+  ownerAccountId: integer("owner_account_id"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   content: text("content").notNull(),
   contact: text("contact").notNull().default(""),
@@ -324,6 +345,8 @@ export const callCaptions = sqliteTable(
     room: text("room").notNull(),
     uid: text("uid").notNull(),
     seq: integer("seq").notNull(),
+    authorAccountId: integer("author_account_id"),
+    revision: integer("revision").notNull().default(1),
     who: text("who", { enum: ["me", "them"] }).notNull(),
     speakerName: text("speaker_name").notNull().default(""),
     original: text("original").notNull(),

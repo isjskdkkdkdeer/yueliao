@@ -4,6 +4,7 @@ import { api } from "./api";
 import { t } from "./i18n";
 import { MIC_AUDIO_CONSTRAINTS } from "./mic";
 import { I, vibrate } from "./ui";
+import { callProbeEndpoint, probeCallService } from "./rtc-probe";
 
 /* Pre-call device self-check (Google Meet's green room / Linphone's
    self-test): camera, microphone, speaker and network are probed
@@ -12,8 +13,8 @@ import { I, vibrate } from "./ui";
    cannot actually verify reads 不可用 / 未测试 — nothing is ever
    pre-ticked as passed. The speaker check is a real test tone the
    user must confirm hearing; the network check times a real fetch
-   to the call server (or LiveKit's public host when the service is
-   not configured yet). */
+   to this deployment’s configured call service. It is advisory,
+   not proof that WebRTC can connect. */
 
 type CheckState = "pending" | "checking" | "pass" | "fail" | "unavailable" | "untested";
 
@@ -59,18 +60,16 @@ export function PreCallCheck({
       : initial;
   });
   const [running, setRunning] = useState(false);
-  const streamRef = useRef<MediaStream | null>(null);
+  const runRef = useRef<AbortController | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
   const setCheck = (id: Check["id"], patch: Partial<Check>) =>
     setChecks((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
 
-  const stopTracks = () => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-  };
-
   const runChecks = async () => {
+    runRef.current?.abort();
+    const run = new AbortController();
+    runRef.current = run;
     setRunning(true);
     const md = navigator.mediaDevices;
     if (!md?.getUserMedia) {
@@ -91,13 +90,14 @@ export function PreCallCheck({
         setCheck("camera", { state: "checking", detail: t("正在请求摄像头…") });
         try {
           const s = await md.getUserMedia({ video: true, audio: false });
-          streamRef.current = s;
           const live = s.getVideoTracks().some((t) => t.readyState === "live");
+          s.getTracks().forEach((track) => track.stop());
+          if (run.signal.aborted) return;
           setCheck("camera", live
             ? { state: "pass", detail: t("已就绪") }
             : { state: "fail", detail: t("摄像头没有画面"), fix: t("检查摄像头是否被其他应用占用") });
-          s.getVideoTracks().forEach((t) => t.stop());
         } catch {
+          if (run.signal.aborted) return;
           setCheck("camera", {
             state: "fail",
             detail: t("不可用：权限被拒或没有摄像头"),
@@ -116,13 +116,14 @@ export function PreCallCheck({
           video: false,
           audio: MIC_AUDIO_CONSTRAINTS,
         });
-        streamRef.current = s;
         const live = s.getAudioTracks().some((t) => t.readyState === "live");
+        s.getTracks().forEach((track) => track.stop());
+        if (run.signal.aborted) return;
         setCheck("mic", live
           ? { state: "pass", detail: t("已就绪") }
           : { state: "fail", detail: t("麦克风没有声音输入"), fix: t("检查麦克风是否被占用或静音") });
-        s.getAudioTracks().forEach((t) => t.stop());
       } catch {
+        if (run.signal.aborted) return;
         setCheck("mic", {
           state: "fail",
           detail: t("不可用：权限被拒或没有麦克风"),
@@ -130,48 +131,54 @@ export function PreCallCheck({
         });
       }
     }
-    // Network: time a real fetch. Target is the configured call
-    // server; before configuration it is LiveKit's public host —
-    // either way the number is a genuine round trip, labelled with
-    // the host actually measured.
     setCheck("network", { state: "checking", detail: t("正在测延迟…") });
+    const infoTimeout = window.setTimeout(() => run.abort(), 6000);
     try {
-      let base = "https://cloud.livekit.io";
-      let hostLabel = "cloud.livekit.io";
-      try {
-        const info = await api.livekitDiagInfo({});
-        if (info.configured && info.ws_url) {
-          base = info.ws_url.replace(/^wss:/i, "https:").replace(/\/+$/, "");
-          hostLabel = info.ws_url.replace(/^wss?:\/\//i, "").replace(/\/.*$/, "");
-        }
-      } catch {
-        /* fall through to the public host */
+      const info = await api.livekitDiagInfo({}, { signal: run.signal });
+      if (run.signal.aborted) return;
+      window.clearTimeout(infoTimeout);
+      const endpoint = info.configured ? callProbeEndpoint(info.ws_url) : null;
+      if (!endpoint) {
+        setCheck("network", {
+          state: "unavailable",
+          detail: t("通话服务未就绪，请联系管理员配置"),
+        });
+        return;
       }
-      const t0 = performance.now();
-      const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), 6000);
-      await fetch(`${base}/settings/regions`, { signal: ctl.signal, cache: "no-store" });
-      clearTimeout(timer);
-      const ms = Math.round(performance.now() - t0);
-      setCheck("network", {
-        state: ms <= 800 ? "pass" : "fail",
-        detail: t("到 {host} 约 {ms} ms", { host: hostLabel, ms }),
-        fix: ms > 800 ? t("延迟偏高：关代理、靠近路由器或切到 4G/5G 再打") : undefined,
-      });
+      const probe = await probeCallService(endpoint, run.signal);
+      if (run.signal.aborted) return;
+      if (probe.kind === "response" && probe.status >= 200 && probe.status < 300) {
+        setCheck("network", {
+          state: probe.ms <= 800 ? "pass" : "untested",
+          detail: t("HTTP 响应约 {ms} ms，实际通话连接未测试", { ms: probe.ms }),
+        });
+      } else {
+        setCheck("network", {
+          state: "untested",
+          detail: probe.kind === "response"
+            ? t("通话服务已响应（HTTP {status}），实际通话连接未测试", { status: probe.status })
+            : t("浏览器未能确认通话服务是否可达，实际通话连接未测试"),
+          fix: t("仍可尝试拨打；检测可能受浏览器跨域规则或网络影响"),
+        });
+      }
     } catch {
-      setCheck("network", {
-        state: "fail",
-        detail: t("请求到不了通话服务器"),
-        fix: t("关闭代理 / VPN，或换 Wi-Fi / 切手机流量后重新检测"),
-      });
+      if (runRef.current === run) {
+        setCheck("network", {
+          state: "untested",
+          detail: t("无法读取通话服务配置，请检查网络后重试"),
+        });
+      }
+    } finally {
+      window.clearTimeout(infoTimeout);
+      if (runRef.current === run) setRunning(false);
     }
-    setRunning(false);
   };
 
   useEffect(() => {
     void runChecks();
     return () => {
-      stopTracks();
+      runRef.current?.abort();
+      runRef.current = null;
       void audioCtxRef.current?.close().catch(() => {});
     };
     // Runs once on open.
@@ -321,7 +328,8 @@ export function PreCallCheck({
             type="button"
             onClick={() => {
               vibrate(8);
-              stopTracks();
+              runRef.current?.abort();
+      runRef.current = null;
               onConfirm();
             }}
             className="btn-gloss lg-press flex-1 rounded-2xl py-3.5 text-base font-semibold"

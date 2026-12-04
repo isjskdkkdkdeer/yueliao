@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "./fields.generated" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
@@ -87,16 +87,23 @@ export function ChatRoom({
   const qc = useQueryClient();
   const messages = useQuery({
     queryKey: ["messages", conversation.id],
-    queryFn: () => api.listMessages({ conversation_id: conversation.id }),
+    queryFn: () => api.listMessages({ conversation_id: conversation.id, limit: 50 }),
+    refetchInterval: 4000,
+    refetchOnWindowFocus: true,
   });
   const [draft, setDraft] = useState("");
-  const [sender, setSender] = useState<"me" | "them">("me");
-  // The sender the in-flight message was actually sent as. The
-  // waiting bubble must wear THIS side, not the composer's current
-  // toggle: flipping 我/对方 while a send is in flight used to move
-  // the waiting bubble to the other side (and the other colour)
-  // until the real message landed back on the side it was sent from.
-  const [pendingSender, setPendingSender] = useState<"me" | "them">("me");
+  const [draftLang, setDraftLang] = useState<"zh" | "vi">(() =>
+    settings?.default_from === "vi" ? "vi" : "zh",
+  );
+  const submitRef = useRef(false);
+  const retryRef = useRef<{ text: string; source: "zh" | "vi"; override?: string; id: string } | null>(null);
+  const [older, setOlder] = useState<Message[]>([]);
+  const [olderCursor, setOlderCursor] = useState<number | null | undefined>(undefined);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState(false);
+  const scrollAnchor = useRef<{ height: number; top: number } | null>(null);
+  const [hasUnreadTail, setHasUnreadTail] = useState(false);
+  const [translationFailed, setTranslationFailed] = useState<ReadonlySet<number>>(new Set());
   const [sendError, setSendError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
@@ -202,93 +209,150 @@ export function ChatRoom({
   // Telegram keeps your reading position when new messages arrive and
   // offers a jump-to-bottom button instead of yanking the scroll.
   const nearBottomRef = useRef(true);
-  const rows = messages.data?.messages ?? [];
-
+  const [nearBottom, setNearBottom] = useState(true);
+  const [visible, setVisible] = useState(() => !document.hidden);
+  const markedThrough = useRef(0);
   useEffect(() => {
+    const change = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", change);
+    return () => document.removeEventListener("visibilitychange", change);
+  }, []);
+  const rows = useMemo(() => {
+    const byId = new Map(older.map((item) => [item.id, item]));
+    for (const item of messages.data?.messages ?? []) byId.set(item.id, item);
+    return [...byId.values()].sort((a, b) => a.id - b.id);
+  }, [older, messages.data?.messages]);
+  const latestId = rows.at(-1)?.id;
+  const highestIncomingId = [...rows].reverse().find((message) => message.sender === "them")?.id ?? 0;
+  useEffect(() => {
+    if (!nearBottom || !visible || !settings?.read_receipts || highestIncomingId <= markedThrough.current) return;
+    const before = markedThrough.current;
+    markedThrough.current = highestIncomingId;
+    void api.markConversationRead({ conversation_id: conversation.id, through_id: highestIncomingId }).catch(() => {
+      if (markedThrough.current === highestIncomingId) markedThrough.current = before;
+    });
+  }, [conversation.id, highestIncomingId, nearBottom, visible, settings?.read_receipts]);
+  const previousLatestId = useRef<number | undefined>(undefined);
+  const cursor = olderCursor === undefined ? messages.data?.next_before_id : olderCursor;
+
+  const loadOlder = async () => {
+    if (cursor == null || loadingOlder) return;
+    setLoadingOlder(true);
+    setOlderError(false);
+    try {
+      const result = await api.listMessages({
+        conversation_id: conversation.id, before_id: cursor, limit: 50,
+      });
+      const el = scrollRef.current;
+      if (el) scrollAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
+      setOlder((previous) => [...result.messages, ...previous]);
+      setOlderCursor(result.next_before_id ?? null);
+    } catch {
+      setOlderError(true);
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && nearBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [rows.length, messages.isPending]);
+    if (!el) return;
+    const anchor = scrollAnchor.current;
+    if (anchor) {
+      scrollAnchor.current = null;
+      el.scrollTop = anchor.top + (el.scrollHeight - anchor.height);
+      return;
+    }
+    if (nearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    } else if (latestId !== undefined && previousLatestId.current !== undefined &&
+               latestId > previousLatestId.current) {
+      setHasUnreadTail(true);
+      setShowJump(true);
+    }
+    previousLatestId.current = latestId;
+  }, [rows, latestId, messages.isPending]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     nearBottomRef.current = dist < 120;
+    setNearBottom(nearBottomRef.current);
     setShowJump(dist > 240);
+    if (nearBottomRef.current) setHasUnreadTail(false);
   };
 
   const jumpToBottom = () => {
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (!el) return;
+    nearBottomRef.current = true;
+    setNearBottom(true);
+    setHasUnreadTail(false);
+    setShowJump(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion() ? "auto" : "smooth" });
+  };
+
+  const clearTranslationFailure = (id: number) => setTranslationFailed((prev) => {
+    if (!prev.has(id)) return prev;
+    const next = new Set(prev);
+    next.delete(id);
+    return next;
+  });
+  const markTranslationFailure = (id: number) =>
+    setTranslationFailed((prev) => new Set(prev).add(id));
+  const milestone = () => {
+    if (celebrate && ahaClaim("translation")) celebrate(t("第一条消息翻译成功"));
   };
 
   const send = useMutation({
-    mutationFn: async (vars: { text: string; override?: string }) =>
-      await api.sendMessage({
+    mutationFn: (vars: { text: string; source: "zh" | "vi"; override?: string; id: string }) =>
+      api.sendMessage({
         conversation_id: conversation.id,
-        sender,
+        sender: "me",
         text: vars.text,
+        source_lang: vars.source,
+        client_message_id: vars.id,
         translation_override: vars.override,
       }),
     onSuccess: (res, vars) => {
-      // Aha (07): the first message that ever comes back WITH a
-      // translation is the moment the app proves itself. Judged
-      // from the SERVER's message list, fetched fresh after this
-      // row landed — never from the `rows` closure, which holds
-      // whatever the query cache had when the send started and
-      // races any refetch (a translation that landed in between
-      // would be missed, or this one double-counted). "First"
-      // means no OTHER row in the server list carries a
-      // translation. Claimed once ever — the milestone toast
-      // replaces nothing and interrupts nothing; it simply glows
-      // once, in place.
-      if (res.message.translation && celebrate) {
-        const newId = res.message.id;
-        void api
-          .listMessages({ conversation_id: conversation.id })
-          .then((r) => {
-            const hadEarlier = r.messages.some(
-              (m) => m.id !== newId && m.translation,
-            );
-            if (!hadEarlier && ahaClaim("translation")) {
-              celebrate(t("第一条消息翻译成功 — 对方能看懂了"));
-            }
-          })
-          .catch(() => {});
-      }
-      const sentText = vars.text;
-      // Clear only the text that was actually sent: anything typed
-      // while the send was in flight is the next message's draft
-      // and must survive (previously a successful send wiped it).
-      setDraft((cur) => (cur.trim() === sentText ? "" : cur));
+      retryRef.current = null;
+      setDraft((cur) => (cur.trim() === vars.text ? "" : cur));
       setSendError("");
-      // The composer grew with the draft; collapse it back to one row.
-      if (textareaRef.current) textareaRef.current.style.height = "auto";
       nearBottomRef.current = true;
-      qc.invalidateQueries({ queryKey: ["messages", conversation.id] });
-      qc.invalidateQueries({ queryKey: ["conversations"] });
+      setHasUnreadTail(false);
+      qc.setQueryData<typeof messages.data>(["messages", conversation.id], (previous) => {
+        if (!previous) return { messages: [res.message], next_before_id: null };
+        return { ...previous, messages: [...previous.messages.filter((m) => m.id !== res.message.id), res.message] };
+      });
+      void qc.invalidateQueries({ queryKey: ["messages", conversation.id] });
+      void qc.invalidateQueries({ queryKey: ["conversations"] });
+      if (res.message.translation) {
+        if (res.message.translation.trim() !== res.message.original.trim()) milestone();
+      } else if ((settings?.auto_translate ?? true) && settings?.no_translate_lang !== vars.source && !chatTranslate) {
+        translateOne.mutate(res.message.id);
+      }
     },
-    onError: (e) => {
-      // Same rule as the list error states: a server message in
-      // Chinese is shown as-is; anything else (an English transport
-      // error like "Failed to fetch") is replaced by the plain
-      // retry wording instead of leaking implementation detail.
-      // (The old branch blamed the translation service whenever
-      // auto-translate was on — including plain network failures.)
-      const raw = e instanceof Error ? e.message : "";
-      setSendError(
-        /[一-鿿]/.test(raw)
-          ? raw
-          : t("发送失败：消息没有发出去，你的文字还在输入框里，检查网络后重试。"),
-      );
+    onError: () => {
+      setSendError(t("暂未确认发送。文字仍在输入框，可以重试。"));
+    },
+    onSettled: () => {
+      submitRef.current = false;
     },
   });
 
   const submitSend = (override?: string) => {
     const text = draft.trim();
-    if (!text || send.isPending) return;
-    setPendingSender(sender);
-    send.mutate({ text, override });
+    if (!text || submitRef.current) return;
+    const previous = retryRef.current;
+    const id = previous?.text === text && previous.source === draftLang && previous.override === override
+      ? previous.id
+      : crypto.randomUUID();
+    const next = { text, source: draftLang, override, id };
+    retryRef.current = next;
+    submitRef.current = true;
+    setSendError("");
+    send.mutate(next);
   };
 
   /* ---- Whole-chat translation (Telegram Premium style) ----
@@ -307,20 +371,9 @@ export function ChatRoom({
   });
   const requestedTranslateIds = useRef<Set<number>>(new Set());
   const noTranslateLang = settings?.no_translate_lang ?? "none";
-  const excludedFor = (m: Message) =>
-    (m.sender === "them" && noTranslateLang === "vi") ||
-    (m.sender === "me" && noTranslateLang === "zh");
-  useEffect(() => {
-    if (!chatTranslate) return;
-    for (const m of rows) {
-      if (m.translation || excludedFor(m)) continue;
-      if (requestedTranslateIds.current.has(m.id)) continue;
-      requestedTranslateIds.current.add(m.id);
-      translateOne.mutate(m.id);
-    }
-    // translateOne is a stable mutation object; rows drive this.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatTranslate, rows]);
+  const sourceOf = (m: Message) => m.source_lang ?? (m.sender === "me" ? "zh" : "vi");
+  const excludedFor = (m: Message) => sourceOf(m) === noTranslateLang;
+  const autoTranslation = useRef(false);
   const toggleChatTranslate = (v: boolean) => {
     setChatTranslate(v);
     try {
@@ -330,9 +383,9 @@ export function ChatRoom({
     }
     vibrate(6);
   };
-  const themCount = rows.filter((m) => m.sender === "them").length;
+  const vietnameseCount = rows.filter((m) => sourceOf(m) === "vi").length;
   const foreignDominant =
-    rows.length >= 3 && themCount / rows.length >= 0.6 && noTranslateLang !== "vi";
+    rows.length >= 3 && vietnameseCount / rows.length >= 0.6 && noTranslateLang !== "vi";
   const untranslatedCount = rows.filter((m) => !m.translation && !excludedFor(m)).length;
 
   /* ---- Send-with-preview （发送前翻译预览） ----
@@ -341,33 +394,41 @@ export function ChatRoom({
      user just read (translation_override), so what they checked is
      what lands in the bubble. */
   const [previewOn, setPreviewOn] = useState(false);
-  const [preview, setPreview] = useState("");
+  const [previewResult, setPreviewResult] = useState<{ text: string; source: "zh" | "vi"; translated: string } | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+  const preview = previewResult?.text === draft.trim() && previewResult.source === draftLang
+    ? previewResult.translated
+    : "";
   useEffect(() => {
-    if (!previewOn) {
-      setPreview("");
-      return;
-    }
     const text = draft.trim();
-    if (!text) {
-      setPreview("");
+    if (!previewOn || !text) {
+      setPreviewResult(null);
+      setPreviewBusy(false);
       return;
     }
+    let active = true;
+    setPreviewResult(null);
     setPreviewBusy(true);
-    const t = setTimeout(() => {
-      void api
-        .translateFast({
-          text,
-          from: sender === "me" ? "zh" : "vi",
-          to: sender === "me" ? "vi" : "zh",
-          record: false,
-        })
-        .then((res) => setPreview(res.translation))
-        .catch(() => setPreview(""))
-        .finally(() => setPreviewBusy(false));
+    const timer = window.setTimeout(() => {
+      void api.translateFast({
+        text,
+        from: draftLang,
+        to: draftLang === "zh" ? "vi" : "zh",
+        record: false,
+      }).then((res) => {
+        if (active) setPreviewResult({ text, source: draftLang, translated:
+          res.translation.trim() !== text ? res.translation : "" });
+      }).catch(() => {
+        if (active) setPreviewResult(null);
+      }).finally(() => {
+        if (active) setPreviewBusy(false);
+      });
     }, 400);
-    return () => clearTimeout(t);
-  }, [previewOn, draft, sender]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [previewOn, draft, draftLang]);
 
   /* ---- Tap-to-correct a translation （字幕/译文可点可改） ----
      Tapping a bubble's translation opens the editor; saving writes
@@ -379,27 +440,33 @@ export function ChatRoom({
   const correct = useMutation({
     mutationFn: async (vars: { msg: Message; translation: string; toGlossary: boolean }) => {
       await api.correctMessage({ message_id: vars.msg.id, translation: vars.translation });
-      if (vars.toGlossary) {
-        const pair =
-          vars.msg.sender === "me"
-            ? { zh: vars.msg.original, vi: vars.translation }
-            : { zh: vars.translation, vi: vars.msg.original };
-        await api.addGlossaryTerm(pair).catch(() => {});
-      }
+      if (!vars.toGlossary) return { glossarySaved: false };
+      const pair = sourceOf(vars.msg) === "zh"
+        ? { zh: vars.msg.original, vi: vars.translation }
+        : { zh: vars.translation, vi: vars.msg.original };
+      const glossarySaved = await api.addGlossaryTerm(pair).then(() => true).catch(() => false);
+      return { glossarySaved };
     },
-    onSuccess: (_res, vars) => {
+    onSuccess: ({ glossarySaved }, vars) => {
+      const patch = (m: Message) => m.id === vars.msg.id
+        ? { ...m, translation: vars.translation, corrected: true }
+        : m;
+      setOlder((previous) => previous.map(patch));
+      qc.setQueryData<typeof messages.data>(["messages", conversation.id], (previous) =>
+        previous && { ...previous, messages: previous.messages.map(patch) });
       qc.invalidateQueries({ queryKey: ["messages", conversation.id] });
       qc.invalidateQueries({ queryKey: ["conversations"] });
       qc.invalidateQueries({ queryKey: ["glossary"] });
       setEditMsg(null);
-      notify(vars.toGlossary ? t("译文已更正，并记入我的词库") : t("译文已更正"));
+      notify(glossarySaved ? t("译文已更正，并记入我的词库")
+        : vars.toGlossary ? t("译文已更正，暂未加入词库") : t("译文已更正"));
     },
     onError: () => notify(t("更正失败：译文没有存下，请检查网络后重试"), "error"),
   });
   const addToGlossary = useMutation({
     mutationFn: async (m: Message) =>
       await api.addGlossaryTerm(
-        m.sender === "me"
+        sourceOf(m) === "zh"
           ? { zh: m.original, vi: m.translation }
           : { zh: m.translation, vi: m.original },
       ),
@@ -411,31 +478,42 @@ export function ChatRoom({
   });
 
   const translateOne = useMutation({
-    mutationFn: (id: number) => api.translateMessage({ message_id: id }),
-    onSuccess: (res, id) => {
-      // Same first-translation milestone as the send path: an
-      // on-demand 翻译 that lands as the conversation's first-ever
-      // translation counts exactly the same — and is judged the
-      // same way, from a fresh server list rather than the `rows`
-      // closure (see the send path above for the race).
-      if (res.translation && celebrate) {
-        void api
-          .listMessages({ conversation_id: conversation.id })
-          .then((r) => {
-            const hadEarlier = r.messages.some(
-              (m) => m.id !== id && m.translation,
-            );
-            if (!hadEarlier && ahaClaim("translation")) {
-              celebrate(t("第一条消息翻译成功 — 对方能看懂了"));
-            }
-          })
-          .catch(() => {});
+    mutationFn: async (id: number) => {
+      clearTranslationFailure(id);
+      const res = await api.translateMessage({ message_id: id });
+      const current = rows.find((m) => m.id === id);
+      if (!res.translation || res.translation.trim() === current?.original.trim()) {
+        throw new Error("No confirmed translation");
       }
-      qc.invalidateQueries({ queryKey: ["messages", conversation.id] });
-      qc.invalidateQueries({ queryKey: ["conversations"] });
+      return res;
     },
-    onError: () => notify(t("翻译失败：翻译服务暂时不可用，请稍后长按这条消息重新翻译"), "error"),
+    onSuccess: (res, id) => {
+      const patch = (m: Message) => m.id === id ? { ...m, translation: res.translation } : m;
+      setOlder((previous) => previous.map(patch));
+      qc.setQueryData<typeof messages.data>(["messages", conversation.id], (previous) =>
+        previous && { ...previous, messages: previous.messages.map(patch) });
+      milestone();
+      void qc.invalidateQueries({ queryKey: ["conversations"] });
+    },
+    onError: (_err, id) => markTranslationFailure(id),
   });
+  const pendingTranslation = translateOne.isPending;
+  useEffect(() => {
+    if (pendingTranslation || autoTranslation.current) return;
+    // Bound work to one request at a time. The auto preference applies
+    // only to the newest incoming bubble, not to an old backlog.
+    const candidates = chatTranslate ? [...rows].reverse()
+      : settings?.auto_translate !== false ? rows.slice(-1).filter((m) => m.sender === "them") : [];
+    const next = candidates.find((m) =>
+      !m.translation && !excludedFor(m) && !requestedTranslateIds.current.has(m.id));
+    if (!next) return;
+    autoTranslation.current = true;
+    requestedTranslateIds.current.add(next.id);
+    void translateOne.mutateAsync(next.id).catch(() => {}).finally(() => {
+      autoTranslation.current = false;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, chatTranslate, pendingTranslation, noTranslateLang, settings?.auto_translate]);
 
   const delConv = useMutation({
     mutationFn: () => api.deleteConversation({ id: conversation.id }),
@@ -634,6 +712,15 @@ export function ChatRoom({
             </div>
           ) : (
             <ul className="vt-chat-rise flex flex-col px-4 pt-2 pb-3">
+              {cursor != null ? (
+                <li className="my-2 flex justify-center">
+                  <button type="button" onClick={() => void loadOlder()} disabled={loadingOlder}
+                    className="rounded-full px-3 py-2 text-sm text-[var(--accent)]">
+                    {loadingOlder ? t("加载中…") : olderError ? t("重试") : t("加载更早消息")}
+                  </button>
+                </li>
+              ) : null}
+
               {rows.map((m, i) => {
                 const prev = rows[i - 1];
                 const next = rows[i + 1];
@@ -672,7 +759,7 @@ export function ChatRoom({
                     ) : null}
                     <Bubble
                       message={m}
-                      readReceipts={settings?.read_receipts ?? true}
+                      translationFailed={translationFailed.has(m.id)}
                       tail={!groupedNext}
                       copied={copiedId === m.id}
                       translating={
@@ -704,19 +791,11 @@ export function ChatRoom({
                 );
               })}
               {send.isPending ? (
-                <li
-                  className={`mt-2.5 flex ${pendingSender === "me" ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`max-w-[80%] rounded-[20px] px-3 pt-2 pb-1.5 ${
-                      pendingSender === "me"
-                        ? "vt-bubble-me rounded-br-[6px] text-white opacity-70"
-                        : "vt-bubble-them rounded-bl-[6px] text-[var(--text)] opacity-70"
-                    }`}
-                  >
-                    <p className="text-base leading-relaxed">{send.variables?.text ?? ""}</p>
+                <li className="mt-2.5 flex justify-end" role="status">
+                  <div className="vt-bubble-me max-w-[80%] rounded-[20px] rounded-br-[6px] px-3 pt-2 pb-1.5 text-white opacity-70">
+                    <p className="text-base leading-relaxed whitespace-pre-wrap">{send.variables?.text ?? ""}</p>
                     <p className="mt-0.5 flex items-center justify-end gap-1 text-xs tabular-nums opacity-80">
-                      {I.clock(11)} {autoTranslate ? t("翻译中…") : t("发送中…")}
+                      {I.clock(11)} {t("发送中…")}
                     </p>
                   </div>
                 </li>
@@ -726,7 +805,12 @@ export function ChatRoom({
         </div>
 
         {/* Jump to latest — Telegram's floating down chevron */}
-        {showJump ? (
+        {hasUnreadTail ? (
+          <button type="button" onClick={jumpToBottom}
+            className="absolute right-4 bottom-4 rounded-full bg-[var(--accent)] px-4 py-2 text-sm text-white">
+            {t("有新消息")}
+          </button>
+        ) : showJump ? (
           <GlisseButton
             aria-label={t("回到最新消息")}
             onClick={jumpToBottom}
@@ -742,12 +826,12 @@ export function ChatRoom({
         <div className="flex items-center gap-2 px-3 pt-2">
           <div className="w-[168px]">
             <Segmented
-              ariaLabel={t("消息发送方")}
-              value={sender}
-              onChange={(v) => setSender(v)}
+              ariaLabel={t("输入语言")}
+              value={draftLang}
+              onChange={(v) => setDraftLang(v)}
               options={[
-                { value: "me", label: t("我 · 中文") },
-                { value: "them", label: t("对方 · 越语") },
+                { value: "zh", label: t("中文") },
+                { value: "vi", label: t("越南语") },
               ]}
             />
           </div>
@@ -779,7 +863,7 @@ export function ChatRoom({
           <div className="mx-3 mt-2 rounded-2xl bg-[var(--surface-2)] px-3.5 py-2.5">
             <p className="text-xs font-medium text-[var(--faint)]">
               {t("{previewLabel} · 发送后气泡保留原文 + 此译文", {
-                previewLabel: t(sender === "me" ? "越南语预览" : "中文预览"),
+                previewLabel: t(draftLang === "zh" ? "越南语预览" : "中文预览"),
               })}
             </p>
             <p className="mt-1 text-base leading-relaxed text-[var(--text)]">
@@ -794,7 +878,7 @@ export function ChatRoom({
                 onClick={() => {
                   vibrate(8);
                   submitSend(preview);
-                  setPreview("");
+                  setPreviewResult(null);
                 }}
                 className="lg-press rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white disabled:opacity-35"
               >
@@ -811,7 +895,7 @@ export function ChatRoom({
         <div className="flex items-end gap-2 px-3 py-2">
           <textarea
             ref={textareaRef}
-            aria-label={t(sender === "me" ? "输入中文消息" : "输入对方的越南语消息")}
+            aria-label={t(draftLang === "zh" ? "输入中文消息" : "输入越南语消息")}
             {...FIELDS.sendMessage.text}
             rows={1}
             value={draft}
@@ -827,9 +911,7 @@ export function ChatRoom({
               }
             }}
             placeholder={
-              sender === "me"
-                ? t("输入中文，自动翻译成越南语…")
-                : "Dán tiếng Việt của đối phương…"
+              draftLang === "zh" ? t("输入中文消息") : t("输入越南语消息")
             }
             className="vt-well max-h-[110px] min-h-[40px] flex-1 resize-none rounded-[20px] px-4 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
           />
@@ -853,7 +935,7 @@ export function ChatRoom({
         title={t("删除与“{contact_name}”的会话？", {
           contact_name: conversation.contact_name,
         })}
-        message={t("会话中的全部消息会一并删除，无法撤销。")}
+        message={t("此操作会移除你列表中的会话，不会替对方删除。")}
         confirmLabel={t("删除会话")}
         onClose={() => setConfirmDelete(false)}
         onConfirm={() => delConv.mutate()}
@@ -874,7 +956,7 @@ export function ChatRoom({
               {editMsg.msg.original}
             </p>
             <label htmlFor="edit-translation" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-              {t("译文（点保存后对方看到的就是这一版）")}
+              {t("可在此更正译文")}
             </label>
             <textarea
               id="edit-translation"
@@ -1045,7 +1127,7 @@ export function ChatRoom({
 
 function Bubble({
   message: m,
-  readReceipts,
+  translationFailed,
   tail,
   copied,
   translating,
@@ -1055,8 +1137,7 @@ function Bubble({
   onLongPress,
 }: {
   message: Message;
-  /* 隐私 → 已读回执: off hides the double-check on own messages. */
-  readReceipts: boolean;
+  translationFailed: boolean;
   /* Last bubble of a same-sender group: gets the iMessage tail and the
      pinched bottom corner on the sender's side. */
   tail: boolean;
@@ -1150,8 +1231,7 @@ function Bubble({
             </button>
           </>
         ) : null}
-        {/* Footer: quiet actions on the left, Telegram's time (+ double
-            check on own messages) tucked into the bottom-right corner */}
+        {/* A stored outgoing bubble is not a read receipt. */}
         <div className="mt-1 flex items-end gap-2">
           <div className="flex flex-1 items-center gap-3">
             {!m.translation ? (
@@ -1161,7 +1241,7 @@ function Bubble({
                 onClick={onTranslate}
                 className={`flex items-center gap-1 text-xs font-medium ${me ? "text-white/90" : "text-[var(--accent)]"}`}
               >
-                {I.languages(13)} {translating ? t("翻译中…") : t("翻译")}
+                {I.languages(13)} {translating ? t("翻译中…") : translationFailed ? t("重试翻译") : t("翻译")}
               </button>
             ) : null}
             <button
@@ -1179,7 +1259,9 @@ function Bubble({
             }`}
           >
             {hhmm(m.created_at)}
-            {me && readReceipts ? I.checks(15) : null}
+            {me && m.read_at ? <span aria-label={t("对方已读")} title={t("对方已读")}>{I.checks(13)}</span>
+              : me && m.delivered === true ? <span aria-label={t("已发送")} title={t("已发送")}>{I.check(13)}</span>
+              : me && m.delivered === false ? <span className="text-[10px]">{t("仅自己可见")}</span> : null}
           </span>
         </div>
       </div>

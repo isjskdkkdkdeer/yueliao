@@ -5,3 +5,12 @@ server/data/
 *.tsbuildinfo*
 *.log
 .DS_Store
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+backups/

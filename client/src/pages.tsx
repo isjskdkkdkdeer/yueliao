@@ -786,7 +786,7 @@ function InviteSheet({
     <Sheet open={open} onClose={onClose} title={t("邀请好友")}>
       <div className="flex flex-col gap-3 pb-4">
         <p className="text-base leading-relaxed text-[var(--text)]">
-          {t("把你的越聊 ID 发给对方。对方装好越聊后用这个 ID 加你为好友，你们就是联系人了——点名字直接拨打，进的是同一间通话，不用再发房间链接。")}
+          {t("把你的越聊 ID 发给对方。成为好友后，一方拨打、另一方接听，每通电话有独立房间，不用发房间链接。")}
         </p>
         <MyInviteBlock notify={notify} />
         <div className="vt-hairline" />

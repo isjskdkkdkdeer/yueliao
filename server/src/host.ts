@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import express, {
   type NextFunction,
+  type CookieOptions,
   type Request,
   type Response,
 } from "express";
@@ -49,7 +50,110 @@ dotenv.config();
 const DB_PATH =
   process.env.DB_PATH?.trim() || resolve(serverDir, "data", "yueliao.db");
 const PORT_RAW = Number.parseInt(process.env.PORT ?? "3001", 10);
-const PORT = Number.isFinite(PORT_RAW) && PORT_RAW > 0 ? PORT_RAW : 3001;
+const PORT = Number.isInteger(PORT_RAW) && PORT_RAW > 0 && PORT_RAW <= 65535 ? PORT_RAW : 3001;
+
+const HOST = process.env.HOST?.trim() || "0.0.0.0";
+const BUILD = process.env.APP_BUILD?.trim().slice(0, 80) || "v18-audit";
+const PRODUCTION = process.env.NODE_ENV === "production";
+const APP_ORIGIN = process.env.APP_ORIGIN?.trim();
+const TRUST_PROXY_HOPS = Number(process.env.TRUST_PROXY_HOPS || 0);
+const SESSION_COOKIE = "yl_session";
+const SESSION_RE = /^[a-f0-9]{64}$/;
+const SESSION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+const sessionIssuers = new Set([
+  "registerAccount", "loginWithPassword", "loginWithCode", "loginWithTelegram", "changeAccountEmail",
+]);
+
+/** For the old UI error mapper, expose only deliberately public messages;
+ * never send exception text from SQLite, external providers or log payloads. */
+const publicActions = new Map<string, [number, string]>([
+  ...[
+    "请先获取验证码", "验证码已过期，请重新获取", "验证码错误次数过多，请重新获取",
+    "验证码不正确", "邮箱格式不正确", "该邮箱已注册，请直接登录",
+    "该邮箱尚未注册，请先注册", "新邮箱与当前邮箱相同", "该邮箱已被其他账号注册",
+    "当前账号通过 Telegram 登录，没有绑定邮箱",
+    "邮箱是登录账号，请在「账号安全」里通过验证码修改",
+    "越聊 ID 格式不对：应为 9 位数字", "这是你自己的 ID",
+    "Telegram 授权已失效，请重新登录", "Telegram 登录已过期，请重新登录",
+    "Telegram 登录校验失败，请重新登录", "Telegram 登录凭证无效，请重新登录",
+  ].map((message): [string, [number, string]] => [message, [400, "BAD_REQUEST"]]),
+  ...[
+    "账号不存在", "请先登录", "请先登录越聊账号，再用 ID 添加好友",
+    "邮箱或密码不正确", "当前密码不正确", "登录已失效，请重新登录",
+  ].map((message): [string, [number, string]] => [message, [401, "AUTH_REQUIRED"]]),
+  ...[
+    "消息不存在", "会话不存在", "联系人不存在", "通话不存在",
+    "该越聊 ID 不存在，请确认后重试",
+  ].map((message): [string, [number, string]] => [message, [404, "NOT_FOUND"]]),
+  ...[
+    "添加失败，请稍后重试", "验证码发送失败，请稍后重试",
+    "Telegram 登录失败，请稍后重试", "Telegram 登录失败，请检查网络后重试",
+    "翻译失败，请稍后重试", "越聊 ID 生成失败，请稍后重试",
+  ].map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
+  ["Telegram 登录未配置：服务器缺少机器人凭据", [503, "UNAVAILABLE"]],
+]);
+
+function actionFailure(error: unknown, reqId: string, action: string) {
+  const message = error instanceof Error ? error.message : "";
+  // No untrusted text in this response; the only dynamic portion is a short, bounded integer.
+  if (/^验证码发送太频繁，请\s*\d{1,4}\s*秒后再试$/.test(message)) {
+    return { status: 429, body: { error: message, code: "RATE_LIMITED", requestId: reqId } };
+  }
+  const allowed = publicActions.get(message);
+  if (allowed) {
+    return { status: allowed[0], body: { error: message, code: allowed[1], requestId: reqId } };
+  }
+  console.warn(JSON.stringify({ event: "rpc_failed", requestId: reqId, action }));
+  return {
+    status: 500,
+    body: { error: "操作失败，请稍后重试", code: "ACTION_FAILED", requestId: reqId },
+  };
+}
+
+function sessionToken(req: Request): string | undefined {
+  const cookies = req.headers.cookie?.split(";") ?? [];
+  for (const pair of cookies) {
+    const [name, token] = pair.trim().split("=", 2);
+    if (name === SESSION_COOKIE && token && SESSION_RE.test(token)) return token;
+  }
+  return req.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1]?.toLowerCase();
+}
+
+function cookieOptions(req: Request): CookieOptions {
+  return { httpOnly: true, sameSite: "lax", secure: PRODUCTION || req.secure, path: "/" };
+}
+
+function shouldSendBearer(req: Request) {
+  return req.get("x-yueliao-token-transport") === "bearer" &&
+    !req.get("origin") && !req.get("sec-fetch-site") && !req.headers.cookie;
+}
+
+type WindowLimit = { end: number; hits: number };
+const limits = new Map<string, WindowLimit>();
+const authActions = new Set([
+  ...sessionIssuers, "sendEmailCode", "changePassword", "checkTelegramLoginReady",
+]);
+const providerActions = new Set([
+  "transcribeSpeech", "translateFast", "translateText", "translateMessage",
+  "askAssistant", "askCallAssistant", "generateCallNote", "sendMessage",
+]);
+let cleanupAt = 0;
+function exceeded(key: string, limit: number): number {
+  const now = Date.now();
+  if (now >= cleanupAt) {
+    cleanupAt = now + 60_000;
+    for (const [id, entry] of limits) if (entry.end <= now) limits.delete(id);
+  }
+  let entry = limits.get(key);
+  if (!entry || entry.end <= now) {
+    if (!entry && limits.size >= 10_000) return 60;
+    entry = { hits: 0, end: now + 60_000 };
+    limits.set(key, entry);
+  }
+  entry.hits += 1;
+  return entry.hits > limit ? Math.max(1, Math.ceil((entry.end - now) / 1_000)) : 0;
+}
 
 function migrationsFolder(): string {
   for (const candidate of [
@@ -89,6 +193,7 @@ type ActionEntry = {
 
 function lookupAction(name: string): ActionEntry | undefined {
   const mod = Actions as unknown as Record<string, unknown>;
+  if (!Object.hasOwn(mod, name)) return undefined;
   const value = mod[name];
   if (typeof value !== "object" || value === null) return undefined;
   const rec = value as Record<string, unknown>;
@@ -157,10 +262,15 @@ const blobsStub: BlobClient = {
   },
 };
 
-function makeCtx(privileged: readonly PrivilegedContract[] | undefined): Ctx {
+function makeCtx(
+  privileged: readonly PrivilegedContract[] | undefined,
+  requestId: string,
+  token?: string,
+): Ctx & { sessionToken?: string } {
   return {
     slug: "yueliao",
-    invocationId: randomUUID(),
+    invocationId: requestId,
+    sessionToken: token,
     spaceDir: serverDir,
     db: (() => db) as unknown as SpaceDbAccessor,
     blobs: blobsStub,
@@ -174,48 +284,110 @@ function makeCtx(privileged: readonly PrivilegedContract[] | undefined): Ctx {
   };
 }
 
-function main(): void {
+async function main(): Promise<void> {
+  if (!Number.isInteger(TRUST_PROXY_HOPS) || TRUST_PROXY_HOPS < 0 || TRUST_PROXY_HOPS > 3) {
+    throw new Error("TRUST_PROXY_HOPS must be 0–3");
+  }
+  if (APP_ORIGIN && !/^https?:\/\/[^/]+$/.test(APP_ORIGIN)) {
+    throw new Error("APP_ORIGIN must be an origin (no trailing slash or path)");
+  }
+
   db = openDb(DB_PATH);
-  runMigrations(db, migrationsFolder());
+  await runMigrations(db, migrationsFolder());
 
+  const clientDir = clientDistDir();
   const app = express();
-  app.use(express.json({ limit: "1mb" }));
-
-  app.get("/api/health", (_req, res) => {
-    res.json({ ok: true });
+  app.disable("x-powered-by");
+  if (TRUST_PROXY_HOPS > 0) app.set("trust proxy", TRUST_PROXY_HOPS);
+  app.use((_req, res, next) => {
+    res.set("X-Content-Type-Options", "nosniff");
+    res.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
   });
 
-  app.post("/actions", async (req, res) => {
+  app.get("/api/health", (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json({ ok: true, version: "2.0.0", build: BUILD, clientBuilt: Boolean(clientDir) });
+  });
+
+  app.post("/actions", express.json({ limit: "1mb" }), async (req, res) => {
+    const requestId = randomUUID();
+    res.set("X-Request-Id", requestId);
+    res.set("Cache-Control", "no-store");
+    const origin = req.get("origin");
+    const expectedOrigin = APP_ORIGIN || `${req.protocol}://${req.get("host") ?? ""}`;
+    if ((origin && origin !== expectedOrigin) || req.get("sec-fetch-site") === "cross-site") {
+      res.status(403).json({ error: "请求来源无效", code: "ORIGIN_REJECTED", requestId });
+      return;
+    }
+    if (!req.is("application/json")) {
+      res.status(415).json({ error: "请求必须是 JSON", code: "INVALID_CONTENT_TYPE", requestId });
+      return;
+    }
     const body = req.body as
       | { action?: unknown; args?: unknown; actionCallId?: unknown }
       | undefined;
     const name = typeof body?.action === "string" ? body.action : "";
     const action = lookupAction(name);
     if (!action) {
-      res.status(404).json({ error: `Unknown action: ${name || "(missing)"}` });
+      res.status(404).json({ error: "操作不存在", code: "UNKNOWN_ACTION", requestId });
+      return;
+    }
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const auth = authActions.has(name);
+    const provider = providerActions.has(name);
+    const retryAfter = auth
+      ? exceeded(`auth:${ip}`, 30)
+      : provider
+        ? exceeded(`provider:${ip}`, 180)
+        : 0;
+    if (retryAfter) {
+      res.set("Retry-After", String(retryAfter));
+      res.status(429).json({ error: "请求太频繁，请稍后再试", code: "RATE_LIMITED", requestId });
       return;
     }
     let parsedArgs: unknown;
     try {
       parsedArgs = action.request.parse(body?.args ?? {});
-    } catch (e) {
-      res.status(400).json({ error: errorMessage(e) });
+    } catch (error) {
+      const issues = (error as { issues?: Array<{ message?: string }> } | undefined)?.issues;
+      const badCode = issues?.some((i) => i.message === "验证码是 6 位数字");
+      res.status(400).json({
+        error: badCode ? "验证码是 6 位数字" : "请求参数不正确",
+        code: "INVALID_ARGUMENT", requestId,
+      });
       return;
     }
     try {
-      const ctx = makeCtx(action.privileged);
+      const ctx = makeCtx(action.privileged, requestId, sessionToken(req));
       const result = await action.handler(ctx, parsedArgs);
-      const data = action.response.parse(result);
+      let data = action.response.parse(result);
+      if (sessionIssuers.has(name) && data && typeof data === "object") {
+        const d = data as Record<string, unknown>;
+        if (typeof d.session_token === "string" && SESSION_RE.test(d.session_token) && !shouldSendBearer(req)) {
+          res.cookie(SESSION_COOKIE, d.session_token, { ...cookieOptions(req), maxAge: SESSION_AGE_MS });
+          data = { ...d, session_token: "" };
+        }
+      }
+      const logout = name === "updateSettings" &&
+        (parsedArgs as { logged_out?: boolean } | undefined)?.logged_out === true;
+      if (logout || name === "deleteAccount") res.clearCookie(SESSION_COOKIE, cookieOptions(req));
       res.json({ data });
-    } catch (e) {
-      res.status(500).json({ error: errorMessage(e) });
+    } catch (error) {
+      const failure = actionFailure(error, requestId, name);
+      res.status(failure.status).json(failure.body);
     }
   });
 
-  const clientDir = clientDistDir();
   if (clientDir) {
-    app.use(express.static(clientDir));
+    app.use("/assets", express.static(resolve(clientDir, "assets"), {
+      immutable: true, maxAge: "1y", fallthrough: false,
+    }));
+    app.use(express.static(clientDir, { setHeaders(res, path) {
+      if (path.endsWith("/index.html")) res.setHeader("Cache-Control", "no-cache");
+    } }));
     app.get("*", (_req, res) => {
+      res.set("Cache-Control", "no-cache");
       res.sendFile(resolve(clientDir, "index.html"));
     });
   } else {
@@ -229,24 +401,34 @@ function main(): void {
     });
   }
 
-  // Malformed JSON (and friends) get a JSON error, never an HTML page
-  // with a stack trace.
-  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
-    if (err instanceof SyntaxError) {
-      res.status(400).json({ error: "Invalid JSON body" });
+  app.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) return next(error);
+    const status = (error as { status?: number } | undefined)?.status;
+    res.set("Cache-Control", "no-store");
+    if (status === 404) {
+      res.status(404).json({ error: "找不到资源", code: "NOT_FOUND" });
       return;
     }
-    next(err);
+    if (status === 413) {
+      res.status(413).json({ error: "请求内容过大", code: "BODY_TOO_LARGE" });
+      return;
+    }
+    if (status === 400 || error instanceof SyntaxError) {
+      res.status(400).json({ error: "请求 JSON 无效", code: "INVALID_JSON" });
+      return;
+    }
+    res.status(500).json({ error: "操作失败，请稍后重试", code: "ACTION_FAILED" });
   });
 
-  app.listen(PORT, () => {
-    console.log(`YueLiao server listening on http://localhost:${PORT}`);
+  await new Promise<void>((resolveListen, rejectListen) => {
+    const server = app.listen(PORT, HOST);
+    server.once("error", rejectListen);
+    server.once("listening", resolveListen);
   });
+  console.log(`YueLiao server listening on ${HOST}:${PORT}, build=${BUILD}`);
 }
 
-try {
-  main();
-} catch (e) {
-  console.error(`Failed to start YueLiao server: ${errorMessage(e)}`);
+void main().catch((error: unknown) => {
+  console.error(`Failed to start YueLiao server: ${errorMessage(error)}`);
   process.exit(1);
-}
+});

@@ -536,6 +536,7 @@ export interface InferenceClient {
 
 /** Per-invocation context passed to every action handler. */
 export interface Ctx extends PortableCtx {
+  readonly sessionToken?: string;
   readonly agent: AgentClient;
   readonly inference: InferenceClient;
   readonly tool: SpaceToolClient;

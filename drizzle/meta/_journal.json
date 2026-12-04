@@ -113,6 +113,27 @@
       "when": 1796328288808,
       "tag": "0016_device_sessions_and_per_account_profile",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1796330000000,
+      "tag": "0017_owned_records",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1796330001000,
+      "tag": "0018_scoped_call_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1796330002000,
+      "tag": "0019_peer_read_receipts",
+      "breakpoints": true
     }
   ]
 }

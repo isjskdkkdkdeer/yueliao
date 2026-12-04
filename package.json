@@ -2,17 +2,19 @@
   "name": "yueliao",
   "version": "2.0.0",
   "private": true,
-  "description": "越聊 App — China-Vietnam video-call translation app (deployable source package, standalone Node build)",
+  "description": "\u8d8a\u804a App \u2014 China-Vietnam video-call translation app (deployable source package, standalone Node build)",
   "scripts": {
-    "install:all": "npm install --prefix client && npm install --prefix server",
+    "install:all": "npm ci --prefix client --no-fund && npm ci --prefix server --no-fund",
     "dev": "npm run dev --prefix client",
     "build": "npm run build --prefix client && npm run build --prefix server",
     "typecheck": "npm run typecheck --prefix client && npm run typecheck --prefix server",
     "start": "npm start --prefix server",
-    "test:smoke": "node server/src/smoke.mjs"
+    "test:smoke": "node server/src/smoke.mjs",
+    "generate:fields": "node scripts/gen-fields.mjs",
+    "check:fields": "node scripts/gen-fields.mjs --check",
+    "test:upgrade": "node server/test/upgrade-v18.mjs"
   },
-  "workspaces": [
-    "client",
-    "server"
-  ]
+  "engines": {
+    "node": ">=22"
+  }
 }

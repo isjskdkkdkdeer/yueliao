@@ -30,7 +30,9 @@ import { getSharedMicStream, SpeechGate } from "./mic";
 
 const TARGET_RATE = 16000;
 const CHUNK_MS = 2500;
-const MIN_CHUNK_SEC = 0.5;
+const MIN_CHUNK_SEC = 0.3;
+const MAX_BUFFER_SEC = 5;
+const REQUEST_TIMEOUT_MS = 14_000;
 const SILENCE_RMS = 0.012;
 const SILENCE_FLUSH_MS = 900;
 const MAX_UTTERANCE_MS = 6000;
@@ -100,6 +102,9 @@ export class DeepgramStreamer {
   private source: MediaStreamAudioSourceNode | null = null;
   private processor: ScriptProcessorNode | null = null;
   private timer: number | undefined = undefined;
+  private worklet: AudioWorkletNode | null = null;
+  private request: AbortController | null = null;
+  private generation = 0;
   private buffer: Float32Array[] = [];
   private buffered = 0;
   private pendingText = "";
@@ -141,61 +146,101 @@ export class DeepgramStreamer {
     this.lastSpeechAt = 0;
     this.utteranceStart = 0;
     this.gate.reset();
-    const ctx = new AC();
-    this.ctx = ctx;
-    void ctx.resume().catch(() => {});
-    this.source = ctx.createMediaStreamSource(stream);
-    // ScriptProcessor is deprecated but is the only capture tap
-    // available without a separate worklet module in this build;
-    // it runs on the shared track and captures nothing new.
-    this.processor = ctx.createScriptProcessor(4096, 1, 1);
-    this.processor.onaudioprocess = (e) => {
-      if (this.stopped) return;
-      const data = e.inputBuffer.getChannelData(0);
-      const copy = new Float32Array(data.length);
-      copy.set(data);
-      // RMS gate: a block that is not speech-level (and not the
-      // hangover tail of one that was) is dropped here — never
-      // buffered, never sent to the recogniser.
-      if (!this.gate.pushSamples(copy)) return;
-      this.buffer.push(copy);
-      this.buffered += copy.length;
-      let sum = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        const v = data[i] ?? 0;
-        sum += v * v;
-      }
-      const rms = Math.sqrt(sum / Math.max(1, Math.ceil(data.length / 4)));
-      if (rms > SILENCE_RMS) this.lastSpeechAt = performance.now();
-    };
-    this.source.connect(this.processor);
-    this.processor.connect(ctx.destination);
-    this.timer = window.setInterval(() => void this.tick(), 600);
+    let ctx: AudioContext;
+    try {
+      ctx = new AC();
+      this.ctx = ctx;
+      this.source = ctx.createMediaStreamSource(stream);
+      void ctx.resume().catch(() => {});
+    } catch {
+      this.fail();
+      return true;
+    }
+    const generation = this.generation;
+    void this.attachCapture(ctx, generation);
+    this.timer = window.setInterval(() => void this.tick(), 300);
     return true;
   }
 
+  private async attachCapture(ctx: AudioContext, generation: number): Promise<void> {
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      try {
+        await ctx.audioWorklet.addModule(new URL("./mic-capture.worklet.js?no-inline", import.meta.url));
+        if (this.generation !== generation || this.stopped) return;
+        const worklet = new AudioWorkletNode(ctx, "yueliao-caption-capture");
+        this.worklet = worklet;
+        worklet.port.onmessage = ({ data }: MessageEvent<unknown>) => {
+          if (data instanceof Float32Array) this.capture(data, ctx.sampleRate, generation);
+        };
+        this.source?.connect(worklet);
+        worklet.connect(ctx.destination);
+        return;
+      } catch {
+        if (generation !== this.generation || this.stopped) return;
+        this.worklet?.port.close();
+        this.worklet?.disconnect();
+        this.worklet = null;
+        // Older/iOS webviews may lack a usable module loader; keep captions.
+      }
+    }
+    if (this.generation !== generation || this.stopped) return;
+    try {
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      this.processor = processor;
+      processor.onaudioprocess = (event) => {
+        this.capture(event.inputBuffer.getChannelData(0), ctx.sampleRate, generation);
+      };
+      this.source?.connect(processor);
+      processor.connect(ctx.destination);
+    } catch {
+      this.fail();
+    }
+  }
+
+  private capture(samples: Float32Array, rate: number, generation: number): void {
+    if (this.stopped || generation !== this.generation || !this.gate.pushSamples(samples)) return;
+    // Store only voiced PCM (and gate hangover). If the provider stalls,
+    // drop the oldest queued input rather than relaying stale speech later.
+    this.buffer.push(samples.slice());
+    this.buffered += samples.length;
+    while (this.buffered > rate * MAX_BUFFER_SEC && this.buffer.length > 1) {
+      this.buffered -= this.buffer.shift()?.length ?? 0;
+    }
+    let sum = 0;
+    for (let i = 0; i < samples.length; i += 4) {
+      const value = samples[i] ?? 0;
+      sum += value * value;
+    }
+    if (Math.sqrt(sum / Math.max(1, Math.ceil(samples.length / 4))) > SILENCE_RMS) {
+      this.lastSpeechAt = performance.now();
+    }
+  }
+
+  private fail(): void {
+    const onError = this.cb?.onError;
+    this.stop();
+    onError?.();
+  }
+
   private async tick(): Promise<void> {
-    if (this.stopped || !this.ctx) return;
+    if (this.stopped || !this.ctx || this.request) return;
+    const generation = this.generation;
     const now = performance.now();
-    // Sentence boundary: speech paused, or the utterance ran long.
-    if (
-      this.pendingText &&
-      ((this.lastSpeechAt > 0 && now - this.lastSpeechAt > SILENCE_FLUSH_MS) ||
-        (this.utteranceStart > 0 && now - this.utteranceStart > MAX_UTTERANCE_MS))
-    ) {
+    const rate = this.ctx.sampleRate;
+    const sec = this.buffered / rate;
+    const paused = this.lastSpeechAt > 0 && now - this.lastSpeechAt > SILENCE_FLUSH_MS;
+    const sendChunk = sec >= MIN_CHUNK_SEC && (sec * 1000 >= CHUNK_MS || paused);
+    // A pending paused tail must be sent before marking the phrase final.
+    if (this.pendingText && (
+      (paused && !sendChunk) ||
+      (this.utteranceStart > 0 && now - this.utteranceStart > MAX_UTTERANCE_MS)
+    )) {
       const text = this.pendingText;
       this.pendingText = "";
       this.utteranceStart = 0;
       this.cb?.onFinal(text);
     }
-    const rate = this.ctx.sampleRate;
-    const sec = this.buffered / rate;
-    if (sec < MIN_CHUNK_SEC) return;
-    // Send full chunks as they fill; on a speech pause send the
-    // partial tail too, so a short sentence never sits unsent.
-    const paused =
-      this.lastSpeechAt > 0 && now - this.lastSpeechAt > SILENCE_FLUSH_MS;
-    if (sec * 1000 < CHUNK_MS && !paused) return;
+    if (!sendChunk || this.stopped || generation !== this.generation) return;
     const merged = new Float32Array(this.buffered);
     let off = 0;
     for (const part of this.buffer) {
@@ -205,26 +250,27 @@ export class DeepgramStreamer {
     this.buffer = [];
     this.buffered = 0;
     const audio_base64 = encodeWavBase64(merged, rate);
+    const request = new AbortController();
+    this.request = request;
+    const timeout = window.setTimeout(() => request.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await api.transcribeSpeech({
         audio_base64,
         content_type: "audio/wav",
         language: this.lang,
         purpose: "call",
-      });
-      if (this.stopped) return;
+      }, { signal: request.signal });
+      if (this.stopped || this.generation !== generation) return;
       if (!res.configured) {
         // The key vanished server-side mid-call: this channel is
         // done; the screen falls back instead of retrying forever.
-        this.cb?.onError();
-        this.stop();
+        this.fail();
         return;
       }
       if (!res.ok) {
         this.failures++;
         if (this.failures >= 3) {
-          this.cb?.onError();
-          this.stop();
+          this.fail();
         }
         return;
       }
@@ -242,17 +288,28 @@ export class DeepgramStreamer {
         : text;
       this.cb?.onInterim(this.pendingText);
     } catch {
-      if (this.stopped) return;
+      if (this.stopped || this.generation !== generation) return;
       this.failures++;
       if (this.failures >= 3) {
-        this.cb?.onError();
-        this.stop();
+        this.fail();
       }
+    } finally {
+      window.clearTimeout(timeout);
+      if (this.request === request) this.request = null;
     }
   }
 
   stop(): void {
+    this.generation++;
     this.stopped = true;
+    this.request?.abort();
+    this.request = null;
+    if (this.worklet) {
+      this.worklet.port.close();
+      this.worklet.disconnect();
+      this.worklet = null;
+    }
+    if (this.processor) this.processor.onaudioprocess = null;
     window.clearInterval(this.timer);
     this.timer = undefined;
     try {
@@ -276,11 +333,10 @@ export class DeepgramStreamer {
     this.buffered = 0;
     // A half-finished sentence still lands as a final caption,
     // like SpeechRecognition's last result before stop().
-    if (this.pendingText && this.cb) {
-      const text = this.pendingText;
-      this.pendingText = "";
-      this.cb.onFinal(text);
-    }
+    const text = this.pendingText;
+    const onFinal = this.cb?.onFinal;
+    this.pendingText = "";
     this.cb = null;
+    if (text) onFinal?.(text);
   }
 }

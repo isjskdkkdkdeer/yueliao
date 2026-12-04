@@ -16,6 +16,7 @@
 // contract here at all: translated voice is synthesized on each
 // device by its system speech engine, client-side.)
 
+import { geminiKey, generateGemini, probeGeminiModel } from "./gemini.js";
 import {
   definePrivilegedContracts,
   definePrivilegedHandlers,
@@ -36,14 +37,13 @@ export const privileged = definePrivilegedContracts({
     }),
     response: z.object({ sent: z.boolean(), configured: z.boolean() }),
   },
+  speechConfig: {
+    request: z.object({}),
+    response: z.object({ deepgram: z.boolean(), groq: z.boolean() }),
+  },
   deepgramStatus: {
-    // `api_key` is the Deepgram key stored server-side in the
-    // settings table (the LiveKit-credential pattern), read by the
-    // action layer and passed in here; "" when none is stored, in
-    // which case the handler falls back to the DEEPGRAM_API_KEY
-    // server environment variable. The key never reaches the
-    // client either way.
-    request: z.object({ api_key: z.string().default("") }),
+    // api_key is accepted for internal compatibility but ignored.
+    request: z.object({}),
     response: z.object({ configured: z.boolean(), healthy: z.boolean() }),
   },
   deepgramTranscribe: {
@@ -51,7 +51,8 @@ export const privileged = definePrivilegedContracts({
       audio_base64: z.string(),
       content_type: z.string(),
       language: z.enum(["zh", "vi"]),
-      // Stored-settings key, same rule as deepgramStatus above.
+      fast: z.boolean().default(false),
+      // Accepted for internal compatibility but ignored; credentials are env-only.
       api_key: z.string().default(""),
     }),
     response: z.object({
@@ -70,13 +71,8 @@ export const privileged = definePrivilegedContracts({
     }),
   },
   groqStatus: {
-    // `api_key` is the Groq key stored server-side in the
-    // settings table (the LiveKit-credential pattern), read by
-    // the action layer and passed in here; "" when none is
-    // stored, in which case the handler falls back to the
-    // GROQ_API_KEY server environment variable. The key never
-    // reaches the client either way.
-    request: z.object({ api_key: z.string().default("") }),
+    // api_key is accepted for internal compatibility but ignored.
+    request: z.object({}),
     response: z.object({ configured: z.boolean(), healthy: z.boolean() }),
   },
   groqTranscribe: {
@@ -84,7 +80,8 @@ export const privileged = definePrivilegedContracts({
       audio_base64: z.string(),
       content_type: z.string(),
       language: z.enum(["zh", "vi"]),
-      // Stored-settings key, same rule as groqStatus above.
+      fast: z.boolean().default(false),
+      // Accepted for internal compatibility but ignored; credentials are env-only.
       api_key: z.string().default(""),
     }),
     response: z.object({
@@ -118,8 +115,7 @@ export const privileged = definePrivilegedContracts({
       glm_route: z.enum(["direct", "none"]),
     }),
   },
-  // Configured + health for the status page. Health probes are
-  // read-only calls that translate nothing (see handlers).
+  // Configured + health for the status page. Gemini uses a cached synthetic sample.
   translationChannelsStatus: {
     request: z.object({}),
     response: z.object({
@@ -259,18 +255,6 @@ export const privileged = definePrivilegedContracts({
 function zhipuKey(): string {
   return process.env.ZHIPU_API_KEY?.trim() ?? "";
 }
-function geminiKey(): string {
-  return (
-    process.env.GEMINI_API_KEY?.trim() ||
-    process.env.GOOGLE_API_KEY?.trim() ||
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
-    ""
-  );
-}
-function geminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash";
-}
-
 function glmRoute(): "direct" | "none" {
   if (zhipuKey()) return "direct";
   return "none";
@@ -334,6 +318,7 @@ async function chatTranslate(args: {
       signal: AbortSignal.timeout(args.timeoutMs),
     });
     if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
       return {
         ok: false,
         configured: true,
@@ -401,82 +386,26 @@ async function geminiTranslateCall(args: {
   const user = args.fast
     ? `${fromName} to ${toName}: ${args.text}`
     : `Translate from ${fromName} to ${toName}: ${args.text}`;
-  const model = geminiModel();
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "x-goog-api-key": apiKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: "user", parts: [{ text: user }] }],
-          generationConfig: { temperature: 0.2 },
-        }),
-        signal: AbortSignal.timeout(args.timeoutMs),
-      },
-    );
-    if (!res.ok) {
-      return {
-        ok: false,
-        configured: true,
-        translation: "",
-        error:
-          res.status === 401 || res.status === 403
-            ? `${label} 鉴权失败（${res.status}）`
-            : res.status === 429
-              ? `${label} 限流或免费额度已用尽（429）`
-              : `${label} 返回 ${res.status}`,
-      };
-    }
-    const data: unknown = await res.json();
-    const root = (data ?? {}) as {
-      candidates?: { content?: { parts?: { text?: unknown }[] } }[];
-    };
-    const parts = root.candidates?.[0]?.content?.parts ?? [];
-    const translation = parts
-      .map((p) => (typeof p.text === "string" ? p.text : ""))
-      .join("")
-      .trim();
-    if (!translation) {
-      return {
-        ok: false,
-        configured: true,
-        translation: "",
-        error: `${label} 返回空译文`,
-      };
-    }
+    const translation = await generateGemini({ prompt: user, system, timeoutMs: args.timeoutMs });
     return { ok: true, configured: true, translation, error: "" };
-  } catch {
+  } catch (error) {
     return {
       ok: false,
       configured: true,
       translation: "",
-      error: `${label} 连接失败`,
+      error: error instanceof Error ? error.message : `${label} 请求失败`,
     };
   }
 }
 
-/* The Deepgram key resolution order: the key stored server-side
-   in the settings table (passed in by the action layer, which is
-   the only side that can read the database) wins; the
-   DEEPGRAM_API_KEY server environment variable is the fallback.
-   Neither set -> "" and the Deepgram channel reports itself
-   unconfigured, exactly as before. */
-function deepgramKey(stored: string): string {
-  return stored.trim() || process.env.DEEPGRAM_API_KEY?.trim() || "";
+/* Speech provider credentials are deployment settings, not per-user values. */
+function deepgramKey(): string {
+  return process.env.DEEPGRAM_API_KEY?.trim() || "";
 }
 
-/* The Groq key resolution order: same rule as the Deepgram key —
-   the key stored server-side in the settings table (passed in by
-   the action layer) wins; the GROQ_API_KEY server environment
-   variable is the fallback. Neither set -> "" and the Groq
-   channel reports itself unconfigured. */
-function groqKey(stored: string): string {
-  return stored.trim() || process.env.GROQ_API_KEY?.trim() || "";
+function groqKey(): string {
+  return process.env.GROQ_API_KEY?.trim() || "";
 }
 
 /* ---- Telegram Login (OIDC) helpers ----
@@ -566,8 +495,11 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       return { sent: false, configured: true };
     }
   },
-  async deepgramStatus(args) {
-    const apiKey = deepgramKey(args.api_key);
+  speechConfig() {
+    return { deepgram: Boolean(deepgramKey()), groq: Boolean(groqKey()) };
+  },
+  async deepgramStatus() {
+    const apiKey = deepgramKey();
     if (!apiKey) return { configured: false, healthy: false };
     // Health probe: the projects list is a read-only authenticated
     // call — 200 means the key is accepted and the API is up. It
@@ -579,13 +511,14 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         headers: { Authorization: `Token ${apiKey}` },
         signal: AbortSignal.timeout(8000),
       });
+      void res.body?.cancel().catch(() => {});
       return { configured: true, healthy: res.ok };
     } catch {
       return { configured: true, healthy: false };
     }
   },
   async deepgramTranscribe(args) {
-    const apiKey = deepgramKey(args.api_key);
+    const apiKey = deepgramKey();
     if (!apiKey) {
       return {
         ok: false,
@@ -614,8 +547,10 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           "Content-Type": args.content_type || "audio/wav",
         },
         body: new Uint8Array(bytes),
+        signal: AbortSignal.timeout(args.fast ? 5500 : 20_000),
       });
       if (!res.ok) {
+        void res.body?.cancel().catch(() => {});
         return {
           ok: false,
           configured: true,
@@ -663,8 +598,8 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       };
     }
   },
-  async groqStatus(args) {
-    const apiKey = groqKey(args.api_key);
+  async groqStatus() {
+    const apiKey = groqKey();
     if (!apiKey) return { configured: false, healthy: false };
     // Health probe: the model list is a read-only authenticated
     // call — 200 means the key is accepted and the API is up. It
@@ -676,13 +611,14 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         headers: { Authorization: `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(8000),
       });
+      void res.body?.cancel().catch(() => {});
       return { configured: true, healthy: res.ok };
     } catch {
       return { configured: true, healthy: false };
     }
   },
   async groqTranscribe(args) {
-    const apiKey = groqKey(args.api_key);
+    const apiKey = groqKey();
     if (!apiKey) {
       return {
         ok: false,
@@ -730,10 +666,11 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           method: "POST",
           headers: { Authorization: `Bearer ${apiKey}` },
           body: form,
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(args.fast ? 5500 : 20_000),
         },
       );
       if (!res.ok) {
+        void res.body?.cancel().catch(() => {});
         return {
           ok: false,
           configured: true,
@@ -800,10 +737,8 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   async translationChannelsStatus() {
     const route = glmRoute();
     const gKey = geminiKey();
-    // Health probes — read-only calls that translate nothing and
-    // consume no translation quota:
-    // - Zhipu direct: GET the model list with the key.
-    // - Gemini: GET the model list with the key (x-goog-api-key).
+    // GLM uses its model listing; Gemini tests the actual configured
+    // model with a small, cached synthetic translation.
     const probe = async (
       url: string,
       headers: Record<string, string>,
@@ -824,11 +759,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
             Authorization: `Bearer ${zhipuKey()}`,
           })
         : Promise.resolve(false),
-      gKey
-        ? probe("https://generativelanguage.googleapis.com/v1beta/models", {
-            "x-goog-api-key": gKey,
-          })
-        : Promise.resolve(false),
+      probeGeminiModel(),
     ]);
     return {
       gemini_configured: Boolean(gKey),
@@ -853,7 +784,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         to: args.to,
         hint: args.hint,
         fast: args.fast,
-        timeoutMs: args.fast ? 20_000 : 30_000,
+        timeoutMs: args.fast ? 4000 : 15_000,
       });
     }
     return {
@@ -874,12 +805,12 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       to: args.to,
       hint: args.hint,
       fast: args.fast,
-      timeoutMs: args.fast ? 20_000 : 30_000,
+      timeoutMs: args.fast ? 4000 : 15_000,
     });
   },
   livekitEnvCreds() {
     return {
-      ws_url: process.env.LIVEKIT_WS_URL?.trim() ?? "",
+      ws_url: process.env.LIVEKIT_WS_URL?.trim() || process.env.LIVEKIT_URL?.trim() || "",
       api_key: process.env.LIVEKIT_API_KEY?.trim() ?? "",
       api_secret: process.env.LIVEKIT_API_SECRET?.trim() ?? "",
     };

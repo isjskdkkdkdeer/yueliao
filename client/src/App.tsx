@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, useEffect, useRef, useState, type ComponentProps } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Glass, TabBar } from "glisse";
 import { setFailureNoticeText } from "./rpc";
@@ -13,11 +13,6 @@ import {
 } from "./i18n";
 import { I, vibrate, type Conversation, type MorphOrigin } from "./ui";
 import { CallsPage, ChatsPage, ContactsPage, type Nav } from "./pages";
-import { ChatRoom } from "./ChatRoom";
-import { CallScreen, IncomingCallScreen, ownSignalIds } from "./CallScreen";
-import { AssistantPage } from "./ai";
-import { PreCallCheck } from "./precall";
-import { AboutPage, DesignSystemPage, SettingsPage } from "./settings";
 import {
   clearTelegramCallbackFromUrl,
   completeTelegramLogin,
@@ -26,6 +21,22 @@ import {
 } from "./telegram";
 import { mapAuthError } from "./authErrors";
 import { getSessionToken } from "./session";
+import { DeferredView, ViewLoading } from "./DeferredView";
+
+const LazyCallScreen = lazy(() => import("./CallScreen").then(mod => ({ default: mod.CallScreen })));
+const LazyIncomingCallScreen = lazy(() => import("./CallScreen").then(mod => ({ default: mod.IncomingCallScreen })));
+const CallScreen = (props: ComponentProps<typeof LazyCallScreen>) => (
+  <DeferredView overlay><LazyCallScreen {...props} /></DeferredView>
+);
+const IncomingCallScreen = (props: ComponentProps<typeof LazyIncomingCallScreen>) => (
+  <DeferredView overlay><LazyIncomingCallScreen {...props} /></DeferredView>
+);
+const ChatRoom = lazy(() => import("./ChatRoom").then(mod => ({ default: mod.ChatRoom })));
+const AssistantPage = lazy(() => import("./ai").then(mod => ({ default: mod.AssistantPage })));
+const PreCallCheck = lazy(() => import("./precall").then(mod => ({ default: mod.PreCallCheck })));
+const SettingsPage = lazy(() => import("./settings").then(mod => ({ default: mod.SettingsPage })));
+const AboutPage = lazy(() => import("./settings").then(mod => ({ default: mod.AboutPage })));
+const DesignSystemPage = lazy(() => import("./settings").then(mod => ({ default: mod.DesignSystemPage })));
 
 setFailureNoticeText((_error, message) =>
   /[一-鿿]/.test(message) ? message : t("操作失败，请检查网络后重试"),
@@ -225,7 +236,7 @@ export function App() {
   // pages, no tab bar, no call/chat overlays. There is no guest
   // entry: a logged-out visitor can only get in by registering or
   // logging in. Logged-in users never see this branch.
-  const loggedOut = settings.data?.settings.logged_out === true;
+  const loggedOut = settings.data?.settings.logged_out !== false;
 
   // ---- UI language (中越双语 + 跟随系统): once settings load,
   // seed the localStorage preference from the server's stored
@@ -239,6 +250,9 @@ export function App() {
   // accepts zh/vi).
   useUiLang();
   const serverUiLang = settings.data?.settings.ui_language;
+  useEffect(() => {
+    setCurrentUiLang(resolveUiLang(getUiLangPref() ?? "system"));
+  }, []);
   useEffect(() => {
     if (!serverUiLang) return;
     const pref = getUiLangPref() ?? seedUiLangPref(serverUiLang);
@@ -336,7 +350,6 @@ export function App() {
   useEffect(() => {
     const c = incomingQuery.data?.call;
     if (!c || incoming || waiting) return;
-    if (ownSignalIds.has(c.id)) return;
     if (handledSignalIds.current.has(c.id)) return;
     const next = {
       signalId: c.id,
@@ -357,9 +370,9 @@ export function App() {
       void api
         .getSignal({ id: incoming.signalId })
         .then((res) => {
-          if (res.status === "cancelled" || res.status === "missed") {
+          if (res.status !== "ringing" && answeringSignalRef.current !== incoming.signalId) {
             setIncoming(null);
-            notify(t("对方已取消来电"));
+            notify(t(res.status === "accepted" || res.status === "active" ? "来电已在其他设备接听" : "来电已结束"));
           }
         })
         .catch(() => {});
@@ -369,19 +382,27 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming]);
 
-  const acceptIncoming = () => {
-    if (!incoming) return;
+  const answeringSignalRef = useRef<number | null>(null);
+  const acceptSignal = (id: number) => {
+    const args = { id, response: "accepted" as const, answer_key: crypto.randomUUID() };
+    return api.respondCall(args).catch(() => api.respondCall(args));
+  };
+  const acceptIncoming = async () => {
+    if (!incoming || answeringSignalRef.current != null) return;
     const inc = incoming;
-    handledSignalIds.current.add(inc.signalId);
-    setIncoming(null);
-    void api
-      .respondCall({ id: inc.signalId, response: "accepted" })
-      .catch(() => {});
-    // Same contact -> the call screen joins the same deterministic
-    // LiveKit room the caller is waiting in.
-    setCallDir("in");
-    setCallOrigin(null);
-    setCall({ contact: inc.contact, kind: inc.kind, signalId: inc.signalId });
+    answeringSignalRef.current = inc.signalId;
+    try {
+      await acceptSignal(inc.signalId);
+      handledSignalIds.current.add(inc.signalId);
+      setIncoming(null);
+      setCallDir("in");
+      setCallOrigin(null);
+      setCall({ contact: inc.contact, kind: inc.kind, signalId: inc.signalId });
+    } catch (error) {
+      notify(t(error instanceof Error ? error.message : "接听失败，请重试"));
+    } finally {
+      answeringSignalRef.current = null;
+    }
   };
 
   // 忽略 (WeChat-style): the screen simply goes away. No response
@@ -389,21 +410,27 @@ export function App() {
   // just expires into a missed call. The handled set keeps the
   // still-ringing signal from re-raising this screen.
   const ignoreIncoming = () => {
-    if (!incoming) return;
+    if (!incoming || answeringSignalRef.current != null) return;
     handledSignalIds.current.add(incoming.signalId);
     setIncoming(null);
     vibrate(6);
   };
 
-  const declineIncoming = () => {
-    if (!incoming) return;
+  const declineIncoming = async () => {
+    if (!incoming || answeringSignalRef.current != null) return;
     const inc = incoming;
+    answeringSignalRef.current = inc.signalId;
+    try {
+      await api.respondCall({ id: inc.signalId, response: "declined" });
+    } catch (error) {
+      notify(t(error instanceof Error ? error.message : "操作失败，请重试"));
+      return;
+    } finally {
+      answeringSignalRef.current = null;
+    }
     handledSignalIds.current.add(inc.signalId);
     setIncoming(null);
     vibrate(10);
-    void api
-      .respondCall({ id: inc.signalId, response: "declined" })
-      .catch(() => {});
     // A refused call still belongs in the log, as a missed one.
     void api
       .logCall({
@@ -425,9 +452,9 @@ export function App() {
       void api
         .getSignal({ id: waiting.signalId })
         .then((res) => {
-          if (res.status === "cancelled" || res.status === "missed") {
+          if (res.status !== "ringing" && answeringSignalRef.current !== waiting.signalId) {
             setWaiting(null);
-            notify(t("对方已取消来电"));
+            notify(t(res.status === "accepted" || res.status === "active" ? "来电已在其他设备接听" : "来电已结束"));
           }
         })
         .catch(() => {});
@@ -436,31 +463,39 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting]);
 
-  const acceptWaiting = () => {
-    if (!waiting) return;
+  const acceptWaiting = async () => {
+    if (!waiting || answeringSignalRef.current != null) return;
     const w = waiting;
-    handledSignalIds.current.add(w.signalId);
-    setWaiting(null);
-    void api
-      .respondCall({ id: w.signalId, response: "accepted" })
-      .catch(() => {});
-    // Switching calls: the current CallScreen unmounts (its own
-    // cleanup ends that call) and the new one joins the waiting
-    // contact's room.
-    setCallDir("in");
-    setCallOrigin(null);
-    setCall({ contact: w.contact, kind: w.kind, signalId: w.signalId });
+    answeringSignalRef.current = w.signalId;
+    try {
+      await acceptSignal(w.signalId);
+      handledSignalIds.current.add(w.signalId);
+      setWaiting(null);
+      setCallDir("in");
+      setCallOrigin(null);
+      setCall({ contact: w.contact, kind: w.kind, signalId: w.signalId });
+    } catch (error) {
+      notify(t(error instanceof Error ? error.message : "接听失败，请重试"));
+    } finally {
+      answeringSignalRef.current = null;
+    }
   };
 
-  const declineWaiting = () => {
-    if (!waiting) return;
+  const declineWaiting = async () => {
+    if (!waiting || answeringSignalRef.current != null) return;
     const w = waiting;
+    answeringSignalRef.current = w.signalId;
+    try {
+      await api.respondCall({ id: w.signalId, response: "declined" });
+    } catch (error) {
+      notify(t(error instanceof Error ? error.message : "操作失败，请重试"));
+      return;
+    } finally {
+      answeringSignalRef.current = null;
+    }
     handledSignalIds.current.add(w.signalId);
     setWaiting(null);
     vibrate(10);
-    void api
-      .respondCall({ id: w.signalId, response: "declined" })
-      .catch(() => {});
     void api
       .logCall({
         contact_id: w.contact.id,
@@ -562,24 +597,30 @@ export function App() {
               </>
             )}
           </main>
+        ) : settings.isPending ? (
+          <ViewLoading />
         ) : loggedOut ? (
           /* Auth gate: logged out means the welcome/register view
              is the whole app. SettingsPage renders it from its own
              logged_out branch (hero, register card, login link,
              language selector, terms/privacy pages). */
           <main className="relative min-h-0 flex-1 overflow-hidden">
-            <SettingsPage
-              settings={settings.data?.settings}
-              loading={settings.isPending}
-              loadError={settings.isError}
-              onRetry={() => void settings.refetch()}
-              onOpenDesign={() => setPushView("design")}
-              onOpenAbout={() => setPushView("about")}
-              notify={notify}
-            />
+            <DeferredView>
+              <SettingsPage
+                settings={settings.data?.settings}
+                loading={settings.isPending}
+                loadError={settings.isError}
+                onRetry={() => void settings.refetch()}
+                onOpenDesign={() => setPushView("design")}
+                onOpenAbout={() => setPushView("about")}
+                notify={notify}
+              />
+            </DeferredView>
           </main>
         ) : call ? (
           <CallScreen
+            key={call.signalId ?? `out-${call.contact.id}-${call.kind}`}
+            onEndedNotice={notify}
             contact={call.contact}
             kind={call.kind}
             settings={settings.data?.settings}
@@ -624,15 +665,17 @@ export function App() {
             {tab === "calls" ? <CallsPage nav={nav} /> : null}
             {tab === "chats" ? <ChatsPage nav={nav} /> : null}
             {tab === "settings" ? (
-              <SettingsPage
-                settings={settings.data?.settings}
-                loading={settings.isPending}
-                loadError={settings.isError}
-                onRetry={() => void settings.refetch()}
-                onOpenDesign={() => setPushView("design")}
-                onOpenAbout={() => setPushView("about")}
-                notify={notify}
-              />
+              <DeferredView>
+                <SettingsPage
+                  settings={settings.data?.settings}
+                  loading={settings.isPending}
+                  loadError={settings.isError}
+                  onRetry={() => void settings.refetch()}
+                  onOpenDesign={() => setPushView("design")}
+                  onOpenAbout={() => setPushView("about")}
+                  notify={notify}
+                />
+              </DeferredView>
             ) : null}
           </div>
         </main>
@@ -665,32 +708,38 @@ export function App() {
 
         {/* Push views */}
         {pushView === "design" ? (
-          <DesignSystemPage onBack={() => setPushView(null)} />
+          <DeferredView overlay><DesignSystemPage onBack={() => setPushView(null)} /></DeferredView>
         ) : null}
-        {pushView === "about" ? <AboutPage onBack={() => setPushView(null)} /> : null}
+        {pushView === "about" ? (
+          <DeferredView overlay><AboutPage onBack={() => setPushView(null)} /></DeferredView>
+        ) : null}
 
         {/* Full-screen tool: AI 助手 */}
         {tool === "assistant" ? (
-          <AssistantPage onBack={() => setTool(null)} notify={notify} origin={toolOrigin} />
+          <DeferredView overlay>
+            <AssistantPage onBack={() => setTool(null)} notify={notify} origin={toolOrigin} />
+          </DeferredView>
         ) : null}
 
         {/* Chat room */}
         {chatConv ? (
-          <ChatRoom
-            conversation={chatConv}
-            settings={settings.data?.settings}
-            origin={chatOrigin}
-            onBack={() => setChatConv(null)}
-            onCall={(kind, origin) => {
-              setCallOrigin(origin ?? null);
-              setPendingCall({
-                contact: { id: chatConv.contact_id, name: chatConv.contact_name },
-                kind,
-              });
-            }}
-            notify={notify}
-            celebrate={celebrate}
-          />
+          <DeferredView overlay>
+            <ChatRoom
+              conversation={chatConv}
+              settings={settings.data?.settings}
+              origin={chatOrigin}
+              onBack={() => setChatConv(null)}
+              onCall={(kind, origin) => {
+                setCallOrigin(origin ?? null);
+                setPendingCall({
+                  contact: { id: chatConv.contact_id, name: chatConv.contact_name },
+                  kind,
+                });
+              }}
+              notify={notify}
+              celebrate={celebrate}
+            />
+          </DeferredView>
         ) : null}
 
           </>
@@ -700,17 +749,19 @@ export function App() {
             started the outgoing call; confirming promotes the
             pending call into the full call screen. */}
         {pendingCall && !call && !loggedOut ? (
-          <PreCallCheck
-            contactName={pendingCall.contact.name}
-            kind={pendingCall.kind}
-            onCancel={() => setPendingCall(null)}
-            onConfirm={() => {
-              const p = pendingCall;
-              setPendingCall(null);
-              setCallDir("out");
-              setCall({ contact: p.contact, kind: p.kind, signalId: null });
-            }}
-          />
+          <DeferredView overlay>
+            <PreCallCheck
+              contactName={pendingCall.contact.name}
+              kind={pendingCall.kind}
+              onCancel={() => setPendingCall(null)}
+              onConfirm={() => {
+                const p = pendingCall;
+                setPendingCall(null);
+                setCallDir("out");
+                setCall({ contact: p.contact, kind: p.kind, signalId: null });
+              }}
+            />
+          </DeferredView>
         ) : null}
 
         {/* Call-waiting banner: a second call ringing while this
@@ -749,8 +800,9 @@ export function App() {
             .vt-aha treatment instead: a slower rise, one halo ring
             breathing out behind the pill, the sparkle settling in.
             Same slot, same glass — never a modal, never stacked. */}
+        <span role="status" aria-atomic="true" className="sr-only">{toast?.msg ?? ""}</span>
         {toast ? (
-          <div key={toast.key} className="pointer-events-none absolute inset-x-0 bottom-28 z-[60] flex justify-center px-6">
+          <div key={toast.key} aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-28 z-[60] flex justify-center px-6">
             {toast.milestone ? (
               <div className="vt-aha-in relative">
                 <span

@@ -2,7 +2,12 @@
 // Field props mirror the Zod request schemas the server enforces (same
 // derivation as @hatch/space-sdk/fields' actionFields macro).
 export const FIELDS = {
-  "listContacts": {},
+  "listContacts": {
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
+    }
+  },
   "addFriendById": {
     "yueliao_id": {
       "name": "yueliao_id",
@@ -15,6 +20,10 @@ export const FIELDS = {
       "minLength": 1,
       "required": true,
       "maxLength": 40
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
     }
   },
   "addContact": {
@@ -82,6 +91,35 @@ export const FIELDS = {
       "step": 1,
       "required": true,
       "min": 1
+    },
+    "before_id": {
+      "name": "before_id",
+      "type": "number",
+      "step": 1,
+      "min": 1
+    },
+    "limit": {
+      "name": "limit",
+      "type": "number",
+      "step": 1,
+      "min": 1,
+      "max": 150
+    }
+  },
+  "markConversationRead": {
+    "conversation_id": {
+      "name": "conversation_id",
+      "type": "number",
+      "step": 1,
+      "required": true,
+      "min": 1
+    },
+    "through_id": {
+      "name": "through_id",
+      "type": "number",
+      "step": 1,
+      "required": true,
+      "min": 1
     }
   },
   "sendMessage": {
@@ -100,6 +138,14 @@ export const FIELDS = {
       "minLength": 1,
       "required": true,
       "maxLength": 1000
+    },
+    "source_lang": {
+      "name": "source_lang"
+    },
+    "client_message_id": {
+      "name": "client_message_id",
+      "minLength": 1,
+      "maxLength": 128
     },
     "translation_override": {
       "name": "translation_override",
@@ -192,9 +238,18 @@ export const FIELDS = {
     },
     "kind": {
       "name": "kind"
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
     }
   },
-  "pollIncomingCall": {},
+  "pollIncomingCall": {
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
+    }
+  },
   "respondCall": {
     "id": {
       "name": "id",
@@ -203,8 +258,15 @@ export const FIELDS = {
       "required": true,
       "min": 1
     },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
+    },
     "response": {
       "name": "response"
+    },
+    "answer_key": {
+      "name": "answer_key"
     }
   },
   "cancelSignal": {
@@ -214,6 +276,10 @@ export const FIELDS = {
       "step": 1,
       "required": true,
       "min": 1
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
     }
   },
   "getSignal": {
@@ -223,6 +289,23 @@ export const FIELDS = {
       "step": 1,
       "required": true,
       "min": 1
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
+    }
+  },
+  "markCallReady": {
+    "id": {
+      "name": "id",
+      "type": "number",
+      "step": 1,
+      "required": true,
+      "min": 1
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
     }
   },
   "translateText": {
@@ -289,6 +372,17 @@ export const FIELDS = {
       "required": true,
       "maxLength": 80
     },
+    "revision": {
+      "name": "revision",
+      "type": "number",
+      "step": 1,
+      "min": 1,
+      "max": 1000
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
+    },
     "who": {
       "name": "who"
     },
@@ -338,6 +432,10 @@ export const FIELDS = {
       "step": 1,
       "min": 1,
       "max": 200
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
     }
   },
   "askAssistant": {
@@ -368,18 +466,16 @@ export const FIELDS = {
   },
   "clearTranslations": {},
   "livekitToken": {
-    "contact_id": {
-      "name": "contact_id",
+    "signal_id": {
+      "name": "signal_id",
       "type": "number",
       "step": 1,
+      "required": true,
       "min": 1
     },
-    "contact_name": {
-      "name": "contact_name",
-      "maxLength": 40
-    },
-    "kind": {
-      "name": "kind"
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
     }
   },
   "livekitStatus": {},
@@ -483,7 +579,12 @@ export const FIELDS = {
     }
   },
   "livekitDiagInfo": {},
-  "getSettings": {},
+  "getSettings": {
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
+    }
+  },
   "updateSettings": {
     "profile_name": {
       "name": "profile_name",
@@ -544,6 +645,10 @@ export const FIELDS = {
     "logged_out": {
       "name": "logged_out"
     },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
+    },
     "livekit_ws_url": {
       "name": "livekit_ws_url",
       "maxLength": 300
@@ -589,6 +694,10 @@ export const FIELDS = {
     },
     "purpose": {
       "name": "purpose"
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
     }
   },
   "registerAccount": {
@@ -642,6 +751,10 @@ export const FIELDS = {
     },
     "code": {
       "name": "code"
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
     }
   },
   "changePassword": {
@@ -656,9 +769,21 @@ export const FIELDS = {
       "minLength": 6,
       "required": true,
       "maxLength": 64
+    },
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
     }
   },
   "getTelegramAuthConfig": {},
+  "checkTelegramLoginReady": {
+    "redirect_uri": {
+      "name": "redirect_uri",
+      "minLength": 1,
+      "required": true,
+      "maxLength": 500
+    }
+  },
   "loginWithTelegram": {
     "code": {
       "name": "code",
@@ -685,7 +810,12 @@ export const FIELDS = {
       "maxLength": 128
     }
   },
-  "deleteAccount": {}
+  "deleteAccount": {
+    "session_token": {
+      "name": "session_token",
+      "maxLength": 128
+    }
+  }
 } as const;
 
 export type FieldProps = {

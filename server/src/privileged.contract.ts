@@ -14,14 +14,13 @@ export const privileged = definePrivilegedContracts({
     }),
     response: z.object({ sent: z.boolean(), configured: z.boolean() }),
   },
+  speechConfig: {
+    request: z.object({}),
+    response: z.object({ deepgram: z.boolean(), groq: z.boolean() }),
+  },
   deepgramStatus: {
-    // `api_key` is the Deepgram key stored server-side in the
-    // settings table (the LiveKit-credential pattern), read by the
-    // action layer and passed in here; "" when none is stored, in
-    // which case the handler falls back to the DEEPGRAM_API_KEY
-    // server environment variable. The key never reaches the
-    // client either way.
-    request: z.object({ api_key: z.string().default("") }),
+    // api_key is accepted for internal compatibility but ignored.
+    request: z.object({}),
     response: z.object({ configured: z.boolean(), healthy: z.boolean() }),
   },
   deepgramTranscribe: {
@@ -29,7 +28,8 @@ export const privileged = definePrivilegedContracts({
       audio_base64: z.string(),
       content_type: z.string(),
       language: z.enum(["zh", "vi"]),
-      // Stored-settings key, same rule as deepgramStatus above.
+      fast: z.boolean().default(false),
+      // Accepted for internal compatibility but ignored; credentials are env-only.
       api_key: z.string().default(""),
     }),
     response: z.object({
@@ -48,13 +48,8 @@ export const privileged = definePrivilegedContracts({
     }),
   },
   groqStatus: {
-    // `api_key` is the Groq key stored server-side in the
-    // settings table (the LiveKit-credential pattern), read by
-    // the action layer and passed in here; "" when none is
-    // stored, in which case the handler falls back to the
-    // GROQ_API_KEY server environment variable. The key never
-    // reaches the client either way.
-    request: z.object({ api_key: z.string().default("") }),
+    // api_key is accepted for internal compatibility but ignored.
+    request: z.object({}),
     response: z.object({ configured: z.boolean(), healthy: z.boolean() }),
   },
   groqTranscribe: {
@@ -62,7 +57,8 @@ export const privileged = definePrivilegedContracts({
       audio_base64: z.string(),
       content_type: z.string(),
       language: z.enum(["zh", "vi"]),
-      // Stored-settings key, same rule as groqStatus above.
+      fast: z.boolean().default(false),
+      // Accepted for internal compatibility but ignored; credentials are env-only.
       api_key: z.string().default(""),
     }),
     response: z.object({
@@ -96,8 +92,7 @@ export const privileged = definePrivilegedContracts({
       glm_route: z.enum(["direct", "none"]),
     }),
   },
-  // Configured + health for the status page. Health probes are
-  // read-only calls that translate nothing (see handlers).
+  // Configured + health for the status page. Gemini uses a cached synthetic sample.
   translationChannelsStatus: {
     request: z.object({}),
     response: z.object({

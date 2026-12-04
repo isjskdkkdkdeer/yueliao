@@ -1,0 +1,25 @@
+name: Verify
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            server/package-lock.json
+      - run: npm run install:all
+      - run: npm run check:fields
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run test:upgrade
+      - run: node --test tests/call-lifecycle.mjs tests/provider-and-network.test.mjs
+      - run: npm run test:smoke

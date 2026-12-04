@@ -35,9 +35,11 @@ export type ApiResponse<
 type RequestInput<T> = T extends { _input: infer I } ? I : T;
 type ResponseOutput<T> = T extends { _output: infer O } ? O : T;
 
+type ActionOptions = { signal?: AbortSignal };
+
 export type ActionClient<A extends Record<string, unknown>> = {
   [K in keyof A]: A[K] extends { request: infer Req; response: infer Res }
-    ? (args: RequestInput<Req>) => Promise<ResponseOutput<Res>>
+    ? (args: RequestInput<Req>, options?: ActionOptions) => Promise<ResponseOutput<Res>>
     : A[K] extends (...args: infer P) => infer R
       ? (...args: P) => Promise<Awaited<R>>
       : (args: never) => Promise<unknown>;
@@ -53,10 +55,12 @@ function createActionCallId(): string {
 }
 
 export function createActionClient<A extends Record<string, unknown>>(): ActionClient<A> {
-  const invokeAction = async (name: string, args: unknown): Promise<unknown> => {
+  const invokeAction = async (name: string, args: unknown, options?: ActionOptions): Promise<unknown> => {
     const actionCallId = createActionCallId();
     const response = await fetch("/actions", {
       method: "POST",
+      credentials: "same-origin",
+      signal: options?.signal,
       headers: {
         "content-type": "application/json",
         // Request correlation; the server also reads `actionCallId` from the body.
@@ -84,6 +88,24 @@ export function createActionClient<A extends Record<string, unknown>>(): ActionC
           : `HTTP ${response.status}`;
       throw new Error(`action ${name} error: ${detail}`);
     }
+    const changesIdentity = [
+      "registerAccount", "loginWithPassword", "loginWithCode", "loginWithTelegram", "deleteAccount",
+    ].includes(name) || (name === "updateSettings" &&
+      (args as { logged_out?: boolean } | null)?.logged_out === true);
+    if (changesIdentity) {
+      // Do not let a late response or fresh cache from a former account
+      // reappear on the next user's screen.
+      const privateKeys = new Set([
+        "settings", "incoming-call", "contacts", "conversations", "messages",
+        "calls", "translations", "glossary", "settings-counts", "feedback",
+      ]);
+      const scope = { predicate: (query: { queryKey: readonly unknown[] }) =>
+        privateKeys.has(String(query.queryKey[0])) };
+      await spaceQueryClient.cancelQueries(scope);
+      spaceQueryClient.removeQueries(scope);
+      const settings = (body?.data as { settings?: unknown } | undefined)?.settings;
+      if (settings) spaceQueryClient.setQueryData(["settings"], { settings });
+    }
     return body?.data;
   };
 
@@ -103,7 +125,7 @@ export function createActionClient<A extends Record<string, unknown>>(): ActionC
       if (name === "then" || name === "catch" || name === "finally") {
         return undefined;
       }
-      return (args: unknown) => invokeAction(name, args);
+      return (args: unknown, options?: ActionOptions) => invokeAction(name, args, options);
     },
   });
 }
