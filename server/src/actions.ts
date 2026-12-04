@@ -76,7 +76,8 @@ function glossaryHint(pairs: { zh: string; vi: string }[]): string {
    default), then GLM-4-Flash (direct Zhipu only, when
    ZHIPU_API_KEY is set). All keys live in the server environment
    behind the privileged handlers; nothing reaches the client.
-   OpenRouter is no longer used anywhere.
+   When OPENROUTER_API_KEY is configured, prefer the exclusive free-model
+   route instead, with no automatic paid or cross-provider fallback.
 
    Failover mirrors the STT router (task 04): a failure moves the
    router to the next channel for a 60s cooldown, every switch is
@@ -154,6 +155,7 @@ async function translationRollup(ctx: Ctx) {
   ]);
   const chars = (channel: string) => rows.find((row) => row.channel === channel)?.chars ?? 0;
   return {
+    openrouter_month_chars: chars("openrouter"),
     gemini_month_chars: chars("gemini"),
     glm_month_chars: chars("glm"),
     inference_month_chars: chars("inference"),
@@ -186,7 +188,7 @@ async function logTranslationSwitch(
    ones, so an unconfigured deployment's translations are counted
    too. It is NOT a routing channel: it never appears in
    TRANSLATE_CHANNEL_ORDER or the failover state. */
-type TranslateUsageChannel = TranslateChannel | "inference";
+type TranslateUsageChannel = TranslateChannel | "inference" | "openrouter";
 
 async function recordTranslationUsage(
   ctx: Ctx,
@@ -258,6 +260,17 @@ async function translateViaChannels(
 ): Promise<string> {
   if (from === to) throw new Error("请选择两种不同的翻译语言");
   const config = await ctx.executePrivileged(privileged.translationConfig, {});
+  // A deliberate provider switch: do not redirect a free-model failure
+  // to a different (potentially billed) provider or treat it as success.
+  if (config.openrouter_configured) {
+    await requireSessionAccount(ctx);
+    const hint = fast ? "" : glossaryHint(await loadGlossaryPairs(ctx));
+    const result = await ctx.executePrivileged(privileged.openrouterTranslate, { text, from, to, hint, fast });
+    if (!result.ok) throw new Error(result.error || "OpenRouter 暂时无法翻译");
+    if (!isUsableTranslation(text, result.translation, from)) throw new Error("OpenRouter 暂时无法翻译");
+    await recordTranslationUsage(ctx, "openrouter", text.length);
+    return result.translation;
+  }
   const configured = translationOrder(config);
   const hint = configured.length > 0 ? glossaryHint(await loadGlossaryPairs(ctx)) : "";
   if (configured.length === 0) {
@@ -415,6 +428,9 @@ const transcribeSpeechResponse = z.object({
 });
 
 const translationStatusResponse = z.object({
+  openrouter_configured: z.boolean(),
+  openrouter_healthy: z.boolean(),
+  openrouter_error: z.string(),
   gemini_configured: z.boolean(),
   gemini_healthy: z.boolean(),
   glm_configured: z.boolean(),
@@ -425,7 +441,7 @@ const translationStatusResponse = z.object({
   // The channel the translation router would use right now.
   // "inference" = no external channel is configured, so the
   // platform's built-in engine serves (the pre-task-05 route).
-  active_channel: z.enum(["gemini", "glm", "inference"]),
+  active_channel: z.enum(["openrouter", "gemini", "glm", "inference"]),
   // This month's real usage in source characters, split per
   // channel — summed from translation_usage rows of that channel
   // only, written only by successful calls. inference_month_chars
@@ -434,6 +450,7 @@ const translationStatusResponse = z.object({
   // total INCLUDING the built-in engine, so it grows with every
   // successful translation even when nothing external is
   // configured.
+  openrouter_month_chars: z.number(),
   gemini_month_chars: z.number(),
   glm_month_chars: z.number(),
   inference_month_chars: z.number(),
@@ -485,12 +502,16 @@ const serviceStatusResponse = z.object({
     ),
   }),
   translation: z.object({
+    openrouter_configured: z.boolean(),
+    openrouter_healthy: z.boolean(),
+    openrouter_error: z.string(),
     gemini_configured: z.boolean(),
     gemini_healthy: z.boolean(),
     glm_configured: z.boolean(),
     glm_route: z.enum(["direct", "none"]),
     glm_healthy: z.boolean(),
-    active_channel: z.enum(["gemini", "glm", "inference"]),
+    active_channel: z.enum(["openrouter", "gemini", "glm", "inference"]),
+    openrouter_month_chars: z.number(),
     gemini_month_chars: z.number(),
     glm_month_chars: z.number(),
     inference_month_chars: z.number(),
@@ -546,6 +567,7 @@ const settingsOut = z.object({
   theme: z.enum(["system", "light", "dark", "night"]),
   subtitle_size: z.enum(["small", "standard", "large"]),
   auto_translate: z.boolean(),
+  caption_final_only: z.boolean(),
   notify_messages: z.boolean(),
   notify_calls: z.boolean(),
   show_online: z.boolean(),
@@ -643,6 +665,7 @@ async function readSettings(
     subtitle_size:
       subtitle === "small" || subtitle === "large" ? subtitle : "standard",
     auto_translate: map.get("auto_translate") !== "0",
+    caption_final_only: ctx.captionFinalOnly === true,
     notify_messages: map.get("notify_messages") !== "0",
     notify_calls: map.get("notify_calls") !== "0",
     show_online: map.get("show_online") !== "0",
@@ -1455,6 +1478,7 @@ export const Actions = {
     privileged: [
       privileged.translationConfig,
       privileged.geminiTranslate,
+      privileged.openrouterTranslate,
       privileged.glmTranslate,
     ],
     async handler(ctx, args) {
@@ -1784,6 +1808,7 @@ export const Actions = {
     privileged: [
       privileged.translationConfig,
       privileged.geminiTranslate,
+      privileged.openrouterTranslate,
       privileged.glmTranslate,
     ],
     async handler(ctx, args) {
@@ -1815,6 +1840,7 @@ export const Actions = {
     privileged: [
       privileged.translationConfig,
       privileged.geminiTranslate,
+      privileged.openrouterTranslate,
       privileged.glmTranslate,
     ],
     async handler(ctx, args) {
@@ -2350,7 +2376,7 @@ export const Actions = {
   // ---------- Translation channels (Gemini primary / GLM second) ----------
   getTranslationStatus: defineAction({
     description:
-      "Reports the two zh<->vi translation channels — Gemini (primary; Google AI Studio free tier) and GLM-4-Flash (second; direct Zhipu only): each one's configured state (server env key presence only, keys never leave the server) and health from provider diagnostics, the channel the router would use now ('inference' when no external channel is configured and the platform's built-in engine serves), this month's real per-channel usage in source characters from the usage table — including the built-in engine's own 'inference' rows and an all-channels month total — and recent failover switch records.",
+      "Reports the available zh<->vi translation channels — OpenRouter free models, Gemini, and GLM-4-Flash: each one's configured state (server env key presence only, keys never leave the server) and health from provider diagnostics, the channel the router would use now ('inference' when no external channel is configured and the platform's built-in engine serves), this month's real per-channel usage in source characters from the usage table — including the built-in engine's own 'inference' rows and an all-channels month total — and recent failover switch records.",
     request: z.object({}),
     response: translationStatusResponse,
     privileged: [privileged.translationChannelsStatus],
@@ -2363,7 +2389,7 @@ export const Actions = {
       );
       return {
         ...status,
-        active_channel: translationOrder(status)[0] ?? "inference",
+        active_channel: status.openrouter_configured ? "openrouter" : (translationOrder(status)[0] ?? "inference"),
         ...(await translationRollup(ctx)),
       };
     },
@@ -2455,7 +2481,7 @@ export const Actions = {
         },
         translation: {
           ...trStatus,
-          active_channel: translationOrder(trStatus)[0] ?? "inference",
+          active_channel: trStatus.openrouter_configured ? "openrouter" : (translationOrder(trStatus)[0] ?? "inference"),
           ...trRollup,
         },
         // TTS is the device's own system speech synthesis —
@@ -2577,6 +2603,7 @@ export const Actions = {
     privileged: [
       privileged.translationConfig,
       privileged.geminiTranslate,
+      privileged.openrouterTranslate,
       privileged.glmTranslate,
     ],
     async handler(ctx, args) {

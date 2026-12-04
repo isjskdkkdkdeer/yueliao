@@ -1,3 +1,4 @@
+import { openRouterKey, openRouterTranslate, probeOpenRouter } from "./openrouter.js";
 // Host-only capabilities: reading service configuration from the
 // server environment and calling keyed third-party APIs (Resend
 // mail, Deepgram + Groq Whisper speech-to-text, the zh<->vi
@@ -108,6 +109,7 @@ export const privileged = definePrivilegedContracts({
   translationConfig: {
     request: z.object({}),
     response: z.object({
+      openrouter_configured: z.boolean(),
       gemini_configured: z.boolean(),
       glm_configured: z.boolean(),
       // "direct" = ZHIPU_API_KEY set (straight to Zhipu);
@@ -119,6 +121,9 @@ export const privileged = definePrivilegedContracts({
   translationChannelsStatus: {
     request: z.object({}),
     response: z.object({
+      openrouter_configured: z.boolean(),
+      openrouter_healthy: z.boolean(),
+      openrouter_error: z.string(),
       gemini_configured: z.boolean(),
       gemini_healthy: z.boolean(),
       glm_configured: z.boolean(),
@@ -144,6 +149,21 @@ export const privileged = definePrivilegedContracts({
     }),
   },
   geminiTranslate: {
+    request: z.object({
+      text: z.string(),
+      from: z.enum(["zh", "vi"]),
+      to: z.enum(["zh", "vi"]),
+      hint: z.string(),
+      fast: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      configured: z.boolean(),
+      translation: z.string(),
+      error: z.string(),
+    }),
+  },
+  openrouterTranslate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),
@@ -729,6 +749,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   translationConfig() {
     const route = glmRoute();
     return {
+      openrouter_configured: Boolean(openRouterKey()),
       gemini_configured: Boolean(geminiKey()),
       glm_configured: route !== "none",
       glm_route: route,
@@ -737,6 +758,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   async translationChannelsStatus() {
     const route = glmRoute();
     const gKey = geminiKey();
+    const useOpenRouter = Boolean(openRouterKey());
     // GLM uses its model listing; Gemini tests the actual configured
     // model with a small, cached synthetic translation.
     const probe = async (
@@ -753,15 +775,19 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         return false;
       }
     };
-    const [directHealthy, geminiHealthy] = await Promise.all([
-      route === "direct"
+    const [directHealthy, geminiHealthy, openRouterHealth] = await Promise.all([
+      route === "direct" && !useOpenRouter
         ? probe("https://open.bigmodel.cn/api/paas/v4/models", {
             Authorization: `Bearer ${zhipuKey()}`,
           })
         : Promise.resolve(false),
-      probeGeminiModel(),
+      useOpenRouter ? Promise.resolve(false) : probeGeminiModel(),
+      probeOpenRouter(),
     ]);
     return {
+      openrouter_configured: useOpenRouter,
+      openrouter_healthy: openRouterHealth.ok,
+      openrouter_error: useOpenRouter ? openRouterHealth.error : "",
       gemini_configured: Boolean(gKey),
       gemini_healthy: geminiHealthy,
       glm_configured: route !== "none",
@@ -769,6 +795,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       glm_healthy: route === "direct" ? directHealthy : false,
     };
   },
+  openrouterTranslate: openRouterTranslate,
   async glmTranslate(args) {
     // Backup channel: straight to Zhipu's GLM-4-Flash (free tier),
     // direct only — the old OpenRouter GLM route is removed.

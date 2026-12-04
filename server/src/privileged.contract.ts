@@ -85,6 +85,7 @@ export const privileged = definePrivilegedContracts({
   translationConfig: {
     request: z.object({}),
     response: z.object({
+      openrouter_configured: z.boolean(),
       gemini_configured: z.boolean(),
       glm_configured: z.boolean(),
       // "direct" = ZHIPU_API_KEY set (straight to Zhipu);
@@ -96,6 +97,9 @@ export const privileged = definePrivilegedContracts({
   translationChannelsStatus: {
     request: z.object({}),
     response: z.object({
+      openrouter_configured: z.boolean(),
+      openrouter_healthy: z.boolean(),
+      openrouter_error: z.string(),
       gemini_configured: z.boolean(),
       gemini_healthy: z.boolean(),
       glm_configured: z.boolean(),
@@ -121,6 +125,21 @@ export const privileged = definePrivilegedContracts({
     }),
   },
   geminiTranslate: {
+    request: z.object({
+      text: z.string(),
+      from: z.enum(["zh", "vi"]),
+      to: z.enum(["zh", "vi"]),
+      hint: z.string(),
+      fast: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      configured: z.boolean(),
+      translation: z.string(),
+      error: z.string(),
+    }),
+  },
+  openrouterTranslate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),

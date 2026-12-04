@@ -99,3 +99,107 @@ test("AudioWorklet emits correctly ordered bounded PCM blocks and no local playb
   assert.equal(posted[1][0], 32);
   assert.equal(output.every(sample => sample === 0), true);
 });
+
+const or = await import("../server/dist/openrouter.js");
+const { Actions } = await import("../server/dist/actions.js");
+const oldRouterKey = process.env.OPENROUTER_API_KEY;
+const oldRouterModel = process.env.OPENROUTER_MODEL;
+beforeEach(() => {
+  delete process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_MODEL;
+});
+afterEach(() => {
+  if (oldRouterKey === undefined) delete process.env.OPENROUTER_API_KEY;
+  else process.env.OPENROUTER_API_KEY = oldRouterKey;
+  if (oldRouterModel === undefined) delete process.env.OPENROUTER_MODEL;
+  else process.env.OPENROUTER_MODEL = oldRouterModel;
+});
+
+const sample = { text: "你在干什么", from: "zh", to: "vi", hint: "", fast: true };
+
+test("OpenRouter send uses server credential, fixed endpoint and a free model", async () => {
+  process.env.OPENROUTER_API_KEY = "fake-for-local-test";
+  globalThis.fetch = async (url, config) => {
+    assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
+    assert.equal(config.headers.Authorization, "Bearer fake-for-local-test");
+    const request = JSON.parse(config.body);
+    assert.equal(request.model, or.DEFAULT_OPENROUTER_MODEL);
+    assert.equal(request.provider.data_collection, "deny");
+    assert.equal(request.messages.at(-1).content, sample.text);
+    assert.equal(request.stream, false);
+    assert.equal(request.models, undefined);
+    return Response.json({ choices: [{ message: { content: "Bạn đang làm gì?" } }] });
+  };
+  assert.deepEqual(await or.openRouterTranslate(sample), {
+    ok: true, configured: true, translation: "Bạn đang làm gì?", error: "",
+  });
+});
+
+test("OpenRouter paid-model overrides cannot issue any request", async () => {
+  process.env.OPENROUTER_API_KEY = "fake-for-local-test";
+  process.env.OPENROUTER_MODEL = "openai/gpt-4.1-mini";
+  let called = false;
+  globalThis.fetch = () => { called = true; throw new Error("unexpected external fetch"); };
+  assert.equal((await or.openRouterTranslate(sample)).error, or.OPENROUTER_ERRORS.paidModel);
+  assert.equal(called, false);
+});
+
+test("OpenRouter reports 429, stops on truncated output, and conceals provider response strings", async () => {
+  process.env.OPENROUTER_API_KEY = "fake-for-local-test";
+  globalThis.fetch = async () => new Response("never show upstream body", { status: 429 });
+  const limited = await or.openRouterTranslate(sample);
+  assert.equal(limited.error, or.OPENROUTER_ERRORS.rate);
+  assert.equal(limited.translation, "");
+  globalThis.fetch = async () => Response.json({
+    choices: [{ finish_reason: "length", message: { content: "incomplete" } }],
+  });
+  assert.equal((await or.openRouterTranslate(sample)).ok, false);
+  globalThis.fetch = async () => { throw new Error("potentially sensitive transport detail"); };
+  assert.equal((await or.openRouterTranslate(sample)).error, or.OPENROUTER_ERRORS.network);
+});
+
+test("OpenRouter service diagnostic reuses a synthetic check, not a real chat message", async () => {
+  process.env.OPENROUTER_API_KEY = "test-probe-key";
+  process.env.OPENROUTER_MODEL = "openrouter/free";
+  const observed = [];
+  globalThis.fetch = async (_url, config) => {
+    observed.push(JSON.parse(config.body));
+    return Response.json({ choices: [{ message: { content: "Xin chào" } }] });
+  };
+  const [one, two] = await Promise.all([or.probeOpenRouter(), or.probeOpenRouter()]);
+  assert.equal(one.ok && two.ok, true);
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0].model, "openrouter/free");
+  assert.equal(observed[0].messages.at(-1).content, "你好");
+});
+
+test("configured OpenRouter failure never sends chat text to Gemini or GLM", async () => {
+  const calls = [];
+  let activeAccount = false;
+  const date = new Date();
+  const db = {
+    select: () => ({ from: (table) => ({ where: () => ({
+      limit: async () => table.createdAt && Object.keys(table).includes("accountId")
+        ? [{ accountId: 1, createdAt: date }] : [{ id: 1 }],
+    }) }) }),
+  };
+  const ctx = {
+    db: () => db,
+    sessionToken: "a".repeat(64),
+    executePrivileged: async (contract) => {
+      calls.push(contract.name);
+      if (contract.name === "translationConfig") return { openrouter_configured: true, gemini_configured: true, glm_configured: true };
+      if (contract.name === "openrouterTranslate") {
+        activeAccount = true;
+        return { ok: false, configured: true, translation: "", error: or.OPENROUTER_ERRORS.rate };
+      }
+      throw new Error("unexpected fallback");
+    },
+  };
+  await assert.rejects(
+    Actions.translateFast.handler(ctx, { text: sample.text, from: "zh", to: "vi", record: false }),
+    /OpenRouter 免费额度/,
+  );
+  assert.equal(activeAccount, true);
+  assert.deepEqual(calls, ["translationConfig", "openrouterTranslate"]);
+});

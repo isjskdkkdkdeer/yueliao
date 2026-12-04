@@ -1101,6 +1101,9 @@ export function CallScreen({
     to: "zh" | "vi",
     final: boolean,
   ) => {
+    // Free OpenRouter quotas apply per request. Still show raw interim
+    // recognition, but translate once when the sentence is finalized.
+    if (!final && settings?.caption_final_only) return;
     const key = `${from}|${text}`;
     if (!final && capLastSentRef.current === key) return;
     capLastSentRef.current = key;
@@ -1198,7 +1201,10 @@ export function CallScreen({
           }, 1200);
         }
       }
-    } catch {
+    } catch (error) {
+      const status = error instanceof Error && error.message.startsWith("OpenRouter ")
+        ? t(error.message)
+        : t("翻译暂不可用，原文已保留");
       // A failed FINAL translation must not leave the caption
       // sitting at 翻译中… forever: the translation slot says
       // 翻译失败 plainly and the original stays on screen.
@@ -1214,8 +1220,8 @@ export function CallScreen({
         if (capId != null) {
           updateCaption(capId, {
             ...(from === "vi"
-              ? { main: text, sub: t("翻译失败，检查网络后重试") }
-              : { main: t("翻译失败，检查网络后重试"), sub: text }),
+              ? { main: text, sub: status }
+              : { main: status, sub: text }),
             provisional: false,
             pending: false,
           });
