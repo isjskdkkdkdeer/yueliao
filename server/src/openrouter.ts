@@ -1,17 +1,10 @@
+import { OPENROUTER_ERRORS } from "./translation-errors.js";
+export { OPENROUTER_ERRORS } from "./translation-errors.js";
 // Server-only OpenRouter transport. No provider error body or credential is
 // logged or returned. A configured key never permits a paid model.
 const ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
 export const DEFAULT_OPENROUTER_MODEL = "google/gemma-4-26b-a4b-it:free";
-export const OPENROUTER_ERRORS = {
-  auth: "OpenRouter 密钥未获授权",
-  credits: "OpenRouter 项目余额或免费用量受限",
-  rate: "OpenRouter 免费额度或速率已达上限",
-  noModel: "OpenRouter 免费模型暂不可用",
-  paidModel: "OpenRouter 仅允许免费模型",
-  timeout: "OpenRouter 翻译超时",
-  network: "OpenRouter 暂时无法连接",
-  failed: "OpenRouter 暂时无法翻译",
-} as const;
+
 
 export const openRouterKey = () => process.env.OPENROUTER_API_KEY?.trim() || "";
 export const openRouterModel = () =>
@@ -22,6 +15,19 @@ export const isFreeOpenRouterModel = (m: string) =>
 type Result = { ok: boolean; configured: boolean; translation: string; error: string };
 const failure = (error: string, configured = true): Result =>
   ({ ok: false, configured, translation: "", error });
+
+let rateLimitUntil = 0;
+let rateLimitKey = "";
+export const openRouterCooling = () => rateLimitKey === openRouterKey() && Date.now() < rateLimitUntil;
+function recordRateLimit(value: string | null) {
+  const delta = value && /^\d+$/.test(value) ? Number(value) * 1_000
+    : value ? Date.parse(value) - Date.now() : 60_000;
+  const duration = Number.isFinite(delta) ? Math.min(3_600_000, Math.max(10_000, delta)) : 60_000;
+  const key = openRouterKey();
+  if (rateLimitKey !== key) rateLimitUntil = 0;
+  rateLimitKey = key;
+  rateLimitUntil = Math.max(rateLimitUntil, Date.now() + duration);
+}
 
 const errorForStatus = (status: number) =>
   status === 401 || status === 403 ? OPENROUTER_ERRORS.auth
@@ -37,6 +43,7 @@ export async function openRouterTranslate({
   const model = openRouterModel();
   if (!key) return failure("OpenRouter 未配置", false);
   if (!isFreeOpenRouterModel(model)) return failure(OPENROUTER_ERRORS.paidModel);
+  if (openRouterCooling()) return failure(OPENROUTER_ERRORS.rate);
   const language = { zh: "Chinese", vi: "Vietnamese" } as const;
   const timeout = AbortSignal.timeout(fast ? 6000 : 15000);
   try {
@@ -58,6 +65,7 @@ export async function openRouterTranslate({
       signal: timeout,
     });
     if (!response.ok) {
+      if (response.status === 429) recordRateLimit(response.headers.get("Retry-After"));
       void response.body?.cancel().catch(() => {});
       return failure(errorForStatus(response.status));
     }
@@ -67,6 +75,7 @@ export async function openRouterTranslate({
     } | null;
     if (body?.error) {
       const status = Number(body.error.code);
+      if (status === 429) recordRateLimit(response.headers.get("Retry-After"));
       return failure(errorForStatus(status));
     }
     const choice = body?.choices?.[0];
@@ -84,6 +93,7 @@ export function probeOpenRouter(): Promise<Result> {
   const key = openRouterKey();
   const model = openRouterModel();
   if (!key) return Promise.resolve(failure("OpenRouter 未配置", false));
+  if (openRouterCooling()) return Promise.resolve(failure(OPENROUTER_ERRORS.rate));
   if (probeCache?.key === key && probeCache.model === model && probeCache.expires > Date.now()) {
     return probeCache.promise;
   }

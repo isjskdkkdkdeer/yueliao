@@ -86,10 +86,10 @@ export const privileged = definePrivilegedContracts({
     request: z.object({}),
     response: z.object({
       openrouter_configured: z.boolean(),
+      openrouter_cooling: z.boolean(),
+      zai_configured: z.boolean(),
       gemini_configured: z.boolean(),
       glm_configured: z.boolean(),
-      // "direct" = ZHIPU_API_KEY set (straight to Zhipu);
-      // "none" = the GLM channel cannot serve.
       glm_route: z.enum(["direct", "none"]),
     }),
   },
@@ -98,6 +98,10 @@ export const privileged = definePrivilegedContracts({
     request: z.object({}),
     response: z.object({
       openrouter_configured: z.boolean(),
+      openrouter_cooling: z.boolean(),
+      zai_configured: z.boolean(),
+      zai_healthy: z.boolean(),
+      zai_error: z.string(),
       openrouter_healthy: z.boolean(),
       openrouter_error: z.string(),
       gemini_configured: z.boolean(),
@@ -107,7 +111,7 @@ export const privileged = definePrivilegedContracts({
       glm_healthy: z.boolean(),
     }),
   },
-  glmTranslate: {
+  zaiTranslate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),

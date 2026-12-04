@@ -284,7 +284,7 @@ export const sttSwitches = sqliteTable("stt_switches", {
 /* Translation channel usage accounting: one row per SUCCESSFUL
    translation, booked under the channel that actually served it
    — "gemini" (Google Gemini free tier, primary), "glm"
-   (GLM-4-Flash, direct Zhipu only, backup), or "inference" for
+   (historic domestic-provider records), or "inference" for
    the platform's built-in engine when no external channel is
    configured. (Rows booked "gpt" / "azure" by removed channels
    may still exist from before their removal; no new ones are

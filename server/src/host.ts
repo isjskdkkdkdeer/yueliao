@@ -1,3 +1,4 @@
+import { ZAI_ERRORS, zaiKey } from "./zai.js";
 import { OPENROUTER_ERRORS, openRouterKey } from "./openrouter.js";
 // Standalone YueLiao server (Node + Express host for the ported actions).
 //
@@ -93,9 +94,11 @@ const publicActions = new Map<string, [number, string]>([
     "翻译失败，请稍后重试", "越聊 ID 生成失败，请稍后重试",
   ].map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
   ["Telegram 登录未配置：服务器缺少机器人凭据", [503, "UNAVAILABLE"]],
-  ...Object.values(OPENROUTER_ERRORS).filter(message => message !== OPENROUTER_ERRORS.rate)
+  ...[...Object.values(OPENROUTER_ERRORS), ...Object.values(ZAI_ERRORS)]
+    .filter(message => message !== OPENROUTER_ERRORS.rate && message !== ZAI_ERRORS.rate)
     .map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
   [OPENROUTER_ERRORS.rate, [429, "RATE_LIMITED"]],
+  [ZAI_ERRORS.rate, [429, "RATE_LIMITED"]],
 ]);
 
 function actionFailure(error: unknown, reqId: string, action: string) {
@@ -275,7 +278,7 @@ function makeCtx(
     slug: "yueliao",
     invocationId: requestId,
     sessionToken: token,
-    captionFinalOnly: Boolean(openRouterKey()),
+    captionFinalOnly: Boolean(openRouterKey() || zaiKey()),
     spaceDir: serverDir,
     db: (() => db) as unknown as SpaceDbAccessor,
     blobs: blobsStub,

@@ -144,18 +144,25 @@ test("OpenRouter paid-model overrides cannot issue any request", async () => {
   assert.equal(called, false);
 });
 
-test("OpenRouter reports 429, stops on truncated output, and conceals provider response strings", async () => {
-  process.env.OPENROUTER_API_KEY = "fake-for-local-test";
-  globalThis.fetch = async () => new Response("never show upstream body", { status: 429 });
-  const limited = await or.openRouterTranslate(sample);
-  assert.equal(limited.error, or.OPENROUTER_ERRORS.rate);
-  assert.equal(limited.translation, "");
+test("OpenRouter reports 429, backs off, and conceals provider response strings", async () => {
+  process.env.OPENROUTER_API_KEY = "fake-for-local-test-rate";
   globalThis.fetch = async () => Response.json({
     choices: [{ finish_reason: "length", message: { content: "incomplete" } }],
   });
   assert.equal((await or.openRouterTranslate(sample)).ok, false);
   globalThis.fetch = async () => { throw new Error("potentially sensitive transport detail"); };
   assert.equal((await or.openRouterTranslate(sample)).error, or.OPENROUTER_ERRORS.network);
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return new Response("never show upstream body", { status: 429, headers: { "Retry-After": "30" } });
+  };
+  const limited = await or.openRouterTranslate(sample);
+  assert.equal(limited.error, or.OPENROUTER_ERRORS.rate);
+  assert.equal(limited.translation, "");
+  assert.equal(or.openRouterCooling(), true);
+  assert.equal((await or.openRouterTranslate(sample)).error, or.OPENROUTER_ERRORS.rate);
+  assert.equal(calls, 1);
 });
 
 test("OpenRouter service diagnostic reuses a synthetic check, not a real chat message", async () => {
@@ -201,5 +208,74 @@ test("configured OpenRouter failure never sends chat text to Gemini or GLM", asy
     /OpenRouter 免费额度/,
   );
   assert.equal(activeAccount, true);
+  assert.deepEqual(calls, ["translationConfig", "openrouterTranslate"]);
+});
+
+
+const zai = await import("../server/dist/zai.js");
+const oldZaiKey = process.env.ZAI_API_KEY;
+beforeEach(() => { delete process.env.ZAI_API_KEY; });
+afterEach(() => {
+  if (oldZaiKey === undefined) delete process.env.ZAI_API_KEY;
+  else process.env.ZAI_API_KEY = oldZaiKey;
+});
+
+test("Z.AI pins international endpoint and free model with thinking disabled", async () => {
+  process.env.ZAI_API_KEY = "local-fixture-key";
+  globalThis.fetch = async (url, config) => {
+    assert.equal(url, "https://api.z.ai/api/paas/v4/chat/completions");
+    assert.equal(config.headers.Authorization, "Bearer local-fixture-key");
+    const payload = JSON.parse(config.body);
+    assert.equal(payload.model, "glm-4.7-flash");
+    assert.deepEqual(payload.thinking, { type: "disabled" });
+    assert.equal(payload.messages.at(-1).content, sample.text);
+    return Response.json({ choices: [{ message: { content: "Bạn đang làm gì?" } }] });
+  };
+  assert.equal((await zai.zaiTranslate(sample)).translation, "Bạn đang làm gì?");
+});
+
+test("Z.AI rejects provider secrets and truncated results from the UI contract", async () => {
+  process.env.ZAI_API_KEY = "local-fixture-key";
+  globalThis.fetch = async () => new Response("private error", { status: 401 });
+  assert.equal((await zai.zaiTranslate(sample)).error, zai.ZAI_ERRORS.auth);
+  globalThis.fetch = async () => Response.json({
+    choices: [{ finish_reason: "length", message: { content: "incomplete" } }],
+  });
+  assert.equal((await zai.zaiTranslate(sample)).ok, false);
+});
+
+test("OpenRouter 429 switches to Z.AI, cooldown skips it, auth errors do not fall back", async () => {
+  const calls = [];
+  let cooling = false;
+  let upstream = or.OPENROUTER_ERRORS.rate;
+  const date = new Date();
+  const db = {
+    select: () => ({ from: (table) => ({ where: () => ({
+      limit: async () => Object.keys(table).includes("accountId") ? [{ accountId: 1, createdAt: date }] : [{ id: 1 }],
+    }) }) }),
+    insert: () => ({ values: async () => {} }),
+  };
+  const ctx = {
+    db: () => db,
+    sessionToken: "a".repeat(64),
+    executePrivileged: async (contract) => {
+      calls.push(contract.name);
+      if (contract.name === "translationConfig") return {
+        openrouter_configured: true, openrouter_cooling: cooling, zai_configured: true, gemini_configured: true,
+      };
+      if (contract.name === "openrouterTranslate") return { ok: false, configured: true, translation: "", error: upstream };
+      if (contract.name === "zaiTranslate") return { ok: true, configured: true, translation: "Bạn đang làm gì?", error: "" };
+      throw new Error("unexpected provider");
+    },
+  };
+  const input = { text: sample.text, from: "zh", to: "vi", record: false };
+  assert.deepEqual(await Actions.translateFast.handler(ctx, input), { translation: "Bạn đang làm gì?" });
+  assert.deepEqual(calls.splice(0), ["translationConfig", "openrouterTranslate", "zaiTranslate"]);
+  cooling = true;
+  await Actions.translateFast.handler(ctx, input);
+  assert.deepEqual(calls.splice(0), ["translationConfig", "zaiTranslate"]);
+  cooling = false;
+  upstream = or.OPENROUTER_ERRORS.auth;
+  await assert.rejects(Actions.translateFast.handler(ctx, input), /密钥未获授权/);
   assert.deepEqual(calls, ["translationConfig", "openrouterTranslate"]);
 });

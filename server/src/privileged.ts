@@ -1,9 +1,10 @@
-import { openRouterKey, openRouterTranslate, probeOpenRouter } from "./openrouter.js";
+import { probeZai, zaiKey, zaiTranslate } from "./zai.js";
+import { openRouterCooling, openRouterKey, openRouterTranslate, probeOpenRouter } from "./openrouter.js";
 // Host-only capabilities: reading service configuration from the
 // server environment and calling keyed third-party APIs (Resend
 // mail, Deepgram + Groq Whisper speech-to-text, the zh<->vi
 // translation channels: Google Gemini free tier (primary) /
-// Zhipu GLM-4-Flash direct (backup), and the
+// Z.AI international GLM-4.7-Flash (free backup), and the
 // LiveKit environment fallback for call credentials). Action
 // code is portable and must not read
 // `process` or the environment, so both live here behind typed
@@ -110,10 +111,10 @@ export const privileged = definePrivilegedContracts({
     request: z.object({}),
     response: z.object({
       openrouter_configured: z.boolean(),
+      openrouter_cooling: z.boolean(),
+      zai_configured: z.boolean(),
       gemini_configured: z.boolean(),
       glm_configured: z.boolean(),
-      // "direct" = ZHIPU_API_KEY set (straight to Zhipu);
-      // "none" = the GLM channel cannot serve.
       glm_route: z.enum(["direct", "none"]),
     }),
   },
@@ -122,6 +123,10 @@ export const privileged = definePrivilegedContracts({
     request: z.object({}),
     response: z.object({
       openrouter_configured: z.boolean(),
+      openrouter_cooling: z.boolean(),
+      zai_configured: z.boolean(),
+      zai_healthy: z.boolean(),
+      zai_error: z.string(),
       openrouter_healthy: z.boolean(),
       openrouter_error: z.string(),
       gemini_configured: z.boolean(),
@@ -131,7 +136,7 @@ export const privileged = definePrivilegedContracts({
       glm_healthy: z.boolean(),
     }),
   },
-  glmTranslate: {
+  zaiTranslate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),
@@ -264,118 +269,13 @@ export const privileged = definePrivilegedContracts({
   },
 });
 
-/* ---- Translation channel helpers ----
-   Two external channels: Gemini (Google AI Studio free tier,
-   primary) speaks the Gemini generateContent shape; GLM-4-Flash
-   (backup, direct Zhipu only) speaks the OpenAI chat-completions
-   shape. All keys are read from the server environment inside
-   the handlers below and never leave this module. OpenRouter is
-   no longer used anywhere. */
-
-function zhipuKey(): string {
-  return process.env.ZHIPU_API_KEY?.trim() ?? "";
-}
-function glmRoute(): "direct" | "none" {
-  if (zhipuKey()) return "direct";
-  return "none";
-}
-
+/* Translation-provider results never contain credentials or upstream bodies. */
 type ChatResult = {
   ok: boolean;
   configured: boolean;
   translation: string;
   error: string;
 };
-
-/* One OpenAI-shaped chat-completions call used by both LLM
-   translation channels. `label` is the channel's display name,
-   used to word its own errors （鉴权 / 限流 / 服务 / 连接） — the
-   failover log records these verbatim as the switch reason. */
-async function chatTranslate(args: {
-  label: string;
-  url: string;
-  apiKey: string;
-  model: string;
-  text: string;
-  from: "zh" | "vi";
-  to: "zh" | "vi";
-  hint: string;
-  fast: boolean;
-  timeoutMs: number;
-}): Promise<ChatResult> {
-  if (!args.apiKey) {
-    return {
-      ok: false,
-      configured: false,
-      translation: "",
-      error: `${args.label} 未配置`,
-    };
-  }
-  const fromName = args.from === "zh" ? "Chinese" : "Vietnamese";
-  const toName = args.to === "zh" ? "Chinese" : "Vietnamese";
-  const system = args.fast
-    ? "Translation engine. Output only the translation: faithful, natural, keep names and numbers. No notes." +
-      args.hint
-    : "You are a translation engine between Chinese (zh) and Vietnamese (vi). Translate faithfully and naturally, preserving tone, names, numbers and formatting. Output only the translation, nothing else." +
-      args.hint;
-  const user = args.fast
-    ? `${fromName} to ${toName}: ${args.text}`
-    : `Translate from ${fromName} to ${toName}: ${args.text}`;
-  try {
-    const res = await fetch(args.url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${args.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: args.model,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-      }),
-      signal: AbortSignal.timeout(args.timeoutMs),
-    });
-    if (!res.ok) {
-      void res.body?.cancel().catch(() => {});
-      return {
-        ok: false,
-        configured: true,
-        translation: "",
-        error:
-          res.status === 401 || res.status === 403
-            ? `${args.label} 鉴权失败（${res.status}）`
-            : res.status === 429
-              ? `${args.label} 限流或额度已用尽（429）`
-              : `${args.label} 返回 ${res.status}`,
-      };
-    }
-    const data: unknown = await res.json();
-    const root = (data ?? {}) as {
-      choices?: { message?: { content?: unknown } }[];
-    };
-    const content = root.choices?.[0]?.message?.content;
-    const translation =
-      typeof content === "string" ? content.trim() : "";
-    if (!translation) {
-      return {
-        ok: false,
-        configured: true,
-        translation: "",
-        error: `${args.label} 返回空译文`,
-      };
-    }
-    return { ok: true, configured: true, translation, error: "" };
-  } catch {
-    return {
-      ok: false,
-      configured: true,
-      translation: "",
-      error: `${args.label} 连接失败`,
-    };
-  }
-}
 
 /* One Gemini generateContent call (Google AI Studio free tier).
    Endpoint: POST /v1beta/models/{model}:generateContent with the
@@ -747,80 +647,40 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     }
   },
   translationConfig() {
-    const route = glmRoute();
     return {
       openrouter_configured: Boolean(openRouterKey()),
+      openrouter_cooling: openRouterCooling(),
+      zai_configured: Boolean(zaiKey()),
       gemini_configured: Boolean(geminiKey()),
-      glm_configured: route !== "none",
-      glm_route: route,
+      glm_configured: false,
+      glm_route: "none" as const,
     };
   },
   async translationChannelsStatus() {
-    const route = glmRoute();
-    const gKey = geminiKey();
     const useOpenRouter = Boolean(openRouterKey());
-    // GLM uses its model listing; Gemini tests the actual configured
-    // model with a small, cached synthetic translation.
-    const probe = async (
-      url: string,
-      headers: Record<string, string>,
-    ): Promise<boolean> => {
-      try {
-        const res = await fetch(url, {
-          headers,
-          signal: AbortSignal.timeout(8000),
-        });
-        return res.ok;
-      } catch {
-        return false;
-      }
-    };
-    const [directHealthy, geminiHealthy, openRouterHealth] = await Promise.all([
-      route === "direct" && !useOpenRouter
-        ? probe("https://open.bigmodel.cn/api/paas/v4/models", {
-            Authorization: `Bearer ${zhipuKey()}`,
-          })
-        : Promise.resolve(false),
-      useOpenRouter ? Promise.resolve(false) : probeGeminiModel(),
+    const useZai = Boolean(zaiKey());
+    const [geminiHealthy, router, zai] = await Promise.all([
+      useOpenRouter || useZai ? Promise.resolve(false) : probeGeminiModel(),
       probeOpenRouter(),
+      probeZai(),
     ]);
     return {
       openrouter_configured: useOpenRouter,
-      openrouter_healthy: openRouterHealth.ok,
-      openrouter_error: useOpenRouter ? openRouterHealth.error : "",
-      gemini_configured: Boolean(gKey),
+      openrouter_cooling: openRouterCooling(),
+      openrouter_healthy: router.ok,
+      openrouter_error: useOpenRouter ? router.error : "",
+      zai_configured: useZai,
+      zai_healthy: zai.ok,
+      zai_error: useZai ? zai.error : "",
+      gemini_configured: Boolean(geminiKey()),
       gemini_healthy: geminiHealthy,
-      glm_configured: route !== "none",
-      glm_route: route,
-      glm_healthy: route === "direct" ? directHealthy : false,
+      glm_configured: false,
+      glm_route: "none" as const,
+      glm_healthy: false,
     };
   },
   openrouterTranslate: openRouterTranslate,
-  async glmTranslate(args) {
-    // Backup channel: straight to Zhipu's GLM-4-Flash (free tier),
-    // direct only — the old OpenRouter GLM route is removed.
-    const direct = zhipuKey();
-    if (direct) {
-      return chatTranslate({
-        label: "GLM-4-Flash",
-        url: "https://open.bigmodel.cn/api/paas/v4/chat/completions",
-        apiKey: direct,
-        model: "glm-4-flash",
-        text: args.text,
-        from: args.from,
-        to: args.to,
-        hint: args.hint,
-        fast: args.fast,
-        timeoutMs: args.fast ? 4000 : 15_000,
-      });
-    }
-    return {
-      ok: false,
-      configured: false,
-      translation: "",
-      error: "GLM-4-Flash 未配置",
-    };
-  },
+  zaiTranslate,
   async geminiTranslate(args) {
     // Primary channel: Google Gemini free tier via AI Studio.
     // Key is GEMINI_API_KEY (GOOGLE_API_KEY accepted as alias),

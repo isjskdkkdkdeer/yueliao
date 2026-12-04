@@ -1202,7 +1202,7 @@ export function CallScreen({
         }
       }
     } catch (error) {
-      const status = error instanceof Error && error.message.startsWith("OpenRouter ")
+      const status = error instanceof Error && /^(OpenRouter|Z\.AI) /.test(error.message)
         ? t(error.message)
         : t("翻译暂不可用，原文已保留");
       // A failed FINAL translation must not leave the caption

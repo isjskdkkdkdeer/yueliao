@@ -27,7 +27,7 @@ npm start
 | 邮箱验证码 | Resend 和可用发件地址。 |
 | Telegram 登录 | Telegram OIDC 客户端凭据，以及在 BotFather 中允许实际 HTTPS 回调地址。 |
 | 语音/视频 | 同一 LiveKit 项目的 URL、API Key、API Secret。浏览器还需出站连通性及麦克风/摄像头权限。 |
-| 云端文字翻译与 AI | Gemini 作为主通道；配置直连 Zhipu 时可做文字翻译备选。没有提供商时，离线短语库只覆盖有限常用语，不等于通用翻译。 |
+| 云端文字翻译与 AI | OpenRouter 免费模型为主；配置 Z.AI 国际版后，在 OpenRouter 限流时切换至免费 GLM-4.7-Flash。未配置这两者时保留 Gemini。没有提供商时，离线短语库只覆盖有限常用语，不等于通用翻译。 |
 | 云端语音转写 | Deepgram 主通道、Groq 备用；具体可用性以服务状态和设备实测为准。 |
 | 后台来电 | 关闭网页、锁屏后不保证收到来电；网页在线来电、操作系统推送是不同能力。 |
 
