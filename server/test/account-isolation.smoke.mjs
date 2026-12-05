@@ -1,36 +1,55 @@
 /* Defensive regression using a temporary pre-upgrade SQLite and two fixture accounts.
-   Run from any directory after `npm run build --prefix server`.
+   Run with `npm run test:smoke`; no application build is required.
    No external provider requests or production credentials are used. */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, pbkdf2Sync } from "node:crypto";
-import { mkdtemp, readFile, writeFile, mkdir, copyFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, mkdir, copyFile, rm, symlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createClient } from "@libsql/client";
-import { openDb, runMigrations } from "../dist/db.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const tmp = await mkdtemp(join(tmpdir(), "yueliao-account-smoke-"));
+const testServer = join(tmp, "server");
+const dist = join(testServer, "dist");
 const path = join(tmp, "test.db");
 const older = join(tmp, "migrations");
 const password = "local fixture password";
 const salt = "local fixture salt";
 const hash = `pbkdf2:1000:${salt}:${pbkdf2Sync(password, salt, 1000, 32, "sha256").toString("hex")}`;
-const portProbe = createServer();
-await new Promise((r, reject) => portProbe.listen(0, "127.0.0.1", r).once("error", reject));
-const port = portProbe.address().port;
-await new Promise((r, reject) => portProbe.close((e) => e ? reject(e) : r()));
-const url = `http://127.0.0.1:${port}`;
-const db = createClient({ url: `file:${path}` });
+let db;
 let child;
 let output = "";
 let checks = 0;
 function check(ok, label) { assert.ok(ok, label); checks++; console.log("PASS", label); }
 
 try {
+  // Mirror only what the compiled host needs. In particular, it must not load
+  // the checkout's .env files or overwrite its production build.
+  await mkdir(testServer);
+  await copyFile(join(root, "server", "package.json"), join(testServer, "package.json"));
+  await symlink(join(root, "server", "node_modules"), join(testServer, "node_modules"), "junction");
+  await symlink(join(root, "drizzle"), join(tmp, "drizzle"), "junction");
+
+  const build = spawnSync(process.execPath, [
+    fileURLToPath(import.meta.resolve("typescript/bin/tsc")),
+    "-p", join(root, "server", "tsconfig.json"), "--outDir", dist,
+    "--incremental", "false", "--noEmitOnError",
+  ], { stdio: "inherit", timeout: 30_000 });
+  if (build.error) throw build.error;
+  if (build.status !== 0) throw new Error(`Smoke server compilation failed (${build.signal ?? build.status})`);
+
+  const { openDb, runMigrations } = await import(pathToFileURL(join(dist, "db.js")).href);
+  const portProbe = createServer();
+  await new Promise((r, reject) => portProbe.listen(0, "127.0.0.1", r).once("error", reject));
+  const port = portProbe.address().port;
+  await new Promise((r, reject) => portProbe.close((e) => e ? reject(e) : r()));
+  const url = `http://127.0.0.1:${port}`;
+  db = createClient({ url: `file:${path}` });
+
   await mkdir(join(older, "meta"), { recursive: true });
   const full = JSON.parse(await readFile(join(root, "drizzle/meta/_journal.json"), "utf8"));
   const entries = full.entries.filter((e) => e.idx <= 15);
@@ -44,11 +63,11 @@ try {
     { sql: "insert into settings (key,value) values (?,?),(?,?),(?,?)", args: ["profile_name", "Legacy profile", "session_account_id", "1", "logged_out", "0"] },
     { sql: "insert into contacts (name,phone,note,created_at) values (?,?,?,?)", args: ["Legacy contact", "", "", now] },
   ]);
-  child = spawn(process.execPath, [join(root, "server/dist/host.js")], {
+  child = spawn(process.execPath, [join(dist, "host.js")], {
     cwd: tmp,
     env: {
       PORT: String(port), HOST: "127.0.0.1", NODE_ENV: "test", DB_PATH: path,
-      YUELIAO_PUBLIC_ORIGIN: url, RESEND_API_KEY: "", DEEPGRAM_API_KEY: "",
+      APP_ORIGIN: url, RESEND_API_KEY: "", DEEPGRAM_API_KEY: "",
       GROQ_API_KEY: "", ZHIPU_API_KEY: "", GEMINI_API_KEY: "", GOOGLE_API_KEY: "",
       GOOGLE_GENERATIVE_AI_API_KEY: "", LIVEKIT_WS_URL: "", LIVEKIT_API_KEY: "",
       LIVEKIT_API_SECRET: "", TELEGRAM_CLIENT_ID: "", TELEGRAM_CLIENT_SECRET: "",
@@ -60,9 +79,11 @@ try {
   const ready = Date.now() + 12000;
   for (;;) {
     let ok = false;
-    try { ok = (await fetch(url + "/api/health", { signal: AbortSignal.timeout(500) })).ok; } catch {}
+    if (output.includes(`YueLiao server listening on 127.0.0.1:${port},`)) {
+      try { ok = (await fetch(url + "/api/health", { signal: AbortSignal.timeout(500) })).ok; } catch {}
+    }
     if (ok) break;
-    if (child.exitCode !== null || Date.now() > ready) throw new Error(output || "test host did not start");
+    if (child.exitCode !== null || child.signalCode !== null || Date.now() > ready) throw new Error(output || "test host did not start");
     await new Promise((r) => setTimeout(r, 100));
   }
   const browser = () => {
@@ -157,11 +178,11 @@ try {
   check(legacyProfile.rows[0]?.value === "Legacy profile" && legacyContact.rows[0]?.owner_account_id === null, "legacy records preserved without assigning an owner");
   console.log(`Account isolation smoke: ${checks}/${checks} checks passed`);
 } finally {
-  if (child && child.exitCode === null) {
+  if (child && child.exitCode === null && child.signalCode === null) {
     const stopped = new Promise((r) => child.once("exit", r));
     child.kill();
     await stopped;
   }
-  db.close();
+  db?.close();
   await rm(tmp, { recursive: true, force: true });
 }

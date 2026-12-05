@@ -33,11 +33,9 @@ npm start
 
 ## API 与数据
 
-- 同源网页通过 `POST /actions` 发送 `{action,args,actionCallId}`，通常返回 `{data}` 或 `{error,code,requestId}`。部署时同域代理前端和 /actions，不另开放跨域 RPC。
-- 浏览器会话使用 HttpOnly Cookie。自建 API 客户端如需返回 JSON bearer token，仅非浏览器的登录请求可明确发送 `X-YueLiao-Token-Transport: bearer`，之后用 `Authorization: Bearer …`，且不带浏览器 Cookie。
-- `GET /api/health` 在数据库迁移验证成功、服务已启动后返回版本、构建标识及 clientBuilt。它不是供应商的健康检查。
-- `DB_PATH` 建议绝对路径，生产数据放在持久卷，不随发布替换。默认是 `server/data/yueliao.db`。迁移历史分歧会阻止启动；不要改数据库或 journal 伪造通过。
-- 历史上不能确定归属的旧联系人、消息等数据不得自动归给最后登录的账号。升级前备份，有归属问题走独立人工恢复流程。
+- 部署时前端和 `/actions` 使用同一个 HTTPS 域名；反代设置见[部署说明](docs/DEPLOY.zh-CN.md)。
+- 生产 SQLite 必须独立于发布目录，升级前做一致快照；旧数据只能在有证据时分配给账号。
+- 健康接口只能证明服务启动，不能替代邮件、翻译或双机验证。
 
 ## 维护
 
@@ -48,4 +46,4 @@ npm run typecheck
 npm run build
 ```
 
-`client/src` 是前端；`server/src` 是后端；`drizzle/` 是 SQLite 前向迁移与 journal。保留旧迁移和两个锁文件。评审设计和演进历史见 [DATA-PLAN](DATA-PLAN.md)，不要把历史决策当作当前部署参数。
+历史设计记录和旧托管版验证可从提交 `10b547a` 查看，不作为当前配置指南。
