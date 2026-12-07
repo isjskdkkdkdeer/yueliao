@@ -148,6 +148,13 @@
       "when": 1796330004000,
       "tag": "0021_telegram_mini_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1796630583339,
+      "tag": "0022_usage_owner_account",
+      "breakpoints": true
     }
   ]
 }

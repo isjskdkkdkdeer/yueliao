@@ -12,9 +12,19 @@ import { sql } from "drizzle-orm";
 
 export type Db = LibSQLDatabase<Record<string, never>>;
 
-export function openDb(path: string): Db {
+/* Open the SQLite file and arm it for concurrent use before any
+   query runs. journal_mode=WAL persists in the file (readers no
+   longer block the writer); busy_timeout and foreign_keys are
+   per-connection, so they are set on every open — without them a
+   concurrent write fails at once with SQLITE_BUSY instead of
+   waiting, and foreign-key cascades never fire. Async by
+   necessity: the libsql client has no synchronous execute. */
+export async function openDb(path: string): Promise<Db> {
   mkdirSync(dirname(path), { recursive: true });
   const client = createClient({ url: `file:${path}` });
+  await client.execute("PRAGMA journal_mode=WAL;");
+  await client.execute("PRAGMA busy_timeout=5000;");
+  await client.execute("PRAGMA foreign_keys=ON;");
   return drizzle(client);
 }
 

@@ -101,6 +101,27 @@ const publicActions = new Map<string, [number, string]>([
   ["Telegram 小程序授权已过期或无效，请关闭后重新打开", [401, "AUTH_REQUIRED"]],
   ["请先在 Safari 或电脑网页用 Telegram 登录一次原账号", [401, "AUTH_REQUIRED"]],
   ["请先退出当前越聊账号，再使用 Telegram 登录", [409, "BAD_REQUEST"]],
+  // Gemini's own static errors (gemini.ts): without these the
+  // client cannot tell auth / quota / timeout apart — everything
+  // collapsed to the generic 500. The dynamic "Gemini 返回 NNN"
+  // form is handled by the regex branch in actionFailure.
+  ...[
+    "Gemini 鉴权失败（401）", "Gemini 鉴权失败（403）",
+  ].map((message): [string, [number, string]] => [message, [401, "AUTH_REQUIRED"]]),
+  ...[
+    "Gemini 限流或额度已用尽（429）",
+    "今日翻译用量已达上限，请明天再试",
+    "今日语音识别用量已达上限，请明天再试",
+    "今日 AI 助手用量已达上限，请明天再试",
+  ].map((message): [string, [number, string]] => [message, [429, "RATE_LIMITED"]]),
+  ...[
+    "Gemini 请求超时", "Gemini 连接失败", "Gemini 返回空内容",
+    "找不到配置的 Gemini 模型（404）", "Gemini 返回格式无效", "Gemini 未配置",
+    "没有获得可用译文，请重试",
+    "当前无法向此联系人投递，请重新确认好友关系", "消息保存失败，请重试",
+  ].map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
+  ["重试编号冲突，请重新发送", [409, "CONFLICT"]],
+  ["不能代替对方发送消息", [400, "BAD_REQUEST"]],
   ...[...Object.values(OPENROUTER_ERRORS), ...Object.values(MT3_ERRORS)]
     .filter(message => message !== OPENROUTER_ERRORS.rate)
     .map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
@@ -112,6 +133,11 @@ function actionFailure(error: unknown, reqId: string, action: string) {
   // No untrusted text in this response; the only dynamic portion is a short, bounded integer.
   if (/^验证码发送太频繁，请\s*\d{1,4}\s*秒后再试$/.test(message)) {
     return { status: 429, body: { error: message, code: "RATE_LIMITED", requestId: reqId } };
+  }
+  // Gemini's dynamic status form ("Gemini 返回 500"): the status
+  // number is bounded to three digits, nothing else leaks.
+  if (/^Gemini 返回 \d{3}$/.test(message)) {
+    return { status: 503, body: { error: message, code: "UNAVAILABLE", requestId: reqId } };
   }
   const allowed = publicActions.get(message);
   if (allowed) {
@@ -144,6 +170,7 @@ function shouldSendBearer(req: Request) {
 
 type WindowLimit = { end: number; hits: number };
 const limits = new Map<string, WindowLimit>();
+const hourlyLimits = new Map<string, WindowLimit>();
 const authActions = new Set([
   ...sessionIssuers, "sendEmailCode", "changePassword", "checkTelegramLoginReady",
 ]);
@@ -152,20 +179,64 @@ const providerActions = new Set([
   "askAssistant", "askCallAssistant", "generateCallNote", "sendMessage",
 ]);
 let cleanupAt = 0;
+let hourlyCleanupAt = 0;
+function hitLimit(store: Map<string, WindowLimit>, key: string, limit: number, windowMs: number, now: number): number {
+  let entry = store.get(key);
+  if (!entry || entry.end <= now) {
+    if (!entry && store.size >= 10_000) return 60;
+    entry = { hits: 0, end: now + windowMs };
+    store.set(key, entry);
+  }
+  entry.hits += 1;
+  return entry.hits > limit ? Math.max(1, Math.ceil((entry.end - now) / 1_000)) : 0;
+}
 function exceeded(key: string, limit: number): number {
   const now = Date.now();
   if (now >= cleanupAt) {
     cleanupAt = now + 60_000;
     for (const [id, entry] of limits) if (entry.end <= now) limits.delete(id);
   }
-  let entry = limits.get(key);
-  if (!entry || entry.end <= now) {
-    if (!entry && limits.size >= 10_000) return 60;
-    entry = { hits: 0, end: now + 60_000 };
-    limits.set(key, entry);
+  return hitLimit(limits, key, limit, 60_000, now);
+}
+function exceededHourly(key: string, limit: number): number {
+  const now = Date.now();
+  if (now >= hourlyCleanupAt) {
+    hourlyCleanupAt = now + 3_600_000;
+    for (const [id, entry] of hourlyLimits) if (entry.end <= now) hourlyLimits.delete(id);
   }
-  entry.hits += 1;
-  return entry.hits > limit ? Math.max(1, Math.ceil((entry.end - now) / 1_000)) : 0;
+  return hitLimit(hourlyLimits, key, limit, 3_600_000, now);
+}
+
+/* The real client IP for rate limiting. Behind Cloudflare Tunnel
+   the socket peer is always cloudflared (127.0.0.1), so req.ip
+   alone puts every user in one bucket. CF-Connecting-IP (set by
+   the Cloudflare edge) is the authoritative client address, then
+   the first X-Forwarded-For hop, then req.ip. The proxy headers
+   are only trusted when TRUST_PROXY_HOPS is set (the launcher
+   sets 1 behind the tunnel); with 0 they are client-controlled
+   and must be ignored, or anyone could spoof a fresh bucket. */
+const IP_RE = /^(?:\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+$/;
+function clientIp(req: Request): string {
+  if (TRUST_PROXY_HOPS > 0) {
+    const cf = req.get("cf-connecting-ip")?.split(",")[0]?.trim();
+    if (cf && IP_RE.test(cf)) return cf;
+    const xff = req.get("x-forwarded-for")?.split(",")[0]?.trim();
+    if (xff && IP_RE.test(xff)) return xff;
+  }
+  return req.ip || req.socket.remoteAddress || "unknown";
+}
+
+/* Best-effort account behind a provider call, for the per-account
+   rate bucket. A failure to resolve (no/expired session, DB
+   hiccup) falls back to the anonymous bucket — the handler still
+   enforces login, so this never grants access. */
+async function providerAccountId(req: Request): Promise<number | null> {
+  try {
+    const account = await resolveSessionAccount(makeCtx(undefined, randomUUID(), sessionToken(req)));
+    return account?.id ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function migrationsFolder(): string {
@@ -308,7 +379,7 @@ async function main(): Promise<void> {
     throw new Error("APP_ORIGIN must be an origin (no trailing slash or path)");
   }
 
-  db = openDb(DB_PATH);
+  db = await openDb(DB_PATH);
   await runMigrations(db, migrationsFolder());
 
   const clientDir = clientDistDir();
@@ -358,15 +429,40 @@ async function main(): Promise<void> {
       res.status(404).json({ error: "操作不存在", code: "UNKNOWN_ACTION", requestId });
       return;
     }
-    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const ip = clientIp(req);
     const auth = authActions.has(name);
     const provider = providerActions.has(name);
-    const retryAfter = auth
-      ? exceeded(`auth:${ip}`, 30)
-      : provider
-        ? exceeded(`provider:${ip}`, 180)
-        : name === "sendFriendRequest" ? exceeded(`friend-request:${ip}`, 20) : 0;
+    let retryAfter = 0;
+    let limitScope = "";
+    if (name === "sendEmailCode") {
+      // Its own brake: 10 per IP per hour, on top of the
+      // per-address daily cap in the handler. It does not share
+      // the generic auth bucket — the hourly cap is the binding
+      // one for code spam, and a burst can observe it without the
+      // minute bucket firing first.
+      retryAfter = exceededHourly(`email-code:${ip}`, 10);
+      limitScope = "email-code-ip-hour";
+    } else if (auth) {
+      // Login-class actions: single digits per IP per minute, so
+      // a shared-IP password spray stalls fast.
+      retryAfter = exceeded(`auth:${ip}`, 9);
+      limitScope = "auth-ip";
+    } else if (provider) {
+      // Dual bucket: per-account AND per-IP. One account's abuse
+      // must not 429 another account, and one IP's many accounts
+      // still share an IP cap.
+      const accountId = await providerAccountId(req);
+      retryAfter = exceeded(`provider-acct:${accountId ?? "anon"}`, 180)
+        || exceeded(`provider:${ip}`, 180);
+      limitScope = "provider";
+    } else if (name === "sendFriendRequest") {
+      retryAfter = exceeded(`friend-request:${ip}`, 20);
+      limitScope = "friend-request";
+    }
     if (retryAfter) {
+      // The real client IP is logged so a 429 can be traced to
+      // the abusing address, not to 127.0.0.1.
+      console.warn(JSON.stringify({ event: "rate_limited", requestId, action: name, ip, scope: limitScope, retryAfter }));
       res.set("Retry-After", String(retryAfter));
       res.status(429).json({ error: "请求太频繁，请稍后再试", code: "RATE_LIMITED", requestId });
       return;

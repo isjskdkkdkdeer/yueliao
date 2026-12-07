@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 import { createInferenceClient } from "../server/dist/inference.js";
@@ -353,4 +357,174 @@ test("OpenRouter 429 falls back to Gemini, cooldown skips it, auth errors fall b
   // An auth failure is a failure like any other: the router falls back to Gemini.
   assert.deepEqual(await Actions.translateFast.handler(ctx, input), { translation: "Bạn đang làm gì?" });
   assert.deepEqual(calls, ["translationConfig", "openrouterTranslate", "geminiTranslate"]);
+});
+
+/* ---- Batch 1 server hardening (2026-12-07): MT3 circuit breaker,
+   fallback chain with an expired session, Gemini error strings,
+   host whitelist presence, sendEmailCode anti-enumeration. ---- */
+
+test("MT3 circuit breaker skips the router after 3 consecutive failures, then recovers on success", async () => {
+  process.env.YUELIAO_MT3_URL = "http://127.0.0.1:8002";
+  mt3.resetMt3BreakerForTests();
+  try {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response("down", { status: 500 });
+    };
+    for (let i = 0; i < 3; i++) assert.equal((await mt3.mt3Translate(sample)).ok, false);
+    assert.equal(calls, 3);
+    assert.equal(mt3.mt3BreakerState().failures, 3);
+    assert.ok(mt3.mt3BreakerState().coolingUntil > Date.now());
+    // While cooling, the 4th call never reaches the router.
+    assert.equal((await mt3.mt3Translate(sample)).ok, false);
+    assert.equal(calls, 3);
+    // Below the threshold, one success resets the failure count.
+    mt3.resetMt3BreakerForTests();
+    globalThis.fetch = async () => { calls++; return new Response("down", { status: 500 }); };
+    assert.equal((await mt3.mt3Translate(sample)).ok, false);
+    assert.equal((await mt3.mt3Translate(sample)).ok, false);
+    assert.equal(mt3.mt3BreakerState().failures, 2);
+    globalThis.fetch = async () => new Response(JSON.stringify({ translation: "Bạn đang làm gì?" }), {
+      headers: { "x-yueliao-local-engine": "mt3" },
+    });
+    assert.equal((await mt3.mt3Translate(sample)).ok, true);
+    assert.deepEqual(mt3.mt3BreakerState(), { failures: 0, coolingUntil: 0 });
+  } finally {
+    mt3.resetMt3BreakerForTests();
+  }
+});
+
+test("fallback still reaches Gemini when the session is expired: OpenRouter is skipped, never throws", async () => {
+  const calls = [];
+  const date = new Date();
+  const db = {
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+    insert: () => ({ values: async () => {} }),
+  };
+  // No session token at all: the OpenRouter hop must be skipped,
+  // and the chain must still reach Gemini.
+  const ctx = {
+    db: () => db,
+    executePrivileged: async (contract) => {
+      calls.push(contract.name);
+      if (contract.name === "translationConfig") return {
+        mt3_configured: true, openrouter_configured: true, openrouter_cooling: false, gemini_configured: true,
+      };
+      if (contract.name === "mt3Translate") return { ok: false, configured: true, translation: "", error: "MT3 翻译暂时不可用" };
+      if (contract.name === "geminiTranslate") return { ok: true, configured: true, translation: "Bạn đang làm gì?", error: "" };
+      throw new Error("unexpected provider " + contract.name);
+    },
+  };
+  assert.deepEqual(
+    await Actions.translateFast.handler(ctx, { text: sample.text, from: "zh", to: "vi", record: false }),
+    { translation: "Bạn đang làm gì?" },
+  );
+  assert.deepEqual(calls, ["translationConfig", "mt3Translate", "geminiTranslate"]);
+});
+
+test("Gemini failures keep their distinct static messages (401/429/timeout/empty)", async () => {
+  process.env.GEMINI_API_KEY = "local-test-key";
+  globalThis.fetch = async () => new Response("no", { status: 401 });
+  await assert.rejects(generateGemini({ prompt: "谢谢", timeoutMs: 500 }), (e) => e.message === "Gemini 鉴权失败（401）");
+  globalThis.fetch = async () => new Response("no", { status: 429 });
+  await assert.rejects(generateGemini({ prompt: "谢谢", timeoutMs: 500 }), (e) => e.message === "Gemini 限流或额度已用尽（429）");
+  globalThis.fetch = async () => new Response(JSON.stringify({ candidates: [] }));
+  await assert.rejects(generateGemini({ prompt: "谢谢", timeoutMs: 500 }), (e) => e.message === "Gemini 返回空内容");
+  globalThis.fetch = async (_url, opts) => {
+    await new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+    throw new Error("never resolves");
+  };
+  await assert.rejects(generateGemini({ prompt: "谢谢", timeoutMs: 50 }), (e) => e.message === "Gemini 请求超时");
+});
+
+/* The host cannot be imported in a test (it starts the server on
+   import), so the whitelist is asserted against the built output:
+   every Gemini / sendMessage string the router can throw must be
+   present in the built host's public map instead of collapsing to
+   the generic 500. The smoke test proves the mechanism end to end
+   with the daily-cap 429s. */
+test("built host whitelists the Gemini and sendMessage error strings", async () => {
+  const built = readFileSync(new URL("../server/dist/host.js", import.meta.url), "utf8");
+  for (const message of [
+    "Gemini 鉴权失败（401）", "Gemini 限流或额度已用尽（429）",
+    "Gemini 请求超时", "Gemini 连接失败", "Gemini 返回空内容",
+    "没有获得可用译文，请重试",
+    "当前无法向此联系人投递，请重新确认好友关系", "消息保存失败，请重试",
+    "重试编号冲突，请重新发送",
+    "今日翻译用量已达上限，请明天再试", "今日语音识别用量已达上限，请明天再试",
+  ]) assert.ok(built.includes(message), `host whitelist is missing: ${message}`);
+  assert.ok(built.includes("Gemini 返回"), "host handles the dynamic Gemini status form");
+});
+
+test("sendEmailCode never reveals whether an address is registered, and caps each address at 5 codes a day", async () => {
+  const { openDb } = await import("../server/dist/db.js");
+  const { migrate } = await import("../server/node_modules/drizzle-orm/libsql/migrator.js");
+  const { eq } = await import("../server/node_modules/drizzle-orm/index.js");
+  const schema = await import("../server/dist/schema.js");
+  const dir = await mkdtemp(join(tmpdir(), "yueliao-email-code-"));
+  try {
+    const db = await openDb(join(dir, "test.sqlite"));
+    await migrate(db, { migrationsFolder: new URL("../drizzle/", import.meta.url).pathname });
+    const now = Date.now();
+    const [alpha] = await db.insert(schema.accounts).values([
+      { email: "alpha@example.test", passwordHash: "x", yueliaoId: "123456789", createdAt: new Date(now) },
+      { email: "beta@example.test", passwordHash: "x", yueliaoId: "223456789", createdAt: new Date(now) },
+    ]).returning();
+    const rawToken = "b".repeat(64);
+    await db.insert(schema.accountSessions).values({
+      tokenHash: createHash("sha256").update(`yl-session:${rawToken}`).digest("hex"),
+      accountId: alpha.id,
+    });
+    const sentMails = [];
+    const ctx = {
+      db: () => db,
+      sessionToken: rawToken,
+      invalidateQueries: () => {},
+      executePrivileged: async (contract, args) => {
+        if (contract.name === "mailStatus") return { configured: true };
+        if (contract.name === "sendMail") { sentMails.push(args); return { sent: true }; }
+        throw new Error("unexpected privileged " + contract.name);
+      },
+    };
+    const codeRows = async (email) => db.select().from(schema.emailCodes)
+      .where(eq(schema.emailCodes.email, email));
+    const call = (email, purpose) => Actions.sendEmailCode.handler(ctx, { email, purpose, session_token: rawToken });
+    // Register for an existing address: same success shape, no
+    // code stored, no mail burned.
+    assert.deepEqual(await call("alpha@example.test", "register"), { sent: true, mail_configured: true });
+    assert.equal((await codeRows("alpha@example.test")).length, 0);
+    assert.equal(sentMails.length, 0);
+    // Login for an unknown address: indistinguishable.
+    assert.deepEqual(await call("ghost@example.test", "login"), { sent: true, mail_configured: true });
+    assert.equal((await codeRows("ghost@example.test")).length, 0);
+    assert.equal(sentMails.length, 0);
+    // Change to an address another account owns: indistinguishable.
+    assert.deepEqual(await call("beta@example.test", "change"), { sent: true, mail_configured: true });
+    assert.equal((await codeRows("beta@example.test")).length, 0);
+    assert.equal(sentMails.length, 0);
+    // A valid register send stores one code and sends one mail.
+    assert.deepEqual(await call("fresh@example.test", "register"), { sent: true, mail_configured: true });
+    assert.equal((await codeRows("fresh@example.test")).length, 1);
+    assert.equal(sentMails.length, 1);
+    // A fifth code today is the cap: seed 5 recent rows, then the
+    // send is silently skipped with the same uniform reply — no
+    // 6th row, no mail (a 429 here would reveal the address got
+    // codes today).
+    for (let i = 0; i < 4; i++) {
+      await db.insert(schema.emailCodes).values({
+        email: "capped@example.test", purpose: "register", codeHash: `hash-${i}`, salt: `salt-${i}`,
+        expiresAt: new Date(now + 600_000), createdAt: new Date(now - 1000),
+      });
+    }
+    await db.insert(schema.emailCodes).values({
+      email: "capped@example.test", purpose: "register", codeHash: "hash-4", salt: "salt-4",
+      expiresAt: new Date(now + 600_000), createdAt: new Date(now - 61_000),
+    });
+    assert.deepEqual(await call("capped@example.test", "register"), { sent: true, mail_configured: true });
+    assert.equal((await codeRows("capped@example.test")).length, 5);
+    assert.equal(sentMails.length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

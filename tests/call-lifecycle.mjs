@@ -12,7 +12,7 @@ import * as schema from "../server/dist/schema.js";
 test("recipient-scoped voice/video lifecycle and caption synchronization on a disposable database", async () => {
   const dir = await mkdtemp(join(tmpdir(), "yueliao-call-regression-"));
   try {
-    const db = openDb(join(dir, "test.sqlite"));
+    const db = await openDb(join(dir, "test.sqlite"));
     await migrate(db, { migrationsFolder: new URL("../drizzle/", import.meta.url).pathname });
     const [a,b,c] = await db.insert(schema.accounts).values([
       { yueliaoId:"123456781", profileName:"测试 A" },

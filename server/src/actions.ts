@@ -150,12 +150,85 @@ async function recordTranslationUsage(
   // Best-effort by contract: usage accounting must never take a
   // successful translation down with it, so a failed insert is
   // swallowed here — the one place every call site funnels
-  // through — instead of propagating to the caller.
+  // through — instead of propagating to the caller. The row
+  // carries the acting account (0022) so the daily per-account
+  // cap can be enforced; an unresolvable session still records
+  // the usage unattributed rather than dropping the row.
   try {
     const db = ctx.db<typeof schema>();
-    await db.insert(schema.translationUsage).values({ channel, chars });
+    const owner = await resolveSessionAccount(ctx).catch(() => null);
+    await db.insert(schema.translationUsage).values({
+      channel,
+      chars,
+      ownerAccountId: owner?.id ?? null,
+    });
   } catch {
     // Accounting only; the translation result stands.
+  }
+}
+
+/* Daily per-account abuse brakes on the free channels. The caps
+   are deliberately conservative — a normal day of chat and calls
+   stays far below them, while one account cannot burn the shared
+   free quota for everyone. Values: translation 50,000 source
+   chars/day, STT 1,800 audio-seconds/day (30 min), AI assistant
+   200 calls/day. The translation/STT caps are enforced against
+   the usage tables; the assistant cap is an in-memory per-day
+   counter (a restart resets it — a rate brake, not accounting). */
+const TRANSLATION_DAILY_CHARS = 50_000;
+const STT_DAILY_SECONDS = 1_800;
+const ASSISTANT_DAILY_CALLS = 200;
+
+function dayStart(): Date {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+async function checkDailyTranslationQuota(
+  ctx: Ctx,
+  accountId: number,
+  chars: number,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const [row] = await db
+    .select({ total: sql<number>`coalesce(sum(${schema.translationUsage.chars}), 0)` })
+    .from(schema.translationUsage)
+    .where(and(
+      eq(schema.translationUsage.ownerAccountId, accountId),
+      gte(schema.translationUsage.createdAt, dayStart()),
+    ))
+    .limit(1);
+  if ((row?.total ?? 0) + chars > TRANSLATION_DAILY_CHARS) {
+    throw new Error("今日翻译用量已达上限，请明天再试");
+  }
+}
+
+async function checkDailySttQuota(ctx: Ctx, accountId: number): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const [row] = await db
+    .select({ total: sql<number>`coalesce(sum(${schema.sttUsage.audioSeconds}), 0)` })
+    .from(schema.sttUsage)
+    .where(and(
+      eq(schema.sttUsage.ownerAccountId, accountId),
+      gte(schema.sttUsage.createdAt, dayStart()),
+    ))
+    .limit(1);
+  if ((row?.total ?? 0) >= STT_DAILY_SECONDS) {
+    throw new Error("今日语音识别用量已达上限，请明天再试");
+  }
+}
+
+const assistantDailyUsage = new Map<number, { day: string; calls: number }>();
+function checkAssistantDailyQuota(accountId: number): void {
+  const day = new Date().toISOString().slice(0, 10);
+  const entry = assistantDailyUsage.get(accountId);
+  if (!entry || entry.day !== day) {
+    assistantDailyUsage.set(accountId, { day, calls: 1 });
+    return;
+  }
+  entry.calls += 1;
+  if (entry.calls > ASSISTANT_DAILY_CALLS) {
+    throw new Error("今日 AI 助手用量已达上限，请明天再试");
   }
 }
 
@@ -167,6 +240,13 @@ async function translateViaChannels(
   fast: boolean,
 ): Promise<string> {
   if (from === to) throw new Error("请选择两种不同的翻译语言");
+  // The daily cap is checked here, once per translation, for every
+  // entry point. The account is resolved best-effort: every
+  // translation entry point requires a session first, so a null
+  // here only means a miswired internal caller — it skips the cap
+  // rather than failing a translation the caller already paid for.
+  const quotaAccount = await resolveSessionAccount(ctx).catch(() => null);
+  if (quotaAccount) await checkDailyTranslationQuota(ctx, quotaAccount.id, text.length);
   const config = await ctx.executePrivileged(privileged.translationConfig, {});
   const hint = fast ? "" : glossaryHint(await loadGlossaryPairs(ctx));
   const args = { text, from, to, hint, fast };
@@ -185,22 +265,35 @@ async function translateViaChannels(
     }
   }
   if (config.openrouter_configured && !config.openrouter_cooling) {
-    await requireSessionAccount(ctx);
-    const result = await ctx.executePrivileged(privileged.openrouterTranslate, args);
-    if (result.ok && isUsableTranslation(text, result.translation, from)) {
-      const previous = lastCloudTranslation ?? "openrouter";
-      lastCloudTranslation = "openrouter";
-      if (previous !== "openrouter") {
-        await logTranslationSwitch(ctx, previous, "openrouter", "OpenRouter 已恢复").catch(() => {});
-      }
-      await recordTranslationUsage(ctx, "openrouter", text.length);
-      return result.translation;
+    // OpenRouter is the one cloud hop that needs a session (its
+    // free models are the scarce resource), but a missing or
+    // expired session must never break the chain: it only skips
+    // OpenRouter and the router continues to Gemini. Throwing here
+    // used to strand a live call on a login error while Gemini
+    // was configured and idle.
+    let sessionOk = true;
+    try {
+      await requireSessionAccount(ctx);
+    } catch {
+      sessionOk = false;
     }
-    // OpenRouter failed: fall through to Gemini. No cloud fallback
-    // remains when Gemini is not configured either.
-    if (!config.gemini_configured) {
-      if (!result.ok) throw new Error(result.error || "翻译失败，请稍后重试");
-      throw new Error(OPENROUTER_ERRORS.failed);
+    if (sessionOk) {
+      const result = await ctx.executePrivileged(privileged.openrouterTranslate, args);
+      if (result.ok && isUsableTranslation(text, result.translation, from)) {
+        const previous = lastCloudTranslation ?? "openrouter";
+        lastCloudTranslation = "openrouter";
+        if (previous !== "openrouter") {
+          await logTranslationSwitch(ctx, previous, "openrouter", "OpenRouter 已恢复").catch(() => {});
+        }
+        await recordTranslationUsage(ctx, "openrouter", text.length);
+        return result.translation;
+      }
+      // OpenRouter failed: fall through to Gemini. No cloud fallback
+      // remains when Gemini is not configured either.
+      if (!config.gemini_configured) {
+        if (!result.ok) throw new Error(result.error || "翻译失败，请稍后重试");
+        throw new Error(OPENROUTER_ERRORS.failed);
+      }
     }
   }
   if (config.gemini_configured) {
@@ -474,10 +567,21 @@ type SettingsRow = z.infer<typeof settingsOut>;
 
 /* YueLiao IDs are pure 9-digit numbers (the old VT-prefixed form
    was retired 2026-12-04: stored IDs were migrated by stripping
-   the prefix, and addFriendById still accepts the VT form on
-   input so an old shared ID keeps working). */
+   the prefix, and sendFriendRequest still accepts the VT form on
+   input so an old shared ID keeps working). IDs are minted from
+   crypto randomness with rejection sampling (no modulo bias):
+   Math.random() is seeded and predictable, and a predictable
+   public handle lets anyone enumerate accounts. */
 function generateAccountId(): string {
-  return `${Math.floor(100000000 + Math.random() * 900000000)}`;
+  const range = 900_000_000;
+  const max = Math.floor(2 ** 32 / range) * range;
+  const sample = new Uint32Array(1);
+  let value: number;
+  do {
+    crypto.getRandomValues(sample);
+    value = sample[0]!;
+  } while (value >= max);
+  return String(100_000_000 + (value % range));
 }
 
 /* Normalizes a YueLiao ID typed or pasted by a user: trims,
@@ -577,6 +681,11 @@ async function readSettings(
 const CODE_TTL_MS = 10 * 60 * 1000;
 const CODE_COOLDOWN_MS = 60 * 1000;
 const CODE_MAX_ATTEMPTS = 5;
+/* Per-address daily brake on verification codes (5/day across
+   purposes): sending more would burn mail quota and let one
+   address be spammed. The host adds a per-IP hourly brake
+   (10/hour) on top of this. */
+const EMAIL_DAILY_PER_ADDRESS = 5;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 type CodePurpose = "register" | "login" | "change";
@@ -752,7 +861,12 @@ async function notifyRecipientByTelegram(
       .limit(1);
     const chatId = peer?.telegramId?.trim();
     if (!peer || !chatId) return;
-    const lang = (await readAccountSettings(ctx, peer.id)).get("ui_language") === "vi" ? "vi" as const : "zh" as const;
+    // The recipient's own switch wins: notify_messages off means
+    // no push, even though the sender's message was stored fine.
+    // Absent key = on (the settings default).
+    const prefs = await readAccountSettings(ctx, peer.id);
+    if (prefs.get("notify_messages") === "0") return;
+    const lang = prefs.get("ui_language") === "vi" ? "vi" as const : "zh" as const;
     const text = buildPushText({
       senderName: args.owner.profileName,
       original: args.original,
@@ -923,6 +1037,25 @@ function ownedDeletionStatements(ctx: Ctx, accountId: number): [BatchItem<"sqlit
     db.delete(schema.feedback).where(eq(schema.feedback.ownerAccountId, accountId)),
     db.delete(schema.glossary).where(eq(schema.glossary.ownerAccountId, accountId)),
     db.delete(schema.contacts).where(eq(schema.contacts.ownerAccountId, accountId)),
+    // Friend requests name this account on either side: a deleted
+    // account must leave no pending request in anyone's inbox.
+    // (The FK cascade on the accounts table would also remove
+    // them, but only when foreign_keys is on — delete explicitly
+    // so the cleanup does not depend on the pragma.)
+    db.delete(schema.friendRequests).where(or(
+      eq(schema.friendRequests.senderAccountId, accountId),
+      eq(schema.friendRequests.recipientAccountId, accountId),
+    )),
+    // Call signals name this account as caller or callee: a
+    // ringing row left behind would keep ringing a deleted
+    // account's peer.
+    db.delete(schema.callSignals).where(or(
+      eq(schema.callSignals.fromAccountId, accountId),
+      eq(schema.callSignals.calleeAccountId, accountId),
+    )),
+    // Captions are per-room shared records; only the rows this
+    // account authored go — the peer's captions stay.
+    db.delete(schema.callCaptions).where(eq(schema.callCaptions.authorAccountId, accountId)),
   ];
 }
 
@@ -1071,77 +1204,6 @@ export const Actions = {
           created_at: r.createdAt.toISOString(),
         })),
       };
-    },
-  }),
-
-  addFriendById: defineAction({
-    description:
-      "Adds a friend by their YueLiao ID: the ID is verified against the accounts table (it must belong to a real account, and not to the caller), then the contact is created on this side and the reverse contact for the other side in one atomic batch, so both accounts see each other as contacts.",
-    request: z.object({
-      yueliao_id: z.string().trim().min(1).max(20),
-      name: z.string().trim().min(1).max(40),
-      // The caller's device session: "me" is THIS device's
-      // account, so a friend added on one phone is added for that
-      // phone's account even when another phone signed in later.
-      session_token: z.string().trim().max(128).optional(),
-    }),
-    response: z.object({
-      contact: contactOut,
-      // True when the two accounts were already friends: the
-      // existing contact is returned and nothing was created.
-      already_friend: z.boolean(),
-    }),
-    privileged: [privileged.livekitEnvCreds],
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      // Pure 9-digit IDs are the current form; the legacy VT
-      // prefix is stripped so an old shared ID still resolves.
-      const targetId = normalizeYueliaoId(args.yueliao_id);
-      if (!/^\d{9}$/.test(targetId)) {
-        throw new Error("越聊 ID 格式不对：应为 9 位数字");
-      }
-      const settings = await readSettings(ctx, args.session_token);
-      const me = await resolveSessionAccount(ctx, args.session_token);
-      if (!me || settings.logged_out) {
-        throw new Error("请先登录越聊账号，再用 ID 添加好友");
-      }
-      const myId = await ensureAccountYueliaoId(ctx, me);
-      if (targetId === myId) throw new Error("这是你自己的 ID");
-      const [target] = await db
-        .select()
-        .from(schema.accounts)
-        .where(eq(schema.accounts.yueliaoId, targetId))
-        .limit(1);
-      if (!target) throw new Error("该越聊 ID 不存在，请确认后重试");
-      const toOut = (r: typeof schema.contacts.$inferSelect) => ({
-        id: r.id,
-        name: r.name,
-        phone: r.phone,
-        note: r.note,
-        yueliao_id: r.yueliaoId,
-        created_at: r.createdAt.toISOString(),
-      });
-      // Already friends (judged by the verified ID): hand back
-      // the existing contact, create nothing.
-      const [newContact] = await db.batch([
-        db.insert(schema.contacts).values({
-          ownerAccountId: me.id, name: args.name, phone: "",
-          note: `越聊 ID：${targetId}`, yueliaoId: targetId,
-        }).onConflictDoNothing().returning({ id: schema.contacts.id }),
-        db.insert(schema.contacts).values({
-          ownerAccountId: target.id, name: settings.profile_name, phone: "",
-          note: `越聊 ID：${myId}`, yueliaoId: myId,
-        }).onConflictDoNothing(),
-      ]);
-      const [created] = await db
-        .select()
-        .from(schema.contacts)
-        .where(and(eq(schema.contacts.yueliaoId, targetId), eq(schema.contacts.ownerAccountId, me.id)))
-        .orderBy(desc(schema.contacts.id))
-        .limit(1);
-      if (!created) throw new Error("添加失败，请稍后重试");
-      ctx.invalidateQueries();
-      return { contact: toOut(created), already_friend: newContact.length === 0 };
     },
   }),
 
@@ -1505,8 +1567,10 @@ export const Actions = {
         throw new Error("重试编号冲突，请重新发送");
       }
       // Push, best-effort and only after the message is safely
-      // stored: never let a Telegram failure fail the send.
-      await notifyRecipientByTelegram(ctx, {
+      // stored: never let a Telegram failure fail the send, and
+      // never make the sender wait up to 5s for the push — it
+      // runs fire-and-forget (the helper never throws).
+      void notifyRecipientByTelegram(ctx, {
         owner,
         peerYueliaoId: owned.contact.yueliaoId,
         original: args.text,
@@ -2054,6 +2118,8 @@ export const Actions = {
     }),
     response: z.object({ reply: z.string() }),
     async handler(ctx, args) {
+      const owner = await requireSessionAccount(ctx);
+      checkAssistantDailyQuota(owner.id);
       const convo = args.history
         .map((h) => `${h.role === "user" ? "用户" : "助手"}：${h.content}`)
         .join("\n");
@@ -2274,6 +2340,11 @@ export const Actions = {
       privileged.speechConfig,
     ],
     handler: async (ctx, args): Promise<z.infer<typeof transcribeSpeechResponse>> => {
+      // STT burns metered cloud quota: anonymous callers must not
+      // be able to drive it. The account also owns the daily cap
+      // and the usage rows below.
+      const actor = await requireSessionAccount(ctx);
+      await checkDailySttQuota(ctx, actor.id);
       const payload = {
         audio_base64: args.audio_base64,
         content_type: args.content_type,
@@ -2301,6 +2372,7 @@ export const Actions = {
         if (res.ok && provider !== "none") {
           const db = ctx.db<typeof schema>();
           await db.insert(schema.sttUsage).values({
+            ownerAccountId: actor.id,
             provider,
             purpose: args.purpose,
             lang: args.language,
@@ -2733,6 +2805,8 @@ export const Actions = {
     }),
     response: z.object({ reply: z.string(), has_captions: z.boolean() }),
     async handler(ctx, args) {
+      const owner = await requireSessionAccount(ctx);
+      checkAssistantDailyQuota(owner.id);
       const usable = args.captions.filter(
         (c) => c.original.trim() && c.translation.trim(),
       );
@@ -3012,22 +3086,45 @@ export const Actions = {
     async handler(ctx, args) {
       const email = normalizeEmail(args.email);
       const account = await findAccount(ctx, email);
-      if (args.purpose === "register" && account) {
-        throw new Error("该邮箱已注册，请直接登录");
-      }
-      if (args.purpose === "login" && !account) {
-        throw new Error("该邮箱尚未注册，请先注册");
-      }
-      if (args.purpose === "change") {
+      // Anti-enumeration: the reply never says whether this email
+      // belongs to an account. A code is stored and sent only when
+      // the (purpose, account) combination is valid; every other
+      // case returns the same success-shaped reply — "如果邮箱存在，
+      // 验证码已发送" — so the three purposes are indistinguishable
+      // from outside. The "change" purpose still requires a
+      // session (it is an authenticated flow), but a target address
+      // that belongs to another account is not revealed either.
+      let deliverable = false;
+      if (args.purpose === "register") {
+        deliverable = !account;
+      } else if (args.purpose === "login") {
+        deliverable = Boolean(account);
+      } else {
         const current = await requireSessionEmail(ctx, args.session_token);
-        if (email === current) throw new Error("新邮箱与当前邮箱相同");
-        if (account) throw new Error("该邮箱已被其他账号注册");
+        deliverable = email !== current && !account;
       }
       const mail = await ctx.executePrivileged(privileged.mailStatus, {});
       if (!mail.configured) {
         return { sent: false, mail_configured: false };
       }
+      if (!deliverable) {
+        return { sent: true, mail_configured: true };
+      }
       const db = ctx.db<typeof schema>();
+      // Per-address daily brake: past the cap the send is silently
+      // skipped with the same uniform reply — a 429 here would
+      // itself reveal that this address received codes today.
+      const [sentToday] = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.emailCodes)
+        .where(and(
+          eq(schema.emailCodes.email, email),
+          gte(schema.emailCodes.createdAt, new Date(Date.now() - 24 * 60 * 60 * 1000)),
+        ))
+        .limit(1);
+      if ((sentToday?.n ?? 0) >= EMAIL_DAILY_PER_ADDRESS) {
+        return { sent: true, mail_configured: true };
+      }
       const [latest] = await db
         .select()
         .from(schema.emailCodes)

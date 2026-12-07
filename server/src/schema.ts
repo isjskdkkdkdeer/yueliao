@@ -14,11 +14,11 @@ export const contacts = sqliteTable("contacts", {
   phone: text("phone").notNull().default(""),
   note: text("note").notNull().default(""),
   // The verified YueLiao ID (9 digits) of the account this
-  // contact is friends with, set only by addFriendById after the
-  // ID was looked up in the accounts table. "" for contacts added
-  // by hand (name/phone form) and for rows from before this column
-  // existed — those are plain address-book entries, not verified
-  // friend relations.
+  // contact is friends with, set only by the friend-request
+  // accept trigger after the ID was looked up in the accounts
+  // table. "" for contacts added by hand (name/phone form) and
+  // for rows from before this column existed — those are plain
+  // address-book entries, not verified friend relations.
   yueliaoId: text("yueliao_id").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
@@ -196,8 +196,8 @@ export const accounts = sqliteTable("accounts", {
   // The account's own YueLiao ID (9 digits, unique) — the
   // public handle friends add each other by. Minted at
   // registration; accounts created before this column existed get
-  // one lazily on first use (readSettings / addFriendById backfill
-  // through ensureAccountYueliaoId). Nullable so pre-existing rows
+  // one lazily on first use (readSettings / sendFriendRequest
+  // backfill through ensureAccountYueliaoId). Nullable so pre-existing rows
   // stay valid until their backfill lands; the unique index still
   // guarantees no two accounts ever share an ID.
   yueliaoId: text("yueliao_id").unique(),
@@ -294,6 +294,10 @@ export const feedback = sqliteTable("feedback", {
    how much of the free quota is used. */
 export const sttUsage = sqliteTable("stt_usage", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  // The account the transcription was done for (0022): usage is
+  // capped per account per day, so every row must say whose it
+  // is. Null on rows written before this column existed.
+  ownerAccountId: integer("owner_account_id"),
   // Which STT provider transcribed the audio: "deepgram" (primary,
   // chain task 03) or "groq" (Groq Whisper backup channel, which
   // replaced the Azure Speech backup). Rows are counted per
@@ -336,6 +340,10 @@ export const sttSwitches = sqliteTable("stt_switches", {
    and a failed usage write never fails the translation itself. */
 export const translationUsage = sqliteTable("translation_usage", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  // The account the translation was done for (0022): usage is
+  // capped per account per day, so every row must say whose it
+  // is. Null on rows written before this column existed.
+  ownerAccountId: integer("owner_account_id"),
   channel: text("channel").notNull(),
   chars: integer("chars").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
