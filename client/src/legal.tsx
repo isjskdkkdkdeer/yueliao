@@ -7,8 +7,12 @@ import { SubPage } from "./settings-layout";
    the text. Facts below follow the code, not aspirations:
    deleteAccount deletes the account's records immediately in one
    batch (server/src/actions.ts), so no backup retention period is
-   promised; Telegram push sends only a fixed reminder phrase, no
-   message text (server/src/telegram-alerts.ts). */
+   promised; call/friend-request alerts send only a fixed reminder
+   phrase, no message text (server/src/telegram-alerts.ts), while
+   chat message push includes the sender, the original and the
+   translation, each truncated to 200 chars
+   (server/src/telegram-push.ts), only when notify_messages is on
+   and Telegram is linked. */
 
 const OPERATOR_ZH = "越聊（个人开发者）";
 const OPERATOR_VI = "YueLiao (nhà phát triển cá nhân)";
@@ -106,8 +110,8 @@ export function PrivacyPage({
     {
       t: L("登录、邮件与消息推送", "Đăng nhập, email và thông báo đẩy"),
       d: L(
-        "使用邮件验证码时，邮件服务商会收到你的收件地址和发送所需信息；密码和邮件验证码以哈希形式保存。选择 Telegram 登录时，Telegram 会验证授权，应用接收账号标识及授权范围内的资料，不保存你的 Telegram 密码。开启 Telegram 提醒后，机器人只推送一条固定提醒（有新消息、好友申请或来电），提醒里不包含聊天原文。",
-        "Khi dùng mã xác minh qua email, nhà cung cấp email nhận địa chỉ email của bạn và thông tin cần để gửi; mật khẩu và mã xác minh được lưu dưới dạng băm. Khi đăng nhập bằng Telegram, Telegram xác thực quyền và ứng dụng nhận định danh tài khoản cùng thông tin trong phạm vi được cấp, không lưu mật khẩu Telegram của bạn. Khi bật thông báo Telegram, bot chỉ gửi một nhắc nhở cố định (có tin nhắn mới, lời mời kết bạn hoặc cuộc gọi đến), không kèm nội dung trò chuyện.",
+        "使用邮件验证码时，邮件服务商会收到你的收件地址和发送所需信息；密码和邮件验证码以哈希形式保存。选择 Telegram 登录时，Telegram 会验证授权，应用接收账号标识及授权范围内的资料，不保存你的 Telegram 密码。开启 Telegram 提醒后：来电与好友申请只推送一条固定提醒，不含聊天原文；新消息推送包含发件人、消息原文与译文（各截取前 200 字），只在你开启“新消息通知”并绑定 Telegram 时发送。",
+        "Khi dùng mã xác minh qua email, nhà cung cấp email nhận địa chỉ email của bạn và thông tin cần để gửi; mật khẩu và mã xác minh được lưu dưới dạng băm. Khi đăng nhập bằng Telegram, Telegram xác thực quyền và ứng dụng nhận định danh tài khoản cùng thông tin trong phạm vi được cấp, không lưu mật khẩu Telegram của bạn. Khi bật thông báo Telegram: nhắc về cuộc gọi đến và lời mời kết bạn chỉ là nhắc nhở cố định, không kèm nội dung trò chuyện; thông báo tin nhắn mới gồm người gửi, tin nhắn gốc và bản dịch (mỗi phần lấy tối đa 200 ký tự), chỉ gửi khi bạn đã bật “Thông báo tin nhắn mới” và liên kết Telegram.",
       ),
     },
     {
@@ -120,8 +124,8 @@ export function PrivacyPage({
     {
       t: L("第三方服务清单", "Danh sách dịch vụ bên thứ ba"),
       d: L(
-        "LiveKit：传输通话音视频。Deepgram 与 Groq：云端语音识别，处理麦克风音频片段。OpenRouter 与 Gemini：翻译与 AI 助手，处理待翻译的文字与助手提问。MT3：本地翻译服务，处理待翻译的文字。Telegram Bot：消息推送，只发送固定提醒，不含聊天原文。邮件服务商：发送登录验证码，收到你的收件地址。各服务只收到完成该功能所必需的数据。",
-        "LiveKit: truyền âm thanh và video cuộc gọi. Deepgram và Groq: nhận dạng giọng nói trên đám mây, xử lý đoạn âm thanh từ mic. OpenRouter và Gemini: dịch và trợ lý AI, xử lý văn bản cần dịch và câu hỏi gửi trợ lý. MT3: dịch vụ dịch nội bộ, xử lý văn bản cần dịch. Telegram Bot: thông báo đẩy, chỉ gửi nhắc nhở cố định, không kèm nội dung trò chuyện. Nhà cung cấp email: gửi mã xác minh đăng nhập, nhận địa chỉ email của bạn. Mỗi dịch vụ chỉ nhận dữ liệu cần thiết để thực hiện chức năng đó.",
+        "LiveKit：传输通话音视频。Deepgram 与 Groq：云端语音识别，处理麦克风音频片段。OpenRouter 与 Gemini：翻译与 AI 助手，处理待翻译的文字与助手提问。MT3：本地翻译服务，处理待翻译的文字。Telegram Bot：消息推送。来电与好友申请只发固定提醒，不含聊天原文；新消息推送包含发件人、消息原文与译文（各截取前 200 字）。邮件服务商：发送登录验证码，收到你的收件地址。各服务只收到完成该功能所必需的数据。",
+        "LiveKit: truyền âm thanh và video cuộc gọi. Deepgram và Groq: nhận dạng giọng nói trên đám mây, xử lý đoạn âm thanh từ mic. OpenRouter và Gemini: dịch và trợ lý AI, xử lý văn bản cần dịch và câu hỏi gửi trợ lý. MT3: dịch vụ dịch nội bộ, xử lý văn bản cần dịch. Telegram Bot: thông báo đẩy. Nhắc về cuộc gọi đến và lời mời kết bạn chỉ là nhắc nhở cố định, không kèm nội dung trò chuyện; thông báo tin nhắn mới gồm người gửi, tin nhắn gốc và bản dịch (mỗi phần lấy tối đa 200 ký tự). Nhà cung cấp email: gửi mã xác minh đăng nhập, nhận địa chỉ email của bạn. Mỗi dịch vụ chỉ nhận dữ liệu cần thiết để thực hiện chức năng đó.",
       ),
     },
     {
