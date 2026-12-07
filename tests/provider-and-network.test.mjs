@@ -22,13 +22,13 @@ afterEach(() => {
 });
 const schema = z.object({ translation: z.string() });
 
-test("no-key known phrase translates; unknown input is explicitly unavailable", async () => {
+test("no-key translation is explicitly unavailable (no local phrasebook)", async () => {
   globalThis.fetch = () => { throw new Error("must not use a provider"); };
   const client = createInferenceClient();
-  assert.deepEqual(await client.complete("Chinese to Vietnamese: 你好", { schema }), { translation: "Xin chào" });
-  assert.deepEqual(await client.complete("Translate from Vietnamese to Chinese: Xin chào", { schema }), { translation: "你好" });
-  await assert.rejects(client.complete("Chinese to Vietnamese: 一条新句子", { schema }), /本地短语库没有/);
-  await assert.rejects(client.complete("Chinese to Vietnamese: Xin chào", { schema }), /本地短语库没有/);
+  await assert.rejects(client.complete("Chinese to Vietnamese: 你好", { schema }), /没有演示回退/);
+  await assert.rejects(client.complete("Translate from Vietnamese to Chinese: Xin chào", { schema }), /没有演示回退/);
+  await assert.rejects(client.complete("Chinese to Vietnamese: 一条新句子", { schema }), /没有演示回退/);
+  await assert.rejects(client.complete("Chinese to Vietnamese: Xin chào", { schema }), /没有演示回退/);
 });
 
 test("selected Gemini model processes a fixed synthetic diagnostic once per model/key", async () => {

@@ -123,9 +123,9 @@ try {
   await assert.rejects(a("sendMessage", { ...payload, sender: "them" }));
   await assert.rejects(a("updateSettings", { livekit_api_key: "test-nonsecret" }));
   check(true, "private conversations, send identity and server configuration enforce ownership");
-  const tr = await a("translateText", { text: "谢谢", from: "zh", to: "vi" });
-  check(tr.translation === "Cảm ơn" && (await a("listTranslations")).translations.length === 1 &&
-    (await b("listTranslations")).translations.length === 0, "translation history belongs to its owner");
+  await assert.rejects(a("translateText", { text: "谢谢", from: "zh", to: "vi" }), /没有可用的翻译通道/);
+  check((await a("listTranslations")).translations.length === 0 &&
+    (await b("listTranslations")).translations.length === 0, "no translation recorded when no channel is available");
   await a("logCall", { contact_id: c.contact.id, contact_name: "Beta", kind: "voice", direction: "out", duration_sec: 2 });
   check((await a("listCalls")).calls.length === 1 && (await b("listCalls")).calls.length === 0, "call logs are private");
   await b("clearAllData");
