@@ -1,0 +1,12 @@
+.yl-live-dock{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%;max-width:326px;min-height:59px;padding:3px;border:1px solid #1f29371a;border-radius:999px;background:#f8f9fbdf;box-shadow:0 9px 24px #1c33411a,0 1px 3px #4574a412}
+[data-theme="dark"] .yl-live-dock,[data-theme="night"] .yl-live-dock{background:#161e29f0;border-color:#ffffff1c;box-shadow:0 9px 24px #0005}
+.yl-dock-optics{position:absolute;inset:0;display:block;width:100%;height:100%;z-index:0;pointer-events:none}
+.yl-dock-button{position:relative;z-index:1;min-width:0;min-height:48px;display:grid;grid-template-rows:23px auto;align-content:center;justify-items:center;gap:2px;border:0;border-radius:999px;padding:3px 1px;background:none;color:#384554;font-family:inherit;font-size:11px;font-weight:550;line-height:1.16;text-align:center;touch-action:manipulation;cursor:pointer}
+.yl-dock-icon{height:23px;display:grid;place-items:center}
+.yl-dock-button .vt-tab-label{white-space:nowrap}
+.yl-dock-button[aria-current="page"]{color:#0a4a93;font-weight:670}
+.yl-live-dock:not([data-optics="on"]) .yl-dock-button[aria-current="page"]{background:#e7eff8}
+[data-theme="dark"] .yl-dock-button,[data-theme="night"] .yl-dock-button{color:#cdd7e5}
+[data-theme="dark"] .yl-dock-button[aria-current="page"],[data-theme="night"] .yl-dock-button[aria-current="page"]{color:#badaff}
+[data-theme="dark"] .yl-live-dock:not([data-optics="on"]) .yl-dock-button[aria-current="page"],[data-theme="night"] .yl-live-dock:not([data-optics="on"]) .yl-dock-button[aria-current="page"]{background:#253a54}
+.yl-dock-button:focus-visible{outline:2px solid currentColor;outline-offset:-3px}

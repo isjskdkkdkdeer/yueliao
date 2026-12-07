@@ -1,6 +1,7 @@
 import { lazy, useEffect, useRef, useState, type ComponentProps } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Glass, TabBar } from "glisse";
+import { Glass } from "glisse";
+import { LiquidDock } from "./LiquidDock";
 import { setFailureNoticeText } from "./rpc";
 import { api } from "./api";
 import {
@@ -33,7 +34,6 @@ const IncomingCallScreen = (props: ComponentProps<typeof LazyIncomingCallScreen>
 );
 const ChatRoom = lazy(() => import("./ChatRoom").then(mod => ({ default: mod.ChatRoom })));
 const AssistantPage = lazy(() => import("./ai").then(mod => ({ default: mod.AssistantPage })));
-const PreCallCheck = lazy(() => import("./precall").then(mod => ({ default: mod.PreCallCheck })));
 const SettingsPage = lazy(() => import("./settings").then(mod => ({ default: mod.SettingsPage })));
 const AboutPage = lazy(() => import("./settings").then(mod => ({ default: mod.AboutPage })));
 const DesignSystemPage = lazy(() => import("./settings").then(mod => ({ default: mod.DesignSystemPage })));
@@ -107,14 +107,6 @@ export function App() {
     signalId: number | null;
   } | null>(null);
   const [callDir, setCallDir] = useState<"out" | "in">("out");
-  // Pre-call device self-check: an outgoing call first lands here
-  // (camera / mic / speaker / network probed for real), and only
-  // the sheet's 开始通话 promotes it into the actual call screen.
-  // Incoming answers skip it — a ringing phone must not wait.
-  const [pendingCall, setPendingCall] = useState<{
-    contact: { id: number | null; name: string };
-    kind: "video" | "voice";
-  } | null>(null);
   // Incoming call (ringing signal seen by the poller below): while
   // set and no call is open, the full-screen incoming screen owns
   // the surface, over whichever tab / chat was up.
@@ -517,15 +509,19 @@ export function App() {
     setTab(next);
   };
 
+  const startOutgoingCall: Nav["startCall"] = (contact, kind, origin) => {
+    if (loggedOut || incoming || call) return;
+    setCallOrigin(origin ?? null);
+    setCallDir("out");
+    setCall({ contact, kind, signalId: null });
+  };
+
   const nav: Nav = {
     openChat: (c, origin) => {
       setChatOrigin(origin ?? null);
       setChatConv(c);
     },
-    startCall: (contact, kind, origin) => {
-      setCallOrigin(origin ?? null);
-      setPendingCall({ contact, kind });
-    },
+    startCall: startOutgoingCall,
     notify,
     celebrate,
     goContacts: () => switchTab("contacts"),
@@ -680,11 +676,7 @@ export function App() {
           </div>
         </main>
 
-        {/* Floating tab bar — Glisse TabBar: one piece of its
-            glass with a selection lens that springs between tabs,
-            follows a drag and lifts while held, refracting the
-            marked backdrop beneath it. Placement (floating, 21px
-            margins, scroll-minimize) is the app's own, unchanged. */}
+        {/* Liquid Dock: existing tabs, spacing and safe area. */}
         <nav
           aria-label={t("主导航")}
           className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-[21px] pb-safe"
@@ -694,14 +686,14 @@ export function App() {
               tabMini ? "vt-tabbar-mini" : ""
             }`}
           >
-            <TabBar
+            <LiquidDock
               items={TABS.map((tabDef) => ({
                 value: tabDef.id,
                 label: t(tabDef.label),
                 icon: tabDef.icon(23),
               }))}
               value={tab}
-              onValueChange={(v) => switchTab(v as Tab)}
+              onValueChange={switchTab}
             />
           </div>
         </nav>
@@ -729,13 +721,9 @@ export function App() {
               settings={settings.data?.settings}
               origin={chatOrigin}
               onBack={() => setChatConv(null)}
-              onCall={(kind, origin) => {
-                setCallOrigin(origin ?? null);
-                setPendingCall({
-                  contact: { id: chatConv.contact_id, name: chatConv.contact_name },
-                  kind,
-                });
-              }}
+              onCall={(kind, origin) =>
+                startOutgoingCall({ id: chatConv.contact_id, name: chatConv.contact_name }, kind, origin)
+              }
               notify={notify}
               celebrate={celebrate}
             />
@@ -744,25 +732,6 @@ export function App() {
 
           </>
         )}
-
-        {/* Pre-call self-check sheet: sits over whichever tab
-            started the outgoing call; confirming promotes the
-            pending call into the full call screen. */}
-        {pendingCall && !call && !loggedOut ? (
-          <DeferredView overlay>
-            <PreCallCheck
-              contactName={pendingCall.contact.name}
-              kind={pendingCall.kind}
-              onCancel={() => setPendingCall(null)}
-              onConfirm={() => {
-                const p = pendingCall;
-                setPendingCall(null);
-                setCallDir("out");
-                setCall({ contact: p.contact, kind: p.kind, signalId: null });
-              }}
-            />
-          </DeferredView>
-        ) : null}
 
         {/* Call-waiting banner: a second call ringing while this
             one is live. Sits above the call screen; 接听 switches
