@@ -89,7 +89,7 @@ export function createActionClient<A extends Record<string, unknown>>(): ActionC
       throw new Error(`action ${name} error: ${detail}`);
     }
     const changesIdentity = [
-      "registerAccount", "loginWithPassword", "loginWithCode", "loginWithTelegram", "deleteAccount",
+      "registerAccount", "loginWithPassword", "loginWithCode", "loginWithTelegram", "loginWithTelegramMiniApp", "deleteAccount",
     ].includes(name) || (name === "updateSettings" &&
       (args as { logged_out?: boolean } | null)?.logged_out === true);
     if (changesIdentity) {

@@ -845,6 +845,14 @@ export const FIELDS = {
       "maxLength": 128
     }
   },
+  "loginWithTelegramMiniApp": {
+    "init_data": {
+      "name": "init_data",
+      "minLength": 1,
+      "required": true,
+      "maxLength": 8192
+    }
+  },
   "deleteAccount": {
     "session_token": {
       "name": "session_token",

@@ -7,7 +7,7 @@ import { api } from "./api";
 import { mapAuthError } from "./authErrors";
 import { t } from "./i18n";
 import { getSessionToken, setSessionToken } from "./session";
-import { startTelegramLogin, telegramRedirectUri } from "./telegram";
+import { loginWithTelegramMiniApp, readTelegramMiniAppInitData, startTelegramLogin, telegramRedirectUri } from "./telegram";
 import { I, Segmented, type AppSettings } from "./ui";
 import { Section } from "./settings-layout";
 
@@ -21,10 +21,10 @@ export const EMAIL_OK = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
    form: the email and the typed code stay exactly as entered so
    the user retries in place. */
 export function useEmailCode(purpose: "register" | "login" | "change") {
+  const qc = useQueryClient();
   const [code, setCode] = useState("");
   const [countdown, setCountdown] = useState(0);
   const [notice, setNotice] = useState("");
-  const [unconfigured, setUnconfigured] = useState(false);
   const [sentTo, setSentTo] = useState("");
   /* Remaining guesses for the outstanding code (the server allows
      5 per code): reset on every successful send, burned one at a
@@ -46,11 +46,13 @@ export function useEmailCode(purpose: "register" | "login" | "change") {
       }),
     onSuccess: (res, address) => {
       if (!res.mail_configured) {
-        setUnconfigured(true);
+        /* Mail turned out unconfigured (a stale mail-status): tell
+           the shared cache so every code entry hides itself — the
+           code flow is dead, it is not shown with an error. */
+        qc.setQueryData(["mail-status"], { configured: false });
         setNotice("");
         return;
       }
-      setUnconfigured(false);
       attemptsLeftRef.current = 5;
       setSentTo(address.toLowerCase());
       setNotice(
@@ -96,7 +98,6 @@ export function useEmailCode(purpose: "register" | "login" | "change") {
     setCode,
     countdown,
     notice,
-    unconfigured,
     sentTo,
     send,
     sending: sendMutation.isPending,
@@ -164,11 +165,7 @@ export function CodeField({
             {sendLabel}
           </button>
         </div>
-        {tools.unconfigured ? (
-          <p role="alert" className="pt-2 text-sm text-[var(--red)]">
-            {t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")}
-          </p>
-        ) : tools.notice ? (
+        {tools.notice ? (
           <p className="pt-2 text-sm text-[var(--dim)]">{tools.notice}</p>
         ) : null}
       </>
@@ -199,11 +196,7 @@ export function CodeField({
           {sendLabel}
         </button>
       </div>
-      {tools.unconfigured ? (
-        <p role="alert" className="pt-2 text-sm text-[var(--red)]">
-          {t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")}
-        </p>
-      ) : tools.notice ? (
+      {tools.notice ? (
         <p className="pt-2 text-sm text-[var(--dim)]">{tools.notice}</p>
       ) : null}
     </>
@@ -292,6 +285,13 @@ export function AuthPanel({
     welcome ? "register" : "login",
   );
   const [method, setMethod] = useState<"password" | "code">("password");
+  /* Mail off: no verification mail can be sent, so the code-based
+     entries (code login, email registration) are not shown at all —
+     a dead entry with an error is worse than no entry. Password
+     login and Telegram login keep working. */
+  const mailOff = mailStatus.data?.configured === false;
+  const effectiveTab = mailOff ? "login" : tab;
+  const effectiveMethod = mailOff ? "password" : method;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -306,7 +306,7 @@ export function AuthPanel({
   const showRegisterDetails = !welcome || hasExistingCode ||
     (Boolean(emailKey) && registerCode.sentTo === emailKey);
   const updateAuthEmail = (value: string) => {
-    if (welcome && tab === "register" && value.trim().toLowerCase() !== emailKey) {
+    if (welcome && effectiveTab === "register" && value.trim().toLowerCase() !== emailKey) {
       setHasExistingCode(false);
       registerCode.setCode("");
       setError("");
@@ -324,6 +324,21 @@ export function AuthPanel({
   });
   const startTelegram = async () => {
     setError("");
+    /* Mini App first: inside Telegram, initData is already signed
+       for this user — no OIDC redirect, and no @BotFather callback
+       registration needed. Outside Telegram there is no initData
+       and the OIDC flow below runs exactly as before. */
+    const miniAppInitData = readTelegramMiniAppInitData();
+    if (miniAppInitData) {
+      try {
+        const res = await loginWithTelegramMiniApp(miniAppInitData);
+        applySession(res, t("已通过 Telegram 登录"));
+        return;
+      } catch (e) {
+        setError(mapAuthError(e).message);
+        return;
+      }
+    }
     const cfg = tgConfig.data;
     if (!cfg?.configured || !cfg.client_id) {
       setError(t("Telegram 登录暂未配置，请稍后再试"));
@@ -447,7 +462,7 @@ export function AuthPanel({
   const submitLogin = () => {
     setError("");
     if (!checkEmail()) return;
-    if (method === "password") {
+    if (effectiveMethod === "password") {
       if (!password) {
         setError(t("请输入密码"));
         return;
@@ -497,39 +512,17 @@ export function AuthPanel({
   /* The form body is written once and shared by the welcome page,
      the settings card and the embedded sheet — only the wrapper
      differs, so the three surfaces can never drift apart. */
-  const mailBanner =
-    mailStatus.data && !mailStatus.data.configured ? (
-      <div
-        className={
-          welcome
-            ? "mb-3 flex gap-2.5 px-5"
-            : `vt-card flex gap-2.5 rounded-[20px] px-4 py-3 ${
-                embedded ? "mb-4" : "mx-4 mt-4"
-              }`
-        }
-      >
-        <span className="mt-0.5 shrink-0 text-[var(--orange)]">{I.alert(18)}</span>
-        <p
-          className={
-            welcome
-              ? "text-[13px] leading-snug text-[var(--dim)]"
-              : "text-sm leading-relaxed text-[var(--dim)]"
-          }
-        >
-          {t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")}
-        </p>
-      </div>
-    ) : null;
-
   const formBody = (
     <>
       {/* On the welcome page the link under the card switches
           login / register, so there is no segmented switcher
-          here; the settings card and the sheet keep it. */}
-      {welcome ? null : (
+          here; the settings card and the sheet keep it. With
+          mail off there is only the login tab, so no switcher
+          is shown at all. */}
+      {welcome || mailOff ? null : (
         <Segmented
           ariaLabel={t("登录或注册")}
-          value={tab}
+          value={effectiveTab}
           onChange={(v) => {
             setTab(v);
             setError("");
@@ -562,23 +555,25 @@ export function AuthPanel({
         placeholder="name@example.com"
       />
 
-      {tab === "login" ? (
+      {effectiveTab === "login" ? (
         <>
-          <div className={welcome ? "mt-2.5" : "mt-4"}>
-            <Segmented
-              ariaLabel={t("登录方式")}
-              value={method}
-              onChange={(v) => {
-                setMethod(v);
-                setError("");
-              }}
-              options={[
-                { value: "password", label: t("密码登录") },
-                { value: "code", label: t("验证码登录") },
-              ]}
-            />
-          </div>
-          {method === "password" ? (
+          {mailOff ? null : (
+            <div className={welcome ? "mt-2.5" : "mt-4"}>
+              <Segmented
+                ariaLabel={t("登录方式")}
+                value={effectiveMethod}
+                onChange={(v) => {
+                  setMethod(v);
+                  setError("");
+                }}
+                options={[
+                  { value: "password", label: t("密码登录") },
+                  { value: "code", label: t("验证码登录") },
+                ]}
+              />
+            </div>
+          )}
+          {effectiveMethod === "password" ? (
             <>
               {welcome ? null : (
                 <label htmlFor="auth-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
@@ -622,17 +617,13 @@ export function AuthPanel({
         </>
       ) : !showRegisterDetails ? (
         <>
-          {registerCode.unconfigured || registerCode.notice ? (
-            <p className="yl-signup-status" role="status">
-              {registerCode.unconfigured
-                ? t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")
-                : registerCode.notice}
-            </p>
+          {registerCode.notice ? (
+            <p className="yl-signup-status" role="status">{registerCode.notice}</p>
           ) : null}
           <button
             type="button"
             className={primaryBtn}
-            disabled={registerCode.sending || registerCode.countdown > 0 || mailStatus.data?.configured === false}
+            disabled={registerCode.sending || registerCode.countdown > 0}
             onClick={() => registerCode.send(email)}
           >
             {registerCode.sending ? t("发送中…") : registerCode.countdown > 0
@@ -753,23 +744,24 @@ export function AuthPanel({
           <div className="yl-signup-brand">
             <img src={ylBrand} alt="越聊 · Cầu Nối" draggable={false} />
           </div>
-          <h1>{t(tab === "register" ? "创建账号" : "登录越聊")}</h1>
+          <h1>{t(effectiveTab === "register" ? "创建账号" : "登录越聊")}</h1>
           <p>{t("中越语音、视频通话实时翻译")}</p>
         </header>
-        {mailBanner}
         <div className="yl-signup-card">{formBody}</div>
-        <div className="px-6 pt-3.5 text-center">
-          <button
-            type="button"
-            onClick={() => {
-              setTab(tab === "register" ? "login" : "register");
-              setError("");
-            }}
-            className="lg-press text-[15px] leading-[22px] font-medium text-[var(--accent)]"
-          >
-            {tab === "register" ? t("已有账号？立即登录") : t("还没有账号？去注册")}
-          </button>
-        </div>
+        {mailOff ? null : (
+          <div className="px-6 pt-3.5 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setTab(effectiveTab === "register" ? "login" : "register");
+                setError("");
+              }}
+              className="lg-press text-[15px] leading-[22px] font-medium text-[var(--accent)]"
+            >
+              {effectiveTab === "register" ? t("已有账号？立即登录") : t("还没有账号？去注册")}
+            </button>
+          </div>
+        )}
 
       </div>
     );
@@ -777,8 +769,7 @@ export function AuthPanel({
 
   return (
     <div>
-      {mailBanner}
-      <Section plain={embedded} title={tab === "login" ? t("登录") : t("注册")}>
+      <Section plain={embedded} title={effectiveTab === "login" ? t("登录") : t("注册")}>
         <div className={embedded ? "py-1" : "px-4 py-3"}>{formBody}</div>
       </Section>
     </div>

@@ -594,8 +594,8 @@ function ProfilePage({
    Real accounts: registration, login (password OR emailed code)
    and email change are all proven by a 6-digit code the server
    mails through Resend. When the server has no mail key, the
-   server says so (mail_configured=false) and the forms below
-   show 邮件服务未配置 instead of pretending a code is coming. */
+   code-based entries are not shown at all (mail_configured=false
+   hides them) instead of showing a dead entry with an error. */
 
 function errText(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
@@ -721,6 +721,13 @@ function SecurityPage({
   const qc = useQueryClient();
   const [authOpen, setAuthOpen] = useState(false);
   const [changeEmailOpen, setChangeEmailOpen] = useState(false);
+  /* Change-email needs a verification code: with no mail service
+     the entry is not shown at all (same rule as the auth panel). */
+  const mailStatus = useQuery({
+    queryKey: ["mail-status"],
+    queryFn: () => api.getMailStatus({}),
+  });
+  const mailConfigured = mailStatus.data?.configured !== false;
   const [pwOpen, setPwOpen] = useState(false);
   const [curPw, setCurPw] = useState("");
   const [newPw, setNewPw] = useState("");
@@ -804,9 +811,9 @@ function SecurityPage({
               tint="#65aadd"
               label={t("登录邮箱")}
               value={hasAccount ? s.account_email : t("未注册")}
-              last={!hasAccount}
+              last={!hasAccount || !mailConfigured}
             />
-            {hasAccount ? (
+            {hasAccount && mailConfigured ? (
               <Row
                 icon={I.mail(17)}
                 tint="#34c759"
@@ -816,7 +823,7 @@ function SecurityPage({
                 onClick={() => setChangeEmailOpen(true)}
                 last
               />
-            ) : (
+            ) : !hasAccount ? (
               <div className="flex gap-2.5 px-4 py-3">
                 <button
                   type="button"
@@ -826,7 +833,7 @@ function SecurityPage({
                   {t("注册 / 登录")}
                 </button>
               </div>
-            )}
+            ) : null}
           </>
         )}
       </Section>
@@ -990,7 +997,7 @@ function SecurityPage({
 /* ---------------- 翻译 ---------------- */
 
 const trChannelName = (c: string) =>
-  c === "mt3" ? "MT3" : c === "openrouter" ? "OpenRouter" : c === "gemini" ? "Gemini" : c === "glm" ? t("已停用的旧通道") : t("未配置");
+  c === "mt3" ? "MT3" : c === "openrouter" ? "OpenRouter" : c === "gemini" ? "Gemini" : c === "none" ? t("无") : c === "glm" ? t("已停用的旧通道") : t("未配置");
 
 function TranslateSettingsPage({
   s,
@@ -1036,6 +1043,22 @@ function TranslateSettingsPage({
     tr.isPending ? "…" : !configured ? t("未配置") : healthy ? t("已配置 · 正常") : t("已配置 · 探测未通");
   const fmtChars = (n: number) => t("{n} 字符", { n: n.toLocaleString("zh-CN") });
   const trSwitches = tr.data?.recent_switches ?? [];
+  /* Footnotes name only the channels that are actually configured —
+     an unconfigured channel is never described, and a section with
+     no configured channel says so in one honest line. */
+  const trConfiguredNames = [
+    mt3Configured ? "MT3" : null,
+    orConfigured ? "OpenRouter" : null,
+    geminiConfigured ? "Gemini" : null,
+  ].filter((n): n is string => n !== null);
+  const trFootnote = trConfiguredNames.length > 0
+    ? t("翻译按 {channels} 的顺序自动路由，前一个通道失败时切到下一个，不自动切收费模型。", { channels: trConfiguredNames.join(" → ") })
+    : t("暂无可用的翻译通道。");
+  const sttFootnote = dgConfigured && gqConfigured
+    ? t("Deepgram 用于优先识别，Groq Whisper 为备用。未配置时可在支持的浏览器上使用内置识别。云服务的额度、费率和可用性以实际配置为准。")
+    : dgConfigured || gqConfigured
+      ? t("{provider} 用于识别。未配置时可在支持的浏览器上使用内置识别。云服务的额度、费率和可用性以实际配置为准。", { provider: dgConfigured ? "Deepgram" : "Groq Whisper" })
+      : t("未配置云端识别，在支持的浏览器上使用内置识别。");
   const other = (l: "zh" | "vi"): "zh" | "vi" => (l === "zh" ? "vi" : "zh");
 
   const setFrom = (v: "zh" | "vi") => {
@@ -1083,7 +1106,7 @@ function TranslateSettingsPage({
 
       <Section
         title={t("文字翻译")}
-        footnote={t("翻译按 MT3 → OpenRouter → Gemini 的顺序自动路由，前一个通道失败时切到下一个，不自动切收费模型。")}
+        footnote={trFootnote}
       >
         <Row
           icon={I.languages(17)}
@@ -1119,29 +1142,38 @@ function TranslateSettingsPage({
                 ? trChannelName(tr.data.active_channel)
                 : t("读取失败")
           }
+          last={trConfiguredNames.length === 0}
         />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label={t("本月用量 · MT3")}
-          sub={t("此处统计已翻译原文字符，不消耗云服务额度。")}
-          value={fmtChars(tr.data?.mt3_month_chars ?? 0)}
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label={t("本月用量 · OpenRouter")}
-          sub={t("此处统计已翻译原文字符，不是免费请求额度。")}
-          value={fmtChars(tr.data?.openrouter_month_chars ?? 0)}
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label={t("本月用量 · Gemini")}
-          sub={geminiConfigured ? t("Gemini 已翻译原文") : t("未配置，暂无用量")}
-          value={geminiConfigured ? fmtChars(tr.data?.gemini_month_chars ?? 0) : t("0 字符")}
-          last
-        />
+        {mt3Configured ? (
+          <Row
+            icon={I.clock(17)}
+            tint="#ff9500"
+            label={t("本月用量 · MT3")}
+            sub={t("此处统计已翻译原文字符，不消耗云服务额度。")}
+            value={fmtChars(tr.data?.mt3_month_chars ?? 0)}
+            last={!orConfigured && !geminiConfigured}
+          />
+        ) : null}
+        {orConfigured ? (
+          <Row
+            icon={I.clock(17)}
+            tint="#ff9500"
+            label={t("本月用量 · OpenRouter")}
+            sub={t("此处统计已翻译原文字符，不是免费请求额度。")}
+            value={fmtChars(tr.data?.openrouter_month_chars ?? 0)}
+            last={!geminiConfigured}
+          />
+        ) : null}
+        {geminiConfigured ? (
+          <Row
+            icon={I.clock(17)}
+            tint="#ff9500"
+            label={t("本月用量 · Gemini")}
+            sub={t("Gemini 已翻译原文")}
+            value={fmtChars(tr.data?.gemini_month_chars ?? 0)}
+            last
+          />
+        ) : null}
       </Section>
 
       <Section
@@ -1168,7 +1200,7 @@ function TranslateSettingsPage({
 
       <Section
         title={t("语音识别")}
-        footnote={t("Deepgram 用于优先识别，Groq Whisper 为备用。未配置时可在支持的浏览器上使用内置识别。云服务的额度、费率和可用性以实际配置为准。")}
+        footnote={sttFootnote}
       >
         <Row
           icon={I.mic(17)}
@@ -1196,23 +1228,27 @@ function TranslateSettingsPage({
                 ? "Deepgram"
                 : stt.data?.active_provider === "groq"
                   ? t("Groq（已切换）")
-                  : t("无（未配置）")
+                  : t("内置识别")
           }
         />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label={t("本月用量 · Deepgram")}
-          sub={dgConfigured ? t("Deepgram 已转写音频") : t("未配置，暂无用量")}
-          value={dgConfigured ? fmtUsage(stt.data?.deepgram_month_seconds ?? 0) : t("0 秒")}
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label={t("本月用量 · Groq")}
-          sub={gqConfigured ? t("Groq 已转写音频") : t("未配置，暂无用量")}
-          value={gqConfigured ? fmtUsage(stt.data?.groq_month_seconds ?? 0) : t("0 秒")}
-        />
+        {dgConfigured ? (
+          <Row
+            icon={I.clock(17)}
+            tint="#ff9500"
+            label={t("本月用量 · Deepgram")}
+            sub={t("Deepgram 已转写音频")}
+            value={fmtUsage(stt.data?.deepgram_month_seconds ?? 0)}
+          />
+        ) : null}
+        {gqConfigured ? (
+          <Row
+            icon={I.clock(17)}
+            tint="#ff9500"
+            label={t("本月用量 · Groq")}
+            sub={t("Groq 已转写音频")}
+            value={fmtUsage(stt.data?.groq_month_seconds ?? 0)}
+          />
+        ) : null}
         <Row
           icon={I.activity(17)}
           tint="#34c759"
@@ -1821,6 +1857,24 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
   const d = svc.data;
   const chanState = (configured: boolean, healthy: boolean) =>
     !configured ? t("未配置") : healthy ? t("已配置 · 正常") : t("已配置 · 探测未通");
+  /* Footnotes name only the channels that are actually configured —
+     an unconfigured channel is never described. Usage blocks for an
+     unconfigured channel are not rendered at all. */
+  const svcTrNames = d
+    ? [
+        d.translation.mt3_configured ? "MT3" : null,
+        d.translation.openrouter_configured ? "OpenRouter" : null,
+        d.translation.gemini_configured ? "Gemini" : null,
+      ].filter((n): n is string => n !== null)
+    : [];
+  const svcTrFootnote = svcTrNames.length > 0
+    ? t("翻译按 {channels} 的顺序自动路由，前一个通道失败时切到下一个，不自动切收费模型。", { channels: svcTrNames.join(" → ") })
+    : t("暂无可用的翻译通道。");
+  const svcSttFootnote = !d ? "" : d.stt.deepgram_configured && d.stt.groq_configured
+    ? t("Deepgram 为主，Groq Whisper 为备用。这里显示本应用记录的用量，不代表供应商账单、额度或余额。")
+    : d.stt.deepgram_configured || d.stt.groq_configured
+      ? t("{provider} 用于识别。这里显示本应用记录的用量，不代表供应商账单、额度或余额。", { provider: d.stt.deepgram_configured ? "Deepgram" : "Groq Whisper" })
+      : t("未配置云端识别。这里显示本应用记录的用量，不代表供应商账单、额度或余额。");
   const fmtSec = (sec: number) =>
     sec >= 3600
       ? t("{hours} 小时", { hours: (sec / 3600).toFixed(1) })
@@ -1849,7 +1903,7 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
         <>
           <Section
             title={t("语音识别")}
-            footnote={t("Deepgram 为主，Groq Whisper 为备用。这里显示本应用记录的用量，不代表供应商账单、额度或余额。")}
+            footnote={svcSttFootnote}
           >
             <Row
               icon={I.mic(17)}
@@ -1875,45 +1929,36 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
                   ? "Deepgram"
                   : d.stt.active_provider === "groq"
                     ? t("Groq（已切换）")
-                    : t("无（未配置）")
+                    : t("内置识别")
               }
               last
             />
           </Section>
 
-          <Section title={t("识别用量（本月）")}>
-            <UsageBlock
-              label="Deepgram"
-              value={
-                d.stt.deepgram_configured
-                  ? t("{duration} · {calls} 次", { duration: fmtSec(d.stt.deepgram_month_seconds), calls: d.stt.deepgram_month_calls })
-                  : t("0 秒 · 0 次")
-              }
-              detail={
-                d.stt.deepgram_configured
-                  ? t("实际费率和余额请在 Deepgram 控制台查看。")
-                  : t("未配置，暂无用量。")
-              }
-            />
-            <UsageBlock
-              label="Groq Whisper"
-              value={
-                d.stt.groq_configured
-                  ? t("{duration} · {calls} 次", { duration: fmtSec(d.stt.groq_month_seconds), calls: d.stt.groq_month_calls })
-                  : t("0 秒 · 0 次")
-              }
-              detail={
-                d.stt.groq_configured
-                  ? t("实际额度请在 Groq 控制台查看。")
-                  : t("未配置，暂无用量。")
-              }
-              last
-            />
-          </Section>
+          {(d.stt.deepgram_configured || d.stt.groq_configured) ? (
+            <Section title={t("识别用量（本月）")}>
+              {d.stt.deepgram_configured ? (
+                <UsageBlock
+                  label="Deepgram"
+                  value={t("{duration} · {calls} 次", { duration: fmtSec(d.stt.deepgram_month_seconds), calls: d.stt.deepgram_month_calls })}
+                  detail={t("实际费率和余额请在 Deepgram 控制台查看。")}
+                  last={!d.stt.groq_configured}
+                />
+              ) : null}
+              {d.stt.groq_configured ? (
+                <UsageBlock
+                  label="Groq Whisper"
+                  value={t("{duration} · {calls} 次", { duration: fmtSec(d.stt.groq_month_seconds), calls: d.stt.groq_month_calls })}
+                  detail={t("实际额度请在 Groq 控制台查看。")}
+                  last
+                />
+              ) : null}
+            </Section>
+          ) : null}
 
           <Section
             title={t("文字翻译")}
-            footnote={t("翻译按 MT3 → OpenRouter → Gemini 的顺序自动路由，前一个通道失败时切到下一个，不自动切收费模型。")}
+            footnote={svcTrFootnote}
           >
             <Row
               icon={I.languages(17)}
@@ -1948,24 +1993,34 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
             />
           </Section>
 
-          <Section title={t("翻译用量（本月）")}>
-            <UsageBlock
-              label="MT3"
-              value={fmtChars(d.translation.mt3_month_chars ?? 0)}
-              detail={t("此处统计已翻译原文字符，不消耗云服务额度。")}
-            />
-            <UsageBlock
-              label="OpenRouter"
-              value={fmtChars(d.translation.openrouter_month_chars ?? 0)}
-              detail={t("此处统计已翻译原文字符，不是免费请求额度。")}
-            />
-            <UsageBlock
-              label="Gemini"
-              value={fmtChars(d.translation.gemini_month_chars)}
-              detail={t("实际费用与额度以 Google 账户为准。")}
-              last
-            />
-          </Section>
+          {(d.translation.mt3_configured || d.translation.openrouter_configured || d.translation.gemini_configured) ? (
+            <Section title={t("翻译用量（本月）")}>
+              {d.translation.mt3_configured ? (
+                <UsageBlock
+                  label="MT3"
+                  value={fmtChars(d.translation.mt3_month_chars ?? 0)}
+                  detail={t("此处统计已翻译原文字符，不消耗云服务额度。")}
+                  last={!d.translation.openrouter_configured && !d.translation.gemini_configured}
+                />
+              ) : null}
+              {d.translation.openrouter_configured ? (
+                <UsageBlock
+                  label="OpenRouter"
+                  value={fmtChars(d.translation.openrouter_month_chars ?? 0)}
+                  detail={t("此处统计已翻译原文字符，不是免费请求额度。")}
+                  last={!d.translation.gemini_configured}
+                />
+              ) : null}
+              {d.translation.gemini_configured ? (
+                <UsageBlock
+                  label="Gemini"
+                  value={fmtChars(d.translation.gemini_month_chars)}
+                  detail={t("实际费用与额度以 Google 账户为准。")}
+                  last
+                />
+              ) : null}
+            </Section>
+          ) : null}
 
           <Section
             title={t("译声（语音合成）")}
@@ -2213,7 +2268,7 @@ function AdvancedPage({
 
       <Section
         title={t("通知")}
-        footnote={t("来电提醒仅在应用打开时生效。后台来电和消息推送暂未接入；消息通知开关仅保存偏好。")}
+        footnote={t("来电提醒仅在应用打开时生效。聊天消息通过 Telegram 推送给已绑定 Telegram 的好友；消息通知开关仅保存偏好。")}
       >
         <Row
           icon={I.bell(17)}
@@ -2405,7 +2460,7 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "聊天消息会发到对方手机上吗？",
-    a: "在应用里查看会话。关闭应用时不会收到系统消息推送；通知开关不会把它变成已读或已送达。",
+    a: "对方用 Telegram 登录过，就会收到一条 Telegram 消息推送，点开可以回到聊天；没用 Telegram 登录的，需要在应用里查看会话。",
   },
   {
     q: "我的数据存在哪里？",
@@ -2624,7 +2679,7 @@ function AboutSettingsPage({
         </div>
       </div>
 
-      <Section footnote={t("真实音视频需要配置通话服务；后台消息推送暂未接入。")}>
+      <Section footnote={t("真实音视频需要配置通话服务；聊天消息通过 Telegram 推送给已绑定 Telegram 的好友。")}>
         <Row label={t("版本号")} value="1.0" />
         <Row
           icon={I.info(17)}

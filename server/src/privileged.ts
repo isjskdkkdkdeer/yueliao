@@ -25,6 +25,8 @@ import {
   z,
 } from "./sdk.js";
 import { OidcError, verifyIdToken, type Jwks } from "./oidc.js";
+import { MiniAppError, verifyInitData } from "./telegram-miniapp.js";
+import { sendTelegramPush } from "./telegram-push.js";
 
 export const privileged = definePrivilegedContracts({
   mailStatus: {
@@ -243,6 +245,49 @@ export const privileged = definePrivilegedContracts({
       picture: z.string(),
     }),
   },
+  // Mini App initData verification, server side: the client
+  // forwards the raw initData string Telegram signed for this
+  // user; the handler recomputes the HMAC with the bot token,
+  // checks auth_date freshness, and returns the verified Telegram
+  // user (id, names, username, photo). `error` is a stable machine
+  // code, "" on success; the action layer maps it to user-facing
+  // wording. The bot token is TELEGRAM_BOT_TOKEN, falling back to
+  // TELEGRAM_CLIENT_SECRET (in Telegram's OIDC the client secret
+  // IS the bot token) — the token itself never crosses this
+  // boundary.
+  telegramVerifyMiniApp: {
+    request: z.object({
+      init_data: z.string(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      configured: z.boolean(),
+      error: z.string(),
+      id: z.string(),
+      first_name: z.string(),
+      last_name: z.string(),
+      username: z.string(),
+      photo_url: z.string(),
+    }),
+  },
+  // Chat-message push: the action layer passes the recipient's
+  // Telegram user id (the bot chat id) and the already-formatted
+  // text; the handler sends it through the bot. Best-effort: a
+  // missing token or a Telegram rejection is a returned error,
+  // never a throw, so the chat message itself is never at risk.
+  telegramSendMessage: {
+    request: z.object({
+      chat_id: z.string().min(1).max(64),
+      text: z.string().min(1).max(4000),
+      button_label: z.string().min(1).max(100).optional(),
+      button_url: z.string().max(500).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      configured: z.boolean(),
+      error: z.string(),
+    }),
+  },
   // ---- LiveKit call credentials (environment fallback) ----
   // LiveKit credentials live FIRST in the settings table; the
   // action layer reads them there and signs call tokens with
@@ -343,6 +388,14 @@ function telegramClientId(): string {
 }
 function telegramClientSecret(): string {
   return process.env.TELEGRAM_CLIENT_SECRET?.trim() ?? "";
+}
+
+/* Bot token for Mini App initData verification: TELEGRAM_BOT_TOKEN
+   when set, else TELEGRAM_CLIENT_SECRET — in Telegram's OIDC the
+   client secret is the bot token, so an OIDC-configured deployment
+   already has it. The token never leaves the server. */
+function telegramBotToken(): string {
+  return process.env.TELEGRAM_BOT_TOKEN?.trim() || telegramClientSecret();
 }
 
 /* Telegram's JWKS, cached in-process: signing keys rotate rarely,
@@ -808,5 +861,74 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       }
       return telegramExchangeFailure(true, "network");
     }
+  },
+  async telegramVerifyMiniApp(args) {
+    const botToken = telegramBotToken();
+    if (!botToken) {
+      return {
+        ok: false,
+        configured: false,
+        error: "not_configured",
+        id: "",
+        first_name: "",
+        last_name: "",
+        username: "",
+        photo_url: "",
+      };
+    }
+    try {
+      const user = await verifyInitData(args.init_data, botToken);
+      return {
+        ok: true,
+        configured: true,
+        error: "",
+        id: user.id,
+        first_name: user.firstName,
+        last_name: user.lastName,
+        username: user.username,
+        photo_url: user.photoUrl,
+      };
+    } catch (e) {
+      // A failed verification is logged with its stable code only —
+      // never the initData content or the token — so a bad login is
+      // traceable without leaking anything.
+      const code = e instanceof MiniAppError ? e.code : "malformed";
+      console.warn(`[TelegramMiniApp] initData verification failed: ${code}`);
+      return {
+        ok: false,
+        configured: true,
+        error: code,
+        id: "",
+        first_name: "",
+        last_name: "",
+        username: "",
+        photo_url: "",
+      };
+    }
+  },
+  async telegramSendMessage(args) {
+    const botToken = telegramBotToken();
+    if (!botToken) {
+      return { ok: false, configured: false, error: "not_configured" };
+    }
+    // The button points back at this deployment when it knows its
+    // own origin; without one the push is text-only. TELEGRAM_API_
+    // BASE_URL is a test override so a local stub can stand in for
+    // api.telegram.org — production never sets it.
+    const buttonUrl = args.button_url ?? (process.env.APP_ORIGIN?.trim() || undefined);
+    const result = await sendTelegramPush({
+      botToken,
+      chatId: args.chat_id,
+      text: args.text,
+      buttonLabel: buttonUrl ? args.button_label : undefined,
+      buttonUrl,
+      apiBaseUrl: process.env.TELEGRAM_API_BASE_URL?.trim() || undefined,
+    });
+    if (!result.ok) {
+      // Best-effort push: log the stable error only — never the
+      // chat id or the token — and let the caller carry on.
+      console.warn(`[TelegramPush] send failed: ${result.error ?? "unknown"}`);
+    }
+    return { ok: result.ok, configured: true, error: result.error ?? "" };
   },
 });

@@ -66,7 +66,7 @@ const SESSION_RE = /^[a-f0-9]{64}$/;
 const SESSION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const sessionIssuers = new Set([
-  "registerAccount", "loginWithPassword", "loginWithCode", "loginWithTelegram", "changeAccountEmail",
+  "registerAccount", "loginWithPassword", "loginWithCode", "loginWithTelegram", "loginWithTelegramMiniApp", "changeAccountEmail",
 ]);
 
 /** For the old UI error mapper, expose only deliberately public messages;

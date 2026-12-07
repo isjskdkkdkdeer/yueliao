@@ -13,7 +13,7 @@
    the client only ever holds the public client ID and its own
    one-time flow secrets. */
 
-import { api } from "./api";
+import { api, type ApiResponse } from "./api";
 import { setSessionToken } from "./session";
 
 const STORAGE_KEY = "yl-tg-oauth";
@@ -48,6 +48,33 @@ async function sha256Base64Url(text: string): Promise<string> {
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
+}
+
+/* Telegram Mini App (WebApp) initData: when the app runs inside
+   Telegram, window.Telegram.WebApp.initData is a signed query
+   string Telegram generated for this user. The client only
+   forwards the raw string — the server verifies the HMAC with
+   the bot token and takes the user id from the verified data.
+   Returns null outside Telegram (plain browser / WebView), where
+   the OIDC redirect flow below is used instead. */
+export function readTelegramMiniAppInitData(): string | null {
+  const initData = window.Telegram?.WebApp?.initData;
+  return typeof initData === "string" && initData.length > 0
+    ? initData
+    : null;
+}
+
+/* Finishes a Mini App login: hands the raw initData to the server
+   exchange and returns its response (settings + session token).
+   The device session token is this phone's login from now on,
+   exactly as with the OIDC flow. Server refusals propagate as
+   errors for the caller to map to user-facing wording. */
+export async function loginWithTelegramMiniApp(
+  initData: string,
+): Promise<ApiResponse<typeof api, "loginWithTelegramMiniApp">> {
+  const res = await api.loginWithTelegramMiniApp({ init_data: initData });
+  setSessionToken(res.session_token);
+  return res;
 }
 
 /* The callback this deployment registers with @BotFather

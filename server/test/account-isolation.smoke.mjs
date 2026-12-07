@@ -3,7 +3,7 @@
    No external provider requests or production credentials are used. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash, pbkdf2Sync } from "node:crypto";
+import { createHash, createHmac, pbkdf2Sync } from "node:crypto";
 import { mkdtemp, readFile, writeFile, mkdir, copyFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -52,6 +52,7 @@ try {
       GROQ_API_KEY: "", ZHIPU_API_KEY: "", GEMINI_API_KEY: "", GOOGLE_API_KEY: "",
       GOOGLE_GENERATIVE_AI_API_KEY: "", LIVEKIT_WS_URL: "", LIVEKIT_API_KEY: "",
       LIVEKIT_API_SECRET: "", TELEGRAM_CLIENT_ID: "", TELEGRAM_CLIENT_SECRET: "",
+      TELEGRAM_BOT_TOKEN: "123456:SMOKE-TOKEN",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -88,6 +89,25 @@ try {
     al.session_token === "", "browser receives HttpOnly session cookie, not JSON credential");
   check(al.setCookie.split(";")[0] !== bl.setCookie.split(";")[0], "sessions use separate cookie tokens");
   check(al.settings.account_id !== bl.settings.account_id, "verified accounts retain distinct YueLiao IDs");
+  /* Mini App login must issue the same HttpOnly session cookie as
+     the other logins — the browser carries identity by cookie
+     only, so a login that returns a token without setting the
+     cookie leaves the user signed out on the next request. */
+  const tgAuthDate = String(Math.floor(Date.now() / 1000));
+  const tgUser = JSON.stringify({ id: 555666777, first_name: "Smoke", username: "smoke_tg" });
+  const tgPairs = [
+    `auth_date=${tgAuthDate}`,
+    "query_id=smoke-query",
+    `user=${tgUser}`,
+  ].sort().join("\n");
+  const tgSecret = createHmac("sha256", "WebAppData").update("123456:SMOKE-TOKEN").digest();
+  const tgInitData = new URLSearchParams({
+    query_id: "smoke-query", user: tgUser, auth_date: tgAuthDate,
+    hash: createHmac("sha256", tgSecret).update(tgPairs).digest("hex"),
+  }).toString();
+  const tg = await browser()("loginWithTelegramMiniApp", { init_data: tgInitData });
+  check(tg.setCookie.includes("HttpOnly") && tg.setCookie.includes("SameSite=Lax") && tg.setCookie.length > 40, "mini app login issues a session cookie");
+  check(tg.settings.account_provider === "telegram" && tg.settings.account_id.length === 9, "mini app login creates a telegram account");
   const sa = (await a("updateSettings", { profile_name: "Alpha", signature: "alpha signature" })).settings;
   const sb = (await b("updateSettings", { profile_name: "Beta", region: "beta region" })).settings;
   check(sa.profile_name === "Alpha" && sb.profile_name === "Beta" &&

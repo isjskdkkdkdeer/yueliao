@@ -45,4 +45,8 @@ interface SpeechRecognitionLike extends EventTarget {
 interface Window {
   SpeechRecognition?: new () => SpeechRecognitionLike;
   webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  // Telegram Mini App bridge: present only when the page runs
+  // inside Telegram. `initData` is the signed query string
+  // Telegram generated for this user; the server verifies it.
+  Telegram?: { WebApp?: { initData?: string } };
 }

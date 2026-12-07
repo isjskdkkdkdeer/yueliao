@@ -14,6 +14,7 @@ import { AccessToken } from "livekit-server-sdk";
 import { privileged } from "./privileged.contract.js";
 import * as schema from "./schema.js";
 import { friendRequestState, inboxOut, listRequests, requestResult, respondToRequest, sendRequest } from "./friend-requests.js";
+import { buildPushButtonLabel, buildPushText } from "./telegram-push.js";
 import { hashCode, hashPassword, hashSessionToken, hexEqual, randomCode, randomHex, verifyPassword } from "./credentials.js";
 import { activeRoomName, callSignalStatus, readParticipantSignal, RING_WINDOW_MS, signalIdArgs, signalParticipants, signalSession } from "./call-lifecycle.js";
 
@@ -567,8 +568,8 @@ async function readSettings(
    the privileged mail functions (server/src/privileged.ts) —
    action code checks configuration and sends through
    ctx.executePrivileged. No key -> sendEmailCode reports
-   mail_configured=false and stores nothing, so the UI can say
-   邮件服务未配置 instead of pretending a code is on its way.
+   mail_configured=false and stores nothing, so the UI hides the
+   code entries instead of showing a dead entry with an error.
    Passwords are PBKDF2-SHA256 hashes (WebCrypto); codes are
    salted SHA-256 hashes — plaintext codes are never stored and
    never returned. */
@@ -606,6 +607,66 @@ async function findAccountByTelegram(ctx: Ctx, telegramId: string) {
     .where(eq(schema.accounts.telegramId, telegramId))
     .limit(1);
   return row ?? null;
+}
+
+/* Shared Telegram sign-in, used by the OIDC login and the Mini
+   App login alike: binds a VERIFIED Telegram identity to an
+   account and starts the same device session email login uses.
+   First authorization registers automatically, bound to the
+   Telegram id (unique) with a fresh numeric YueLiao ID. The
+   profile belongs to the ACCOUNT, not to the shared settings:
+   the display name / picture / username are stored on the
+   account row, so this phone signing in never renames another
+   phone's account. First registration fills them from the
+   Telegram profile; later logins only backfill fields the
+   account does not have yet (accounts created before
+   per-account profiles heal on their next login) and refresh
+   the username — a profile the user edited is never
+   overwritten. `sub` is the Telegram user id (the OIDC `sub`
+   and the Mini App `user.id` are the same id). */
+async function startTelegramSession(
+  ctx: Ctx,
+  profile: { sub: string; name: string; username: string; picture: string },
+) {
+  const db = ctx.db<typeof schema>();
+  let account = await findAccountByTelegram(ctx, profile.sub);
+  const isNewAccount = !account;
+  if (!account) {
+    // The unique index is the backstop — if a concurrent first
+    // login won the insert race, fall back to its row.
+    try {
+      const [created] = await db
+        .insert(schema.accounts)
+        .values({
+          email: null,
+          passwordHash: "",
+          telegramId: profile.sub,
+          yueliaoId: await mintYueliaoId(ctx),
+        })
+        .returning();
+      account = created ?? null;
+    } catch {
+      account = await findAccountByTelegram(ctx, profile.sub);
+    }
+    if (!account) throw new Error("Telegram 登录失败，请稍后重试");
+  }
+  const displayName = profile.name.trim().slice(0, 20);
+  const accountProfile: {
+    profileName?: string;
+    profilePicture?: string;
+    telegramUsername: string;
+  } = { telegramUsername: profile.username };
+  if (isNewAccount || !account.profileName) {
+    if (displayName) accountProfile.profileName = displayName;
+  }
+  if (isNewAccount || !account.profilePicture) {
+    if (profile.picture) accountProfile.profilePicture = profile.picture;
+  }
+  await db
+    .update(schema.accounts)
+    .set(accountProfile)
+    .where(eq(schema.accounts.id, account.id));
+  return startAccountSession(ctx, account);
 }
 
 /* Mints a YueLiao ID (9 digits) that no account holds yet.
@@ -665,6 +726,47 @@ async function readAccountSettings(ctx: Ctx, accountId: number): Promise<Map<str
   const rows = await ctx.db<typeof schema>().select().from(schema.accountSettings)
     .where(eq(schema.accountSettings.accountId, accountId));
   return new Map(rows.map(({ key, value }) => [key, value]));
+}
+
+/* Chat-message push, best-effort: after a message is stored, look up
+   the recipient's Telegram user id (the bot chat id, stored on the
+   account row by the Telegram logins) and send one bot message —
+   sender name + original (+ translation when attached) with a button
+   back to the app. No Telegram login on the recipient means no id:
+   silently skipped, never an error. Any failure is logged and the
+   message send itself is unaffected — this helper never throws. */
+async function notifyRecipientByTelegram(
+  ctx: Ctx,
+  args: { owner: AccountRow; peerYueliaoId: string | null | undefined; original: string; translation: string },
+): Promise<void> {
+  try {
+    if (!args.peerYueliaoId) return;
+    const db = ctx.db<typeof schema>();
+    const [peer] = await db
+      .select({ id: schema.accounts.id, telegramId: schema.accounts.telegramId })
+      .from(schema.accounts)
+      .where(and(
+        eq(schema.accounts.yueliaoId, args.peerYueliaoId),
+        sql`${schema.accounts.id} <> ${args.owner.id}`,
+      ))
+      .limit(1);
+    const chatId = peer?.telegramId?.trim();
+    if (!peer || !chatId) return;
+    const lang = (await readAccountSettings(ctx, peer.id)).get("ui_language") === "vi" ? "vi" as const : "zh" as const;
+    const text = buildPushText({
+      senderName: args.owner.profileName,
+      original: args.original,
+      translation: args.translation,
+      lang,
+    });
+    await ctx.executePrivileged(privileged.telegramSendMessage, {
+      chat_id: chatId,
+      text,
+      button_label: buildPushButtonLabel(lang),
+    });
+  } catch (e) {
+    console.warn(`[TelegramPush] notify failed: ${e instanceof Error ? e.message : "unknown"}`);
+  }
 }
 
 async function setAccountSettings(
@@ -1328,6 +1430,12 @@ export const Actions = {
       translation_override: z.string().trim().max(1000).optional(),
     }),
     response: z.object({ message: messageOut, delivered: z.boolean() }),
+    privileged: [
+      // Chat-message push through the Telegram bot (best-effort;
+      // a missing declaration here makes executePrivileged refuse
+      // the call, so the push silently never happens).
+      privileged.telegramSendMessage,
+    ],
     async handler(ctx, args) {
       if (args.sender !== "me") throw new Error("不能代替对方发送消息");
       const owner = await requireSessionAccount(ctx);
@@ -1396,6 +1504,14 @@ export const Actions = {
       if (message.original !== args.text || message.sourceLang !== sourceLang) {
         throw new Error("重试编号冲突，请重新发送");
       }
+      // Push, best-effort and only after the message is safely
+      // stored: never let a Telegram failure fail the send.
+      await notifyRecipientByTelegram(ctx, {
+        owner,
+        peerYueliaoId: owned.contact.yueliaoId,
+        original: args.text,
+        translation,
+      });
       return messageResponse(message, peerConversationId !== null);
     },
   }),
@@ -2284,7 +2400,7 @@ export const Actions = {
     },
   }),
 
-  // ---------- Translation channels (OpenRouter / Z.AI international / legacy Gemini) ----------
+  // ---------- Translation channels (MT3 / OpenRouter / Gemini) ----------
   getTranslationStatus: defineAction({
     description:
       "Reports the available zh<->vi translation channels — MT3 local router, OpenRouter free models, and Gemini: each one's configured state (server env key presence only, keys never leave the server) and health from provider diagnostics, the channel the router would use now ('none' when no channel is configured and translation fails honestly), this month's real per-channel usage in source characters from the usage table, and recent failover switch records.",
@@ -2882,7 +2998,7 @@ export const Actions = {
 
   sendEmailCode: defineAction({
     description:
-      "Sends a real 6-digit verification code by email through Resend for registration, code login or an email change. Returns mail_configured=false (and stores nothing) when the server has no RESEND_API_KEY, so the UI can say so honestly instead of pretending a code was sent.",
+      "Sends a real 6-digit verification code by email through Resend for registration, code login or an email change. Returns mail_configured=false (and stores nothing) when the server has no RESEND_API_KEY, so the UI can hide the code entries instead of pretending a code was sent.",
     request: z.object({
       email: z.string().trim().min(3).max(60),
       purpose: z.enum(["register", "login", "change"]),
@@ -3191,56 +3307,52 @@ export const Actions = {
             throw new Error("Telegram 登录失败，请检查网络后重试");
         }
       }
-      const db = ctx.db<typeof schema>();
-      let account = await findAccountByTelegram(ctx, result.sub);
-      const isNewAccount = !account;
-      if (!account) {
-        // First authorization: register automatically, bound to
-        // the Telegram sub (unique) with a fresh numeric YueLiao
-        // ID. The unique index is the backstop — if a concurrent
-        // first login won the insert race, fall back to its row.
-        try {
-          const [created] = await db
-            .insert(schema.accounts)
-            .values({
-              email: null,
-              passwordHash: "",
-              telegramId: result.sub,
-              yueliaoId: await mintYueliaoId(ctx),
-            })
-            .returning();
-          account = created ?? null;
-        } catch {
-          account = await findAccountByTelegram(ctx, result.sub);
+      return startTelegramSession(ctx, {
+        sub: result.sub,
+        name: result.name,
+        username: result.username,
+        picture: result.picture,
+      });
+    },
+  }),
+
+  loginWithTelegramMiniApp: defineAction({
+    description:
+      "Completes a Telegram Mini App login: the client forwards the raw initData string Telegram signed for this user, the server verifies its HMAC with the bot token and checks auth_date freshness, then binds the VERIFIED Telegram user id to an account — creating the account with a fresh numeric YueLiao ID and the Telegram name / picture on first login — and signs in with the same device session email/OIDC login uses. The user id is taken from the verified data, never from a client-supplied id.",
+    request: z.object({
+      init_data: z.string().trim().min(1).max(8192),
+    }),
+    response: z.object({ settings: settingsOut, session_token: z.string() }),
+    privileged: [privileged.telegramVerifyMiniApp, privileged.livekitEnvCreds],
+    async handler(ctx, args) {
+      const result = await ctx.executePrivileged(
+        privileged.telegramVerifyMiniApp,
+        { init_data: args.init_data },
+      );
+      if (!result.ok) {
+        // Stable machine codes from the verify handler map to
+        // user-facing wording here; nothing about the failure
+        // beyond this reaches the client.
+        switch (result.error) {
+          case "not_configured":
+            throw new Error("Telegram 登录暂未配置，请稍后再试");
+          case "expired":
+            throw new Error("Telegram 登录已过期，请重新登录");
+          case "bad_signature":
+          case "malformed":
+            throw new Error("Telegram 登录校验失败，请重新登录");
+          default:
+            throw new Error("Telegram 登录失败，请检查网络后重试");
         }
-        if (!account) throw new Error("Telegram 登录失败，请稍后重试");
       }
-      // The Telegram profile belongs to the ACCOUNT, not to the
-      // shared settings: the display name / picture / username are
-      // stored on the account row, so this phone signing in never
-      // renames another phone's account. First registration fills
-      // them from the ID token; later logins only backfill fields
-      // the account does not have yet (accounts created before
-      // per-account profiles heal on their next login) and refresh
-      // the username — a profile the user edited is never
-      // overwritten.
-      const displayName = result.name.trim().slice(0, 20);
-      const accountProfile: {
-        profileName?: string;
-        profilePicture?: string;
-        telegramUsername: string;
-      } = { telegramUsername: result.username };
-      if (isNewAccount || !account.profileName) {
-        if (displayName) accountProfile.profileName = displayName;
-      }
-      if (isNewAccount || !account.profilePicture) {
-        if (result.picture) accountProfile.profilePicture = result.picture;
-      }
-      await db
-        .update(schema.accounts)
-        .set(accountProfile)
-        .where(eq(schema.accounts.id, account.id));
-      return startAccountSession(ctx, account);
+      return startTelegramSession(ctx, {
+        sub: result.id,
+        name: [result.first_name, result.last_name]
+          .filter(Boolean)
+          .join(" "),
+        username: result.username,
+        picture: result.photo_url,
+      });
     },
   }),
 

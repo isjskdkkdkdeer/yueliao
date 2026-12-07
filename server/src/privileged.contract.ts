@@ -216,6 +216,49 @@ export const privileged = definePrivilegedContracts({
       picture: z.string(),
     }),
   },
+  // Mini App initData verification, server side: the client
+  // forwards the raw initData string Telegram signed for this
+  // user; the handler recomputes the HMAC with the bot token,
+  // checks auth_date freshness, and returns the verified Telegram
+  // user (id, names, username, photo). `error` is a stable machine
+  // code, "" on success; the action layer maps it to user-facing
+  // wording. The bot token is TELEGRAM_BOT_TOKEN, falling back to
+  // TELEGRAM_CLIENT_SECRET (in Telegram's OIDC the client secret
+  // IS the bot token) — the token itself never crosses this
+  // boundary.
+  telegramVerifyMiniApp: {
+    request: z.object({
+      init_data: z.string(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      configured: z.boolean(),
+      error: z.string(),
+      id: z.string(),
+      first_name: z.string(),
+      last_name: z.string(),
+      username: z.string(),
+      photo_url: z.string(),
+    }),
+  },
+  // Chat-message push: the action layer passes the recipient's
+  // Telegram user id (the bot chat id) and the already-formatted
+  // text; the handler sends it through the bot. Best-effort: a
+  // missing token or a Telegram rejection is a returned error,
+  // never a throw, so the chat message itself is never at risk.
+  telegramSendMessage: {
+    request: z.object({
+      chat_id: z.string().min(1).max(64),
+      text: z.string().min(1).max(4000),
+      button_label: z.string().min(1).max(100).optional(),
+      button_url: z.string().max(500).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      configured: z.boolean(),
+      error: z.string(),
+    }),
+  },
   // ---- LiveKit call credentials (environment fallback) ----
   // LiveKit credentials live FIRST in the settings table; the
   // action layer reads them there and signs call tokens with
