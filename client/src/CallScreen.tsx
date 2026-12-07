@@ -108,7 +108,6 @@ export function CallScreen({
   const [seconds, setSeconds] = useState(0);
   const [cam, setCam] = useState<CamState>(kind === "video" ? "pending" : "off");
   const [muted, setMuted] = useState(false);
-  const [speaker, setSpeaker] = useState(true);
   const [facing, setFacing] = useState<"user" | "environment">("user");
   const [draft, setDraft] = useState("");
   // Initial subtitle direction comes from 设置 → 翻译 → 默认翻译方向.
@@ -187,9 +186,32 @@ export function CallScreen({
   // in the small top-right window; true = the two trade places.
   const [swapped, setSwapped] = useState(false);
   // ---- Call-screen extras (this round) ----
-  // Lock: hides EVERY control including hang-up so a pocketed
-  // phone can't end the call; only the lock key itself stays.
+  // Lock: hides every control EXCEPT hang-up, so a pocketed phone
+  // can't end the call by accident — but the call can always be
+  // ended: locked mode turns hang-up into a long-press pill (see
+  // the persistent hang-up pill below the controls).
   const [locked, setLocked] = useState(false);
+  // Long-press hang-up (locked mode): hold 800ms to end the call.
+  const [holdingHangup, setHoldingHangup] = useState(false);
+  const holdHangupTimer = useRef<number | null>(null);
+  const cancelHoldHangup = () => {
+    if (holdHangupTimer.current !== null) {
+      window.clearTimeout(holdHangupTimer.current);
+      holdHangupTimer.current = null;
+    }
+    setHoldingHangup(false);
+  };
+  const startHoldHangup = () => {
+    cancelHoldHangup();
+    setHoldingHangup(true);
+    vibrate(6);
+    holdHangupTimer.current = window.setTimeout(() => {
+      holdHangupTimer.current = null;
+      setHoldingHangup(false);
+      hangUp();
+    }, 800);
+  };
+  useEffect(() => cancelHoldHangup, []);
   // Caption correction editor (tap a finished caption).
   const [capEdit, setCapEdit] = useState<{ id: number; draft: string } | null>(null);
   // Caption history drawer + in-call AI drawer + diagnostics sheet.
@@ -2392,7 +2414,8 @@ export function CallScreen({
   };
   // Controls auto-fade: 3 seconds without any touch while the call
   // is live and the chrome melts away; the next tap brings it back
-  // (and restarts the clock). Locked mode pins it hidden.
+  // (and restarts the clock). Locked mode pins it hidden. The
+  // hang-up pill below is exempt — it stays visible either way.
   useEffect(() => {
     if (locked || postCall) return;
     const iv = window.setInterval(() => {
@@ -2485,9 +2508,10 @@ export function CallScreen({
               </Glass>
             </span>
             {/* Lock key: the ONE control that never fades. Locked,
-                every other control (hang-up included) is hidden so
-                a pocketed phone can't end the call; tapping the
-                lock again restores them. */}
+                every other control hides so a pocketed phone can't
+                end the call — hang-up stays as a long-press pill
+                at the bottom instead of vanishing. Tapping the
+                lock again restores the full controls. */}
             <button
               type="button"
               aria-label={locked ? t("解锁通话控制") : t("锁定通话控制")}
@@ -2931,6 +2955,10 @@ export function CallScreen({
             icon={muted ? I.micOff(26) : I.mic(26)}
             caption={muted ? t("已静音") : t("静音")}
           />
+          {/* No speaker switch on voice calls: the browser has no
+              hands-free / audio-output API, and the old switch only
+              repainted itself — it never changed where audio came
+              out. Voice calls keep mute + hang-up only. */}
           {kind === "video" ? (
             <ControlButton
               label={cam === "on" ? t("关闭摄像头") : t("打开摄像头")}
@@ -2940,19 +2968,7 @@ export function CallScreen({
               icon={cam === "on" ? I.video(26) : I.videoOff(26)}
               caption={t("摄像头")}
             />
-          ) : (
-            <ControlButton
-              label={speaker ? t("关闭免提") : t("打开免提")}
-              tone={speaker ? "on" : "glass"}
-              pressed={speaker}
-              onClick={() => {
-                setSpeaker(!speaker);
-                vibrate(6);
-              }}
-              icon={I.volume(26)}
-              caption={speaker ? t("免提开") : t("免提关")}
-            />
-          )}
+          ) : null}
           {kind === "video" ? (
             <ControlButton
               label={t("翻转摄像头")}
@@ -2998,6 +3014,31 @@ export function CallScreen({
           </div>
         </div>
       </div>
+
+      {/* Persistent hang-up: the controls above auto-fade after 3s
+          idle, but ending a call must never require hunting for a
+          button. While the chrome is hidden (or locked), a small
+          pill stays pinned at the bottom: tap to hang up, or in
+          locked mode hold 800ms (pocket protection). */}
+      {!effChrome && phase === "active" && !postCall ? (
+        <div data-chrome className="absolute inset-x-0 bottom-0 z-10 flex justify-center pb-safe">
+          <button
+            type="button"
+            aria-label={locked ? t("长按挂断") : t("挂断")}
+            onClick={locked ? undefined : () => hangUp()}
+            onPointerDown={locked ? startHoldHangup : undefined}
+            onPointerUp={locked ? cancelHoldHangup : undefined}
+            onPointerLeave={locked ? cancelHoldHangup : undefined}
+            onPointerCancel={locked ? cancelHoldHangup : undefined}
+            className={`lg-press mb-5 flex items-center gap-2 rounded-full border border-white/30 bg-[#FF3B30] px-5 py-3 text-base font-semibold text-white shadow-[0_8px_20px_rgba(255,59,48,0.38)] ${
+              holdingHangup ? "scale-95 opacity-80" : ""
+            }`}
+          >
+            {I.phoneDown(20)}
+            {locked ? (holdingHangup ? t("按住挂断中…") : t("长按挂断")) : t("挂断")}
+          </button>
+        </div>
+      ) : null}
 
       {/* ---- Caption correction editor ---- */}
       {capEdit ? (

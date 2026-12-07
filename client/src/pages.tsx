@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "./fields.generated" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
@@ -46,6 +46,88 @@ export interface Nav {
   celebrate: (msg: string) => void;
   goContacts: () => void;
   openAssistant: (origin?: MorphOrigin) => void;
+  /* Jump to the contacts tab and open the add-by-ID sheet — the
+     way out for a manual (non-friend) contact. */
+  openAddFriend: () => void;
+}
+
+/* A hand-typed contact has no verified YueLiao ID: no friend
+   relation, so messages never arrive and calls fail server-side.
+   Callers check this BEFORE opening a chat room or dialling. */
+export function isManualContact(c: Pick<Contact, "yueliao_id">): boolean {
+  return !c.yueliao_id;
+}
+/* Shared intercept: tell the user why, and send them to the
+   add-by-ID sheet. Returns true when the action must stop. */
+export function guardManualContact(nav: Nav, c: Contact | undefined): boolean {
+  if (!c || !isManualContact(c)) return false;
+  nav.notify(t("对方还不是越聊好友，先用越聊 ID 添加"), "error");
+  nav.openAddFriend();
+  return true;
+}
+
+/* ---- Local unread watermark ------------------------------------
+   The server keeps no per-conversation read position for incoming
+   messages (markConversationRead only sends the peer a receipt),
+   so "unread" is tracked on this device: the last message time
+   and total count this device has seen in each conversation.
+   A conversation whose last message is from the other side and
+   newer than the watermark is unread; the count is the growth
+   since the watermark when one exists, otherwise just a dot
+   (the true count is unknown — old history is not "unread"). */
+const READ_KEY = "yl-conv-read-v1";
+type ReadMarks = Record<string, { at: string; count: number }>;
+function readMarks(): ReadMarks {
+  try {
+    return (JSON.parse(localStorage.getItem(READ_KEY) ?? "{}") ?? {}) as ReadMarks;
+  } catch {
+    return {};
+  }
+}
+export function getConversationUnread(c: Pick<Conversation, "id" | "last_at" | "last_sender" | "message_count">): {
+  count: number;
+  has: boolean;
+} {
+  if (c.last_sender !== "them" || !c.last_at) return { count: 0, has: false };
+  const mark = readMarks()[String(c.id)];
+  if (!mark) return { count: 0, has: true };
+  if (mark.at >= c.last_at) return { count: 0, has: false };
+  return { count: Math.max(1, c.message_count - mark.count), has: true };
+}
+export function totalUnread(
+  convs: Pick<Conversation, "id" | "last_at" | "last_sender" | "message_count">[],
+): { count: number; has: boolean } {
+  let count = 0;
+  let has = false;
+  for (const c of convs) {
+    const u = getConversationUnread(c);
+    count += u.count;
+    has = has || u.has;
+  }
+  return { count, has };
+}
+export function markConversationRead(id: number, lastAt: string | null, count: number): void {
+  if (!lastAt) return;
+  try {
+    const marks = readMarks();
+    const prev = marks[String(id)];
+    if (prev && prev.at >= lastAt && prev.count >= count) return;
+    marks[String(id)] = { at: lastAt, count };
+    localStorage.setItem(READ_KEY, JSON.stringify(marks));
+  } catch {
+    /* best-effort: unread state is local-only */
+  }
+}
+/* Re-mark from a fresh server list (used when a chat room closes,
+   so messages that arrived while reading are counted as read). */
+export async function refreshConversationReadMark(id: number): Promise<void> {
+  try {
+    const res = await api.listConversations({});
+    const c = res.conversations.find((x) => x.id === id);
+    if (c) markConversationRead(c.id, c.last_at, c.message_count);
+  } catch {
+    /* keep the in-room mark */
+  }
 }
 
 export function rectOrigin(el: Element | null | undefined): MorphOrigin | undefined {
@@ -832,7 +914,7 @@ function AddFriendSheet({
 
 const useContacts = () => useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({ session_token: getSessionToken() }) });
 
-export function ContactsPage({ nav, friendRequests }: { nav: Nav; friendRequests: ReturnType<typeof useFriendRequests> }) {
+export function ContactsPage({ nav, friendRequests, openAddSignal }: { nav: Nav; friendRequests: ReturnType<typeof useFriendRequests>; openAddSignal?: number }) {
   const qc = useQueryClient();
   const contacts = useContacts();
   const [query, setQuery] = useState("");
@@ -845,6 +927,17 @@ export function ContactsPage({ nav, friendRequests }: { nav: Nav; friendRequests
   const [active, setActive] = useState<Contact | null>(null);
   const [origin, setOrigin] = useState<AvatarOrigin | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Another surface (a chat room, a call log) asked for the
+  // add-by-ID sheet: open it here on the contacts tab.
+  useEffect(() => {
+    if (openAddSignal) setAddOpen(true);
+  }, [openAddSignal]);
+
+  /* Manual contact (no verified YueLiao ID): messaging and
+     calling are dead ends — intercept here, before the chat room
+     or the dialler, and send the user to add-by-ID instead. */
+  const guardManual = (c: Contact): boolean => guardManualContact(nav, c);
 
   const getOrCreate = useMutation({
     mutationFn: (contactId: number) => api.getOrCreateConversation({ contact_id: contactId }),
@@ -1046,6 +1139,7 @@ export function ContactsPage({ nav, friendRequests }: { nav: Nav; friendRequests
                     type="button"
                     aria-label={t("给 {contact_name} 打语音电话", { contact_name: c.name })}
                     onClick={(e) => {
+                      if (guardManual(c)) return;
                       vibrate(6);
                       nav.startCall({ id: c.id, name: c.name }, "voice", rectOrigin(e.currentTarget));
                     }}
@@ -1057,6 +1151,7 @@ export function ContactsPage({ nav, friendRequests }: { nav: Nav; friendRequests
                     type="button"
                     aria-label={t("给 {contact_name} 打视频电话", { contact_name: c.name })}
                     onClick={(e) => {
+                      if (guardManual(c)) return;
                       vibrate(6);
                       nav.startCall({ id: c.id, name: c.name }, "video", rectOrigin(e.currentTarget));
                     }}
@@ -1085,10 +1180,17 @@ export function ContactsPage({ nav, friendRequests }: { nav: Nav; friendRequests
           contact={active}
           origin={origin}
           onClose={() => setActive(null)}
-          onMessage={() => getOrCreate.mutate(active.id)}
-          onCall={(kind, o) =>
-            nav.startCall({ id: active.id, name: active.name }, kind, o ?? origin ?? undefined)
-          }
+          onMessage={() => {
+            if (active && guardManual(active)) {
+              setActive(null);
+              return;
+            }
+            if (active) getOrCreate.mutate(active.id);
+          }}
+          onCall={(kind, o) => {
+            if (active && guardManual(active)) return;
+            if (active) nav.startCall({ id: active.id, name: active.name }, kind, o ?? origin ?? undefined);
+          }}
           onEdit={() => {
             setEditing(active);
             setFormOpen(true);
@@ -1249,6 +1351,7 @@ export function CallsPage({ nav }: { nav: Nav }) {
                   last={idx === rows.length - 1}
                   onRecall={(origin) => {
                     if (c.contact_id) {
+                      if (guardManualContact(nav, contacts.data?.contacts.find((x) => x.id === c.contact_id))) return;
                       nav.startCall({ id: c.contact_id, name: c.contact_name }, c.kind, origin);
                     } else {
                       nav.notify(t("该联系人已删除，无法回拨"), "error");
@@ -1291,6 +1394,7 @@ export function CallsPage({ nav }: { nav: Nav }) {
               <button
                 type="button"
                 onClick={(e) => {
+                  if (guardManualContact(nav, c)) return;
                   const o = rectOrigin(e.currentTarget.querySelector("div"));
                   setPickerOpen(false);
                   nav.startCall({ id: c.id, name: c.name }, "video", o);
@@ -1307,6 +1411,7 @@ export function CallsPage({ nav }: { nav: Nav }) {
                 type="button"
                 aria-label={t("给 {contact_name} 打语音电话", { contact_name: c.name })}
                 onClick={(e) => {
+                  if (guardManualContact(nav, c)) return;
                   const o = rectOrigin(e.currentTarget);
                   setPickerOpen(false);
                   nav.startCall({ id: c.id, name: c.name }, "voice", o);
@@ -1319,6 +1424,7 @@ export function CallsPage({ nav }: { nav: Nav }) {
                 type="button"
                 aria-label={t("给 {contact_name} 打视频电话", { contact_name: c.name })}
                 onClick={(e) => {
+                  if (guardManualContact(nav, c)) return;
                   const o = rectOrigin(e.currentTarget);
                   setPickerOpen(false);
                   nav.startCall({ id: c.id, name: c.name }, "video", o);
@@ -1398,12 +1504,19 @@ function CallListRow({
                 390px. Inside the name row the meta line gets the
                 column's full width. */}
             <span className="flex items-baseline justify-between gap-2">
-              <span
-                className={`truncate text-base font-medium ${
-                  call.direction === "missed" ? "text-[var(--red)]" : "text-[var(--text)]"
-                }`}
-              >
-                {call.contact_name || t("未知联系人")}
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={`truncate text-base font-medium ${
+                    call.direction === "missed" ? "text-[var(--red)]" : "text-[var(--text)]"
+                  }`}
+                >
+                  {call.contact_name || t("未知联系人")}
+                </span>
+                {call.direction === "missed" ? (
+                  <span className="shrink-0 rounded-full bg-[var(--red)] px-2 py-0.5 text-xs font-semibold text-white">
+                    {t("未接来电")}
+                  </span>
+                ) : null}
               </span>
               <span className="shrink-0 text-sm tabular-nums text-[var(--faint)]">{fmtListTime(call.created_at)}</span>
             </span>
@@ -1549,6 +1662,9 @@ export function ChatsPage({ nav }: { nav: Nav }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [searchFocus, setSearchFocus] = useState(false);
+  // Manual contact tapped: explain + offer add-by-ID instead of
+  // opening a room where nothing can be delivered.
+  const [manualBlock, setManualBlock] = useState<{ name: string } | null>(null);
 
   const getOrCreate = useMutation({
     mutationFn: (contactId: number) => api.getOrCreateConversation({ contact_id: contactId }),
@@ -1738,13 +1854,20 @@ export function ChatsPage({ nav }: { nav: Nav }) {
           />
         ) : (
           <ul ref={flipRef} className="vt-card mx-4 mt-2 overflow-hidden rounded-[20px] bg-[var(--surface)]">
-            {filtered.map((c, idx) => (
+            {filtered.map((c, idx) => {
+              const unread = getConversationUnread(c);
+              return (
               <li key={c.id} data-flip-id={c.id}>
                 <button
                   type="button"
-                  onClick={(e) =>
-                    nav.openChat(c, rectOrigin(e.currentTarget.querySelector("div")))
-                  }
+                  onClick={(e) => {
+                    const contact = contacts.data?.contacts.find((x) => x.id === c.contact_id);
+                    if (contact && isManualContact(contact)) {
+                      setManualBlock({ name: c.contact_name });
+                      return;
+                    }
+                    nav.openChat(c, rectOrigin(e.currentTarget.querySelector("div")));
+                  }}
                   className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-[var(--surface-2)]"
                 >
                   <Avatar name={c.contact_name} size={50} />
@@ -1759,12 +1882,23 @@ export function ChatsPage({ nav }: { nav: Nav }) {
                         </span>
                       ) : null}
                     </span>
-                    <span className="mt-0.5 block truncate text-sm text-[var(--dim)]">
-                      {c.message_count === 0
-                        ? t("点开开始对话")
-                        : c.last_sender === "me"
-                          ? c.last_translation || c.last_original
-                          : c.last_original}
+                    <span className="mt-0.5 flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-sm text-[var(--dim)]">
+                        {c.message_count === 0
+                          ? t("点开开始对话")
+                          : c.last_sender === "me"
+                            ? c.last_translation || c.last_original
+                            : c.last_original}
+                      </span>
+                      {unread.has ? (
+                        unread.count > 0 ? (
+                          <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[var(--red)] px-1.5 text-xs font-semibold text-white tabular-nums">
+                            {unread.count > 99 ? "99+" : unread.count}
+                          </span>
+                        ) : (
+                          <span aria-label={t("有未读消息")} className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--red)]" />
+                        )
+                      ) : null}
                     </span>
                   </span>
                 </button>
@@ -1772,7 +1906,8 @@ export function ChatsPage({ nav }: { nav: Nav }) {
                   <div className="ml-[78px] vt-hairline" />
                 ) : null}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
         {filtered.length > 0 && !convs.isPending && !convs.isError ? (
@@ -1801,7 +1936,14 @@ export function ChatsPage({ nav }: { nav: Nav }) {
               <button
                 type="button"
                 disabled={getOrCreate.isPending}
-                onClick={() => getOrCreate.mutate(c.id)}
+                onClick={() => {
+                  if (isManualContact(c)) {
+                    setPickerOpen(false);
+                    setManualBlock({ name: c.name });
+                    return;
+                  }
+                  getOrCreate.mutate(c.id);
+                }}
                 className="flex w-full items-center gap-3 py-2.5 text-left"
               >
                 <Avatar name={c.name} size={42} />
@@ -1818,6 +1960,35 @@ export function ChatsPage({ nav }: { nav: Nav }) {
       </Sheet>
 
       <TranslationHistorySheet open={historyOpen} onClose={() => setHistoryOpen(false)} notify={nav.notify} />
+
+      {/* Manual contact: no friend relation exists, so the room
+          would be a dead end — explain and offer add-by-ID. */}
+      <Sheet open={manualBlock !== null} onClose={() => setManualBlock(null)} title={t("还不是越聊好友")}>
+        <div className="pb-4">
+          <p className="text-base leading-relaxed text-[var(--text)]">
+            {t("“{name}”还不是越聊好友：手动记进通讯录的联系人收不到消息，也接不到电话。先用对方的越聊 ID 添加好友。", {
+              name: manualBlock?.name ?? "",
+            })}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setManualBlock(null);
+              nav.openAddFriend();
+            }}
+            className="btn-gloss lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold"
+          >
+            {t("用越聊 ID 添加好友")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setManualBlock(null)}
+            className="lg-press mt-2.5 w-full rounded-2xl bg-[var(--surface-2)] py-3.5 text-base font-semibold text-[var(--text)]"
+          >
+            {t("返回")}
+          </button>
+        </div>
+      </Sheet>
     </div>
   );
 }

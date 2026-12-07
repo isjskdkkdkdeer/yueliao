@@ -2186,6 +2186,34 @@ function AdvancedPage({
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmClearTrans, setConfirmClearTrans] = useState(false);
 
+  /* Is Telegram push bound for this account? The message switch
+     only does anything when it is: the server can only push to a
+     bound Telegram chat. null = unknown (alerts unconfigured or
+     the status call failed) — fail open and leave the switch live
+     rather than greying it out on a guess. */
+  const [tgBound, setTgBound] = useState<boolean | null>(null);
+  useEffect(() => {
+    let dead = false;
+    const token = getSessionToken();
+    void fetch("/api/telegram-alerts", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+      },
+      body: JSON.stringify({ op: "status" }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!dead && d && typeof d.enabled === "boolean") setTgBound(d.enabled);
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+    };
+  }, []);
+
   const clearAll = useMutation({
     mutationFn: () => api.clearAllData({}),
     onSuccess: () => {
@@ -2268,19 +2296,33 @@ function AdvancedPage({
 
       <Section
         title={t("通知")}
-        footnote={t("来电提醒仅在应用打开时生效。聊天消息通过 Telegram 推送给已绑定 Telegram 的好友；消息通知开关仅保存偏好。")}
+        footnote={t("来电提醒仅在应用打开时生效。新消息通知通过 Telegram 推送：打开上方开关后，有新消息时会收到 Telegram 提醒。")}
       >
         <Row
           icon={I.bell(17)}
           tint="#ff3b30"
           label={t("新消息通知")}
-          sub={t("尚未接入，仅保存偏好")}
+          sub={
+            tgBound === false
+              ? t("绑定 Telegram 后可用")
+              : t("有新消息时发 Telegram 提醒")
+          }
           control={
-            <Toggle
-              ariaLabel={t("新消息通知")}
-              on={s.notify_messages}
-              onChange={(v) => update({ notify_messages: v })}
-            />
+            tgBound === false ? (
+              <span aria-disabled="true" className="pointer-events-none opacity-40">
+                <Toggle
+                  ariaLabel={t("新消息通知")}
+                  on={s.notify_messages}
+                  onChange={(v) => update({ notify_messages: v })}
+                />
+              </span>
+            ) : (
+              <Toggle
+                ariaLabel={t("新消息通知")}
+                on={s.notify_messages}
+                onChange={(v) => update({ notify_messages: v })}
+              />
+            )
           }
         />
         <Row
@@ -2528,7 +2570,7 @@ function HelpPage({
 
       <Section
         title={t("意见反馈")}
-        footnote={t("反馈保存在本机应用内，客服通道接入后会同步发送。目前不会发送到任何服务器。")}
+        footnote={t("反馈会发送并保存在应用服务器，仅用于处理你的问题；当前没有在线客服或自动回复，不会用它联系你之外的用途。")}
       >
         <div className="px-4 py-3">
           <label htmlFor="feedback-content" className="mb-1.5 block text-sm text-[var(--dim)]">

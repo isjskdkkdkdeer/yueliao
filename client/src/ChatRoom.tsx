@@ -6,6 +6,8 @@ import { Button as GlisseButton } from "glisse";
 import { api } from "./api";
 import { ahaClaim } from "./aha";
 import { t } from "./i18n";
+import { getSessionToken } from "./session";
+import { isManualContact, markConversationRead } from "./pages";
 import {
   AnchoredMenu,
   Avatar,
@@ -66,6 +68,18 @@ function hhmm(iso: string): string {
 
 const GROUP_GAP_MS = 5 * 60 * 1000;
 
+/* Send failure, in the user's words: network vs not-a-friend vs
+   save failure. Anything else shows the server's own static
+   message verbatim instead of a bare "发送失败". */
+function classifySendError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : "";
+  if (/网络|network|Failed to fetch|fetch failed|超时|timeout|offline|离线|ERR_/i.test(msg))
+    return t("网络异常，请检查网络");
+  if (/好友|越聊号|添加好友|friend/i.test(msg)) return t("对方还不是越聊好友");
+  if (msg) return msg;
+  return t("保存失败，请重试");
+}
+
 export function ChatRoom({
   conversation,
   settings,
@@ -74,6 +88,7 @@ export function ChatRoom({
   onCall,
   notify,
   celebrate,
+  onGoAddFriend,
 }: {
   conversation: Conversation;
   settings: AppSettings | undefined;
@@ -84,6 +99,8 @@ export function ChatRoom({
   onCall: (kind: "video" | "voice", origin?: MorphOrigin) => void;
   notify: (m: string, tone?: "ok" | "error") => void;
   celebrate?: (m: string) => void;
+  /* Manual-contact intercept: jump to add-by-ID. */
+  onGoAddFriend?: () => void;
 }) {
   const qc = useQueryClient();
   const messages = useQuery({
@@ -96,6 +113,32 @@ export function ChatRoom({
   const [draftLang, setDraftLang] = useState<"zh" | "vi">(() =>
     settings?.default_from === "vi" ? "vi" : "zh",
   );
+  // Manual contact (no verified YueLiao ID): no friend relation,
+  // so nothing sent here can arrive and calls fail server-side.
+  // The room becomes an intercept, not a chat — see the render
+  // below. Fail open while the contacts list is still loading.
+  const contactsQuery = useQuery({
+    queryKey: ["contacts"],
+    queryFn: () => api.listContacts({ session_token: getSessionToken() }),
+  });
+  const manualContact = (() => {
+    const c = contactsQuery.data?.contacts.find((x) => x.id === conversation.contact_id);
+    return c ? isManualContact(c) : false;
+  })();
+  const startCallGuarded = (kind: "video" | "voice") => {
+    if (manualContact) {
+      notify(t("对方还不是越聊好友，先用越聊 ID 添加"), "error");
+      return;
+    }
+    const el = headAvRef.current;
+    const r = el?.getBoundingClientRect();
+    onCall(
+      kind,
+      r
+        ? { cx: r.left + r.width / 2, cy: r.top + r.height / 2, size: r.width }
+        : undefined,
+    );
+  };
   const submitRef = useRef(false);
   const retryRef = useRef<{ text: string; source: "zh" | "vi"; override?: string; id: string } | null>(null);
   const [older, setOlder] = useState<Message[]>([]);
@@ -106,6 +149,17 @@ export function ChatRoom({
   const [hasUnreadTail, setHasUnreadTail] = useState(false);
   const [translationFailed, setTranslationFailed] = useState<ReadonlySet<number>>(new Set());
   const [sendError, setSendError] = useState("");
+  // The message that failed to send, kept in the list as an
+  // "unsent" bubble until it is retried or a later send lands.
+  // The retry reuses the same client_message_id (see submitSend),
+  // so a retried message can never double-deliver.
+  const [failedSend, setFailedSend] = useState<{
+    text: string;
+    source: "zh" | "vi";
+    override?: string;
+    id: string;
+    reason: string;
+  } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [showJump, setShowJump] = useState(false);
@@ -224,6 +278,24 @@ export function ChatRoom({
     return [...byId.values()].sort((a, b) => a.id - b.id);
   }, [older, messages.data?.messages]);
   const latestId = rows.at(-1)?.id;
+  // Unread watermark: while this room is open, what we have seen
+  // counts as read — the dock badge and chat list clear for it.
+  // App re-marks from a fresh list when the room closes.
+  useEffect(() => {
+    const last = rows.at(-1);
+    if (!last) return;
+    const cached = qc.getQueryData<{ conversations?: { id: number; last_at: string | null; message_count: number }[] }>([
+      "conversations",
+    ]);
+    const entry = cached?.conversations?.find((x) => x.id === conversation.id);
+    markConversationRead(
+      conversation.id,
+      last.created_at,
+      Math.max(conversation.message_count, entry?.message_count ?? 0, rows.length),
+    );
+    // Runs when the newest message changes while the room is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.id, latestId]);
   const highestIncomingId = [...rows].reverse().find((message) => message.sender === "them")?.id ?? 0;
   useEffect(() => {
     if (!nearBottom || !visible || !settings?.read_receipts || highestIncomingId <= markedThrough.current) return;
@@ -318,6 +390,7 @@ export function ChatRoom({
       }),
     onSuccess: (res, vars) => {
       retryRef.current = null;
+      setFailedSend(null);
       setDraft((cur) => (cur.trim() === vars.text ? "" : cur));
       setSendError("");
       nearBottomRef.current = true;
@@ -334,8 +407,15 @@ export function ChatRoom({
         translateOne.mutate(res.message.id);
       }
     },
-    onError: () => {
-      setSendError(t("暂未确认发送。文字仍在输入框，可以重试。"));
+    onError: (err) => {
+      const reason = classifySendError(err);
+      setSendError(t("发送失败：{reason}。点按重试。", { reason }));
+      const attempt = retryRef.current;
+      setFailedSend(
+        attempt
+          ? { ...attempt, reason }
+          : { text: draft.trim(), source: draftLang, id: crypto.randomUUID(), reason },
+      );
     },
     onSettled: () => {
       submitRef.current = false;
@@ -354,6 +434,17 @@ export function ChatRoom({
     submitRef.current = true;
     setSendError("");
     send.mutate(next);
+  };
+
+  /* Retry the failed send with its original client_message_id —
+     the server dedupes on it, so a retry can never double-send. */
+  const retryFailedSend = () => {
+    if (!failedSend || submitRef.current || send.isPending) return;
+    const { reason: _reason, ...vars } = failedSend;
+    retryRef.current = vars;
+    submitRef.current = true;
+    setSendError("");
+    send.mutate(vars);
   };
 
   /* ---- Whole-chat translation (Telegram Premium style) ----
@@ -551,16 +642,7 @@ export function ChatRoom({
           <button
             type="button"
             aria-label={t("语音通话")}
-            onClick={() => {
-              const el = headAvRef.current;
-              const r = el?.getBoundingClientRect();
-              onCall(
-                "voice",
-                r
-                  ? { cx: r.left + r.width / 2, cy: r.top + r.height / 2, size: r.width }
-                  : undefined,
-              );
-            }}
+            onClick={() => startCallGuarded("voice")}
             className="vt-hit flex h-10 w-10 items-center justify-center rounded-full text-[var(--accent)] active:bg-[var(--surface-3)]"
           >
             {I.phone(22)}
@@ -568,16 +650,7 @@ export function ChatRoom({
           <button
             type="button"
             aria-label={t("视频通话")}
-            onClick={() => {
-              const el = headAvRef.current;
-              const r = el?.getBoundingClientRect();
-              onCall(
-                "video",
-                r
-                  ? { cx: r.left + r.width / 2, cy: r.top + r.height / 2, size: r.width }
-                  : undefined,
-              );
-            }}
+            onClick={() => startCallGuarded("video")}
             className="vt-hit flex h-10 w-10 items-center justify-center rounded-full text-[var(--accent)] active:bg-[var(--surface-3)]"
           >
             {I.video(22)}
@@ -610,7 +683,7 @@ export function ChatRoom({
       {/* Whole-chat translation bar: one tap translates the whole
           conversation; a foreign-language-dominant conversation
           prompts for it instead of assuming. */}
-      {rows.length > 0 ? (
+      {rows.length > 0 && !manualContact ? (
         <div
           className="flex shrink-0 items-center gap-2 px-4 py-2"
           style={{
@@ -648,7 +721,42 @@ export function ChatRoom({
           onScroll={handleScroll}
           className="h-full overflow-y-auto"
         >
-          {messages.isPending ? (
+          {manualContact ? (
+            /* Manual contact: no friend relation exists, so nothing
+               sent here can arrive. Intercept on open — explain and
+               offer add-by-ID — instead of a room that silently
+               drops messages. */
+            <div className="vt-fade-in mx-auto mt-16 max-w-[320px] px-4 text-center">
+              <div className="vt-bubble-them rounded-[24px] px-5 py-5">
+                <span className="text-[var(--accent)]">{I.contacts(28)}</span>
+                <p className="mt-2 text-lg font-semibold text-[var(--text)]">
+                  {t("对方还不是越聊好友")}
+                </p>
+                <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
+                  {t("“{name}”是手动记进通讯录的联系人，没有越聊好友关系：消息发不出去，对方也接不到电话。先用对方的越聊 ID 添加好友。", {
+                    name: conversation.contact_name,
+                  })}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onGoAddFriend) onGoAddFriend();
+                  else closeAnimated();
+                }}
+                className="btn-gloss lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold"
+              >
+                {t("用越聊 ID 添加好友")}
+              </button>
+              <button
+                type="button"
+                onClick={closeAnimated}
+                className="lg-press mt-2.5 w-full rounded-2xl bg-[var(--surface-2)] py-3.5 text-base font-semibold text-[var(--text)]"
+              >
+                {t("返回")}
+              </button>
+            </div>
+          ) : messages.isPending ? (
             <SkeletonRows count={4} />
           ) : messages.isError ? (
             <ErrorState
@@ -758,6 +866,22 @@ export function ChatRoom({
                   </div>
                 </li>
               ) : null}
+              {failedSend && !send.isPending ? (
+                <li className="mt-2.5 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={retryFailedSend}
+                    aria-label={t("重新发送未发送的消息")}
+                    className="vt-bubble-me max-w-[80%] rounded-[20px] rounded-br-[6px] px-3 pt-2 pb-1.5 text-left text-white"
+                  >
+                    <p className="text-base leading-relaxed whitespace-pre-wrap">{failedSend.text}</p>
+                    <p className="mt-0.5 flex items-center justify-end gap-1 text-xs tabular-nums opacity-90">
+                      <span className="text-[#ff8a80]">{I.alert(12)}</span>
+                      {t("未发送 · 点按重试")}
+                    </p>
+                  </button>
+                </li>
+              ) : null}
             </ul>
           )}
         </div>
@@ -779,7 +903,10 @@ export function ChatRoom({
         ) : null}
       </div>
 
-      {/* Composer — solid bar, bordered pill field, round send button */}
+      {/* Composer — solid bar, bordered pill field, round send button.
+          Hidden for a manual contact: the intercept above owns the
+          room, and there is nothing to type into. */}
+      {manualContact ? null : (
       <div className="glass-bar shrink-0 border-t border-[var(--glass-rim)] pb-safe">
         <div className="flex items-center gap-2 px-3 pt-2">
           <div className="w-[168px]">
@@ -846,8 +973,17 @@ export function ChatRoom({
           </div>
         ) : null}
         {sendError ? (
-          <p role="alert" className="px-4 pt-1.5 text-sm text-[var(--red)]">
-            {sendError}
+          <p role="alert" className="flex items-center gap-2 px-4 pt-1.5 text-sm text-[var(--red)]">
+            <span className="min-w-0 flex-1">{sendError}</span>
+            {failedSend ? (
+              <button
+                type="button"
+                onClick={retryFailedSend}
+                className="shrink-0 rounded-full bg-[var(--red)] px-3 py-1 text-xs font-semibold text-white"
+              >
+                {t("重试")}
+              </button>
+            ) : null}
           </p>
         ) : null}
         <div className="flex items-end gap-2 px-3 py-2">
@@ -887,6 +1023,7 @@ export function ChatRoom({
           </button>
         </div>
       </div>
+      )}
 
       <ConfirmSheet
         open={confirmDelete}

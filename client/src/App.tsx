@@ -14,7 +14,8 @@ import {
   useUiLang,
 } from "./i18n";
 import { I, vibrate, type Conversation, type MorphOrigin } from "./ui";
-import { CallsPage, ChatsPage, ContactsPage, type Nav } from "./pages";
+import { CallsPage, ChatsPage, ContactsPage, refreshConversationReadMark, totalUnread, type Nav } from "./pages";
+import { PreCallCheck } from "./precall";
 import {
   clearTelegramCallbackFromUrl,
   completeTelegramLogin,
@@ -183,6 +184,9 @@ export function App() {
     // identity in the response is THIS phone's account, not
     // whichever account signed in last on the shared server.
     queryFn: () => api.getSettings({ session_token: getSessionToken() }),
+    // One retry: a single transient failure (weak network, a 500)
+    // must not look like a logout — see the isError branch below.
+    retry: 1,
   });
 
   // Root auth gate: while logged out, the ONLY surface is the
@@ -190,7 +194,10 @@ export function App() {
   // pages, no tab bar, no call/chat overlays. There is no guest
   // entry: a logged-out visitor can only get in by registering or
   // logging in. Logged-in users never see this branch.
-  const loggedOut = settings.data?.settings.logged_out !== false;
+  // Only an EXPLICIT logged_out === true counts as logged out: a
+  // failed settings request (isError) is not a logout, and the
+  // error branch below owns that state.
+  const loggedOut = settings.data?.settings.logged_out === true;
   const friendAccount = loggedOut ? "" : settings.data?.settings.account_id ?? "";
   const friendRequests = useFriendRequests(friendAccount);
   const seenRequests = useRef<{ account: string; incoming: number; accepted: Set<number> } | null>(null);
@@ -304,6 +311,7 @@ export function App() {
     queryFn: () => api.pollIncomingCall({ session_token: getSessionToken() }),
     enabled:
       !loggedOut &&
+      !settings.isError &&
       !incoming &&
       !waiting &&
       settings.data?.settings.notify_calls !== false,
@@ -480,6 +488,30 @@ export function App() {
       .catch(() => {});
   };
 
+  // Unread badge for the chats tab: the conversations list is
+  // already the source for the chats page; a slow poll keeps the
+  // dock badge fresh while the app sits open.
+  const convsQuery = useQuery({
+    queryKey: ["conversations"],
+    queryFn: () => api.listConversations({}),
+    enabled: !loggedOut && !settings.isError,
+    refetchInterval: 15000,
+  });
+  const unread = totalUnread(convsQuery.data?.conversations ?? []);
+
+  // Pre-call self-check: every outgoing dial passes through here
+  // first (contacts row, profile card, call picker, chat header
+  // all funnel through startOutgoingCall). The check is advisory:
+  // 开始通话 dials even with failures, and 跳过自检 dials at once.
+  const [precall, setPrecall] = useState<{
+    contact: { id: number | null; name: string };
+    kind: "video" | "voice";
+    origin?: MorphOrigin | null;
+  } | null>(null);
+  // Another surface asked for the add-by-ID sheet (manual-contact
+  // intercept): the contacts tab opens it when this ticks.
+  const [contactsOpenAdd, setContactsOpenAdd] = useState(0);
+
   const switchTab = (next: Tab) => {
     if (next === tab) return;
     vibrate(6);
@@ -487,10 +519,17 @@ export function App() {
   };
 
   const startOutgoingCall: Nav["startCall"] = (contact, kind, origin) => {
-    if (loggedOut || incoming || call) return;
-    setCallOrigin(origin ?? null);
+    if (loggedOut || incoming || call || precall) return;
+    setPrecall({ contact, kind, origin });
+  };
+
+  const confirmPrecall = () => {
+    if (!precall) return;
+    const p = precall;
+    setPrecall(null);
+    setCallOrigin(p.origin ?? null);
     setCallDir("out");
-    setCall({ contact, kind, signalId: null });
+    setCall({ contact: p.contact, kind: p.kind, signalId: null });
   };
 
   const nav: Nav = {
@@ -505,6 +544,10 @@ export function App() {
     openAssistant: (origin) => {
       setToolOrigin(origin ?? null);
       setTool("assistant");
+    },
+    openAddFriend: () => {
+      setContactsOpenAdd((n) => n + 1);
+      switchTab("contacts");
     },
   };
 
@@ -571,6 +614,26 @@ export function App() {
           </main>
         ) : settings.isPending ? (
           <ViewLoading />
+        ) : settings.isError ? (
+          /* Settings failed to load (offline / 500): this is NOT a
+             logout. Reuse the settings page's own load-failed state
+             (copy + 重新加载) so a signed-in user stays put instead
+             of landing on the welcome page and fearing the account
+             is gone. Only an explicit logged_out === true below
+             shows WelcomePage. */
+          <main className="relative min-h-0 flex-1 overflow-hidden">
+            <DeferredView>
+              <SettingsPage
+                settings={undefined}
+                loading={false}
+                loadError
+                onRetry={() => void settings.refetch()}
+                onOpenDesign={() => setPushView("design")}
+                onOpenAbout={() => setPushView("about")}
+                notify={notify}
+              />
+            </DeferredView>
+          </main>
         ) : loggedOut ? (
           <main className="relative min-h-0 flex-1 overflow-hidden">
             <DeferredView><WelcomePage notify={notify} /></DeferredView>
@@ -608,23 +671,31 @@ export function App() {
         ) : null}
 
         <main className="relative min-h-0 flex-1 overflow-hidden">
-          <div key={tab} className="h-full">
-            {tab === "contacts" ? <ContactsPage nav={nav} friendRequests={friendRequests} /> : null}
-            {tab === "calls" ? <CallsPage nav={nav} /> : null}
-            {tab === "chats" ? <ChatsPage nav={nav} /> : null}
-            {tab === "settings" ? (
-              <DeferredView>
-                <SettingsPage
-                  settings={settings.data?.settings}
-                  loading={settings.isPending}
-                  loadError={settings.isError}
-                  onRetry={() => void settings.refetch()}
-                  onOpenDesign={() => setPushView("design")}
-                  onOpenAbout={() => setPushView("about")}
-                  notify={notify}
-                />
-              </DeferredView>
-            ) : null}
+          {/* All four tab pages stay mounted; inactive ones hide
+              with display:none, so scroll position, list state and
+              search focus survive a tab switch instead of resetting
+              on every remount (the old key={tab} unmounted them). */}
+          <div className="h-full" style={tab === "contacts" ? undefined : { display: "none" }}>
+            <ContactsPage nav={nav} friendRequests={friendRequests} openAddSignal={contactsOpenAdd} />
+          </div>
+          <div className="h-full" style={tab === "calls" ? undefined : { display: "none" }}>
+            <CallsPage nav={nav} />
+          </div>
+          <div className="h-full" style={tab === "chats" ? undefined : { display: "none" }}>
+            <ChatsPage nav={nav} />
+          </div>
+          <div className="h-full" style={tab === "settings" ? undefined : { display: "none" }}>
+            <DeferredView>
+              <SettingsPage
+                settings={settings.data?.settings}
+                loading={settings.isPending}
+                loadError={settings.isError}
+                onRetry={() => void settings.refetch()}
+                onOpenDesign={() => setPushView("design")}
+                onOpenAbout={() => setPushView("about")}
+                notify={notify}
+              />
+            </DeferredView>
           </div>
         </main>
 
@@ -640,7 +711,21 @@ export function App() {
               items={TABS.map((tabDef) => ({
                 value: tabDef.id,
                 label: t(tabDef.label),
-                icon: tabDef.icon(23),
+                icon:
+                  tabDef.id === "chats" && unread.has ? (
+                    <span className="relative inline-flex">
+                      {tabDef.icon(23)}
+                      {unread.count > 0 ? (
+                        <span className="absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--red)] px-1 text-[10px] font-bold text-white tabular-nums">
+                          {unread.count > 99 ? "99+" : unread.count}
+                        </span>
+                      ) : (
+                        <span aria-label={t("有未读消息")} className="absolute -top-0.5 -right-1 h-2.5 w-2.5 rounded-full bg-[var(--red)]" />
+                      )}
+                    </span>
+                  ) : (
+                    tabDef.icon(23)
+                  ),
               }))}
               value={tab}
               onValueChange={switchTab}
@@ -670,14 +755,49 @@ export function App() {
               conversation={chatConv}
               settings={settings.data?.settings}
               origin={chatOrigin}
-              onBack={() => setChatConv(null)}
+              onBack={() => {
+                const id = chatConv.id;
+                setChatConv(null);
+                // Re-mark from a fresh list so messages that
+                // arrived while reading count as read, then refresh
+                // the dock badge.
+                void refreshConversationReadMark(id).then(() =>
+                  qc.invalidateQueries({ queryKey: ["conversations"] }),
+                );
+              }}
               onCall={(kind, origin) =>
                 startOutgoingCall({ id: chatConv.contact_id, name: chatConv.contact_name }, kind, origin)
               }
+              onGoAddFriend={() => {
+                setChatConv(null);
+                nav.openAddFriend();
+              }}
               notify={notify}
               celebrate={celebrate}
             />
           </DeferredView>
+        ) : null}
+
+        {/* Pre-call self-check overlay: every outgoing dial stops
+            here first; 开始通话 dials, 跳过自检 dials at once. */}
+        {precall ? (
+          <>
+            <PreCallCheck
+              contactName={precall.contact.name}
+              kind={precall.kind}
+              onConfirm={confirmPrecall}
+              onCancel={() => setPrecall(null)}
+            />
+            <div className="pt-safe pointer-events-none absolute inset-x-0 top-0 z-50 flex justify-center">
+              <button
+                type="button"
+                onClick={confirmPrecall}
+                className="pointer-events-auto mt-2 rounded-full bg-black/55 px-4 py-2 text-sm font-medium text-white backdrop-blur-md"
+              >
+                {t("跳过自检，直接拨打")}
+              </button>
+            </div>
+          </>
         ) : null}
 
           </>
