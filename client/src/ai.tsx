@@ -75,11 +75,6 @@ function ToolHeader({
     <header className="pt-safe shrink-0">
       <div
         className="vt-navbar flex items-center gap-1 px-2 pb-2"
-        style={{
-          background: "var(--navbar)",
-          backdropFilter: "blur(24px) saturate(160%) brightness(1.05)",
-          WebkitBackdropFilter: "blur(24px) saturate(160%) brightness(1.05)",
-        }}
       >
         <button
           type="button"
@@ -126,7 +121,7 @@ export function AssistantPage({
   origin?: MorphOrigin | null;
 }) {
   const { ref: morphRef, requestClose } = useMorphPage(origin, onBack);
-  const swipe = useSwipeBack(requestClose);
+  const swipe = useSwipeBack(onBack);
   const [msgs, setMsgs] = useState<ChatMsg[]>([]);
   const [draft, setDraft] = useState("");
   const [waiting, setWaiting] = useState(false);

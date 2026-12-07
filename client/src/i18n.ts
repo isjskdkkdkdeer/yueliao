@@ -32,6 +32,11 @@ export type UiLang = "zh" | "vi";
    the settings / contacts / calls / chat pages' strings in the
    same shape. */
 export const VI: Record<string, string> = {
+  "我已有验证码": "Tôi đã có mã xác minh",
+  "验证并创建账号": "Xác minh và tạo tài khoản",
+  "中越语音、视频通话实时翻译": "Dịch trực tiếp cuộc gọi thoại và video Trung–Việt",
+  "登录越聊": "Đăng nhập Cầu Nối",
+  "创建账号": "Tạo tài khoản",
   "操作失败，请检查网络后重试": "Thao tác thất bại, hãy kiểm tra mạng rồi thử lại",
   "联系人": "Danh bạ",
   "通话": "Cuộc gọi",
@@ -427,6 +432,12 @@ export const VI: Record<string, string> = {
   "Z.AI 国际版密钥未获授权": "Khóa Z.AI quốc tế chưa được cấp quyền",
   "OpenRouter 已恢复": "OpenRouter đã hoạt động trở lại",
   "本月用量 · Z.AI": "Sử dụng tháng này · Z.AI",
+  "自建翻译": "Dịch tự host",
+  "暂时无法拨打，请稍后重试": "Tạm thời không gọi được, vui lòng thử lại sau",
+  "本地 M2M100 · 中越互译": "M2M100 nội bộ · Dịch Trung–Việt",
+  "本月用量 · 自建翻译": "Lượng dùng tháng này · Dịch tự host",
+  "此处统计已翻译原文字符，不消耗云服务额度。": "Số liệu này thống kê ký tự gốc đã dịch, không dùng hạn mức dịch vụ đám mây.",
+  "OpenRouter 返回限流时切到 Z.AI；云端通道失败时切到自建翻译，不自动切收费模型。": "Khi OpenRouter bị giới hạn tốc độ, chuyển sang Z.AI; khi kênh đám mây lỗi, chuyển sang dịch tự host, không tự chuyển sang kênh trả phí.",
   "国际版免费 · GLM-4.7-Flash": "Bản quốc tế miễn phí · GLM-4.7-Flash",
   "已停用的旧通道": "Kênh cũ đã ngừng",
   "OpenRouter 暂时无法翻译": "OpenRouter tạm thời không dịch được",

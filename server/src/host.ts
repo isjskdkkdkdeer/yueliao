@@ -23,7 +23,8 @@ import express, {
   type Request,
   type Response,
 } from "express";
-import { Actions } from "./actions.js";
+import { Actions, resolveSessionAccount } from "./actions.js";
+import { mountTelegramAlerts, readAlertConfig } from "./telegram-alerts.js";
 import { openDb, runMigrations, type Db } from "./db.js";
 import { createInferenceClient } from "./inference.js";
 import { privilegedHandlers } from "./privileged.js";
@@ -77,7 +78,7 @@ const publicActions = new Map<string, [number, string]>([
     "该邮箱尚未注册，请先注册", "新邮箱与当前邮箱相同", "该邮箱已被其他账号注册",
     "当前账号通过 Telegram 登录，没有绑定邮箱",
     "邮箱是登录账号，请在「账号安全」里通过验证码修改",
-    "越聊 ID 格式不对：应为 9 位数字", "这是你自己的 ID",
+    "越聊 ID 格式不对：应为 9 位数字", "这是你自己的 ID", "这是你自己的 ID，请输入对方的 ID",
     "Telegram 授权已失效，请重新登录", "Telegram 登录已过期，请重新登录",
     "Telegram 登录校验失败，请重新登录", "Telegram 登录凭证无效，请重新登录",
   ].map((message): [string, [number, string]] => [message, [400, "BAD_REQUEST"]]),
@@ -86,7 +87,7 @@ const publicActions = new Map<string, [number, string]>([
     "邮箱或密码不正确", "当前密码不正确", "登录已失效，请重新登录",
   ].map((message): [string, [number, string]] => [message, [401, "AUTH_REQUIRED"]]),
   ...[
-    "消息不存在", "会话不存在", "联系人不存在", "通话不存在",
+    "消息不存在", "会话不存在", "联系人不存在", "通话不存在", "好友申请不存在",
     "该越聊 ID 不存在，请确认后重试",
   ].map((message): [string, [number, string]] => [message, [404, "NOT_FOUND"]]),
   ...[
@@ -95,6 +96,11 @@ const publicActions = new Map<string, [number, string]>([
     "翻译失败，请稍后重试", "没有可用的翻译通道", "越聊 ID 生成失败，请稍后重试",
   ].map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
   ["Telegram 登录未配置：服务器缺少机器人凭据", [503, "UNAVAILABLE"]],
+  ["请刷新网页后发送好友申请", [409, "FRIEND_REQUEST_REQUIRED"]],
+  ["Telegram 小程序登录暂未开通", [503, "UNAVAILABLE"]],
+  ["Telegram 小程序授权已过期或无效，请关闭后重新打开", [401, "AUTH_REQUIRED"]],
+  ["请先在 Safari 或电脑网页用 Telegram 登录一次原账号", [401, "AUTH_REQUIRED"]],
+  ["请先退出当前越聊账号，再使用 Telegram 登录", [409, "BAD_REQUEST"]],
   ...[...Object.values(OPENROUTER_ERRORS), ...Object.values(ZAI_ERRORS)]
     .filter(message => message !== OPENROUTER_ERRORS.rate && message !== ZAI_ERRORS.rate)
     .map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
@@ -318,7 +324,16 @@ async function main(): Promise<void> {
     next();
   });
 
+  const alertConfig = readAlertConfig();
+  const alertWorker = await mountTelegramAlerts(app, db, alertConfig, async req => {
+    const account = await resolveSessionAccount(makeCtx(undefined, randomUUID(), sessionToken(req)));
+    return account?.id ?? null;
+  }).catch(() => { console.warn("[TelegramAlerts] not started: storage incompatibility"); return null; });
+  if (alertWorker) console.log("[TelegramAlerts] endpoint and queue ready");
+  else if (process.env.YUELIAO_ALERTS_ENABLED === "1") console.warn("[TelegramAlerts] not enabled");
+
   app.get("/api/health", (_req, res) => {
+    res.set("X-YueLiao-Release", BUILD);
     res.set("Cache-Control", "no-store");
     res.json({ ok: true, version: "2.0.0", build: BUILD, clientBuilt: Boolean(clientDir) });
   });
@@ -353,7 +368,7 @@ async function main(): Promise<void> {
       ? exceeded(`auth:${ip}`, 30)
       : provider
         ? exceeded(`provider:${ip}`, 180)
-        : 0;
+        : name === "sendFriendRequest" ? exceeded(`friend-request:${ip}`, 20) : 0;
     if (retryAfter) {
       res.set("Retry-After", String(retryAfter));
       res.status(429).json({ error: "请求太频繁，请稍后再试", code: "RATE_LIMITED", requestId });

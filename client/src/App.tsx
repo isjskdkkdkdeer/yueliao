@@ -35,6 +35,7 @@ const IncomingCallScreen = (props: ComponentProps<typeof LazyIncomingCallScreen>
 );
 const ChatRoom = lazy(() => import("./ChatRoom").then(mod => ({ default: mod.ChatRoom })));
 const AssistantPage = lazy(() => import("./ai").then(mod => ({ default: mod.AssistantPage })));
+const WelcomePage = lazy(() => import("./WelcomePage").then(mod => ({ default: mod.WelcomePage })));
 const SettingsPage = lazy(() => import("./settings").then(mod => ({ default: mod.SettingsPage })));
 const AboutPage = lazy(() => import("./settings").then(mod => ({ default: mod.AboutPage })));
 const DesignSystemPage = lazy(() => import("./settings").then(mod => ({ default: mod.DesignSystemPage })));
@@ -90,7 +91,6 @@ export function App() {
   const [tab, setTab] = useState<Tab>("contacts");
   // Direction of the last tab switch, so the incoming page slides in
   // from the side the user is travelling towards.
-  const [tabDir, setTabDir] = useState<1 | -1>(1);
   const [chatConv, setChatConv] = useState<Conversation | null>(null);
   // Morph origins (transitions 2–10): where the tapped row / button /
   // entry card sits, so the surface it opens can grow out of it and
@@ -176,45 +176,6 @@ export function App() {
     tone: "ok" | "error";
     milestone?: boolean;
   } | null>(null);
-  // iOS 26 tab-bar minimize: the floating capsule shrinks while the
-  // user scrolls down through a tab page and returns on scroll up or
-  // when scrolling rests. Capture-phase listener on the app root, so
-  // whichever inner list is scrolling drives it; overlays (chat, call,
-  // sheets) sit above the bar and freeze it as-is.
-  const [tabMini, setTabMini] = useState(false);
-  // The tab bar's selection motion is Glisse TabBar's own now (its
-  // lens springs between tabs and lifts while held); the old
-  // WAAPI pill flight is retired with the hand-rolled bar.
-  const scrollMem = useRef<{ top: number; el: EventTarget | null }>({
-    top: 0,
-    el: null,
-  });
-  const miniTimer = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    if (chatConv || call || incoming || tool || pushView) return;
-    const onScroll = (e: Event) => {
-      const el = e.target as HTMLElement | null;
-      if (!el || typeof el.scrollTop !== "number") return;
-      const mem = scrollMem.current;
-      if (mem.el !== el) {
-        mem.el = el;
-        mem.top = el.scrollTop;
-        return;
-      }
-      const delta = el.scrollTop - mem.top;
-      mem.top = el.scrollTop;
-      if (delta > 6 && el.scrollTop > 120) setTabMini(true);
-      else if (delta < -4) setTabMini(false);
-      window.clearTimeout(miniTimer.current);
-      miniTimer.current = window.setTimeout(() => setTabMini(false), 1600);
-    };
-    document.addEventListener("scroll", onScroll, true);
-    return () => {
-      document.removeEventListener("scroll", onScroll, true);
-      window.clearTimeout(miniTimer.current);
-    };
-  }, [chatConv, call, incoming, tool, pushView]);
 
   const settings = useQuery({
     queryKey: ["settings"],
@@ -225,7 +186,7 @@ export function App() {
   });
 
   // Root auth gate: while logged out, the ONLY surface is the
-  // SettingsPage welcome/register view (rendered below) — no tab
+  // WelcomePage (rendered below) — no tab
   // pages, no tab bar, no call/chat overlays. There is no guest
   // entry: a logged-out visitor can only get in by registering or
   // logging in. Logged-in users never see this branch.
@@ -521,9 +482,6 @@ export function App() {
 
   const switchTab = (next: Tab) => {
     if (next === tab) return;
-    const from = TABS.findIndex((t) => t.id === tab);
-    const to = TABS.findIndex((t) => t.id === next);
-    setTabDir(to > from ? 1 : -1);
     vibrate(6);
     setTab(next);
   };
@@ -553,12 +511,11 @@ export function App() {
   return (
     <div
       data-theme={effectiveTheme}
-      className="h-[100dvh] w-full text-[var(--text)]"
+      className="yl-liquid-ui h-[100dvh] w-full text-[var(--text)]"
       style={{ background: "var(--bg)" }}
     >
       <div className="relative mx-auto flex h-full w-full max-w-[430px] flex-col overflow-hidden sm:border-x sm:border-[var(--hairline)]">
-        {/* Pearlescent backdrop layer — the app's ambient mesh,
-            unchanged, now on its own layer marked
+        {/* The quiet ambient layer stays marked
             data-glisse-backdrop so Glisse glass (tab bar, sheets,
             toasts, call chrome) refracts THIS surface in Chromium
             instead of sitting flat over it. */}
@@ -566,7 +523,7 @@ export function App() {
           aria-hidden="true"
           data-glisse-backdrop=""
           className="absolute inset-0"
-          style={{ background: "var(--ambient)" }}
+          style={{ background: "var(--yl-ambient, var(--ambient))" }}
         />
         {/* Call exclusivity: while a call is open the call screen
             is the ONLY surface mounted — tab pages, tab bar, push
@@ -615,22 +572,8 @@ export function App() {
         ) : settings.isPending ? (
           <ViewLoading />
         ) : loggedOut ? (
-          /* Auth gate: logged out means the welcome/register view
-             is the whole app. SettingsPage renders it from its own
-             logged_out branch (hero, register card, login link,
-             language selector, terms/privacy pages). */
           <main className="relative min-h-0 flex-1 overflow-hidden">
-            <DeferredView>
-              <SettingsPage
-                settings={settings.data?.settings}
-                loading={settings.isPending}
-                loadError={settings.isError}
-                onRetry={() => void settings.refetch()}
-                onOpenDesign={() => setPushView("design")}
-                onOpenAbout={() => setPushView("about")}
-                notify={notify}
-              />
-            </DeferredView>
+            <DeferredView><WelcomePage notify={notify} /></DeferredView>
           </main>
         ) : call ? (
           <CallScreen
@@ -664,18 +607,8 @@ export function App() {
           </div>
         ) : null}
 
-        {/* Tab pages — keyed wrapper replays a directional slide/fade
-            on every tab switch. `relative` makes main the containing
-            block for in-tab overlays (subpages, sheets): they span
-            exactly the page area — over the floating tab bar, but
-            never sliding under the offline banner above main, whose
-            box would otherwise clip their headers. It carries no
-            z-index, so overlay stacking still resolves at the root. */}
         <main className="relative min-h-0 flex-1 overflow-hidden">
-          <div
-            key={tab}
-            className={`h-full ${tabDir === 1 ? "vt-tab-from-right" : "vt-tab-from-left"}`}
-          >
+          <div key={tab} className="h-full">
             {tab === "contacts" ? <ContactsPage nav={nav} friendRequests={friendRequests} /> : null}
             {tab === "calls" ? <CallsPage nav={nav} /> : null}
             {tab === "chats" ? <ChatsPage nav={nav} /> : null}
@@ -701,9 +634,7 @@ export function App() {
           className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-[21px] pb-safe"
         >
           <div
-            className={`vt-tabbar pointer-events-auto mx-auto mb-[21px] flex max-w-[380px] justify-center ${
-              tabMini ? "vt-tabbar-mini" : ""
-            }`}
+            className="vt-tabbar pointer-events-auto mx-auto mb-[21px] flex max-w-[380px] justify-center"
           >
             <LiquidDock
               items={TABS.map((tabDef) => ({

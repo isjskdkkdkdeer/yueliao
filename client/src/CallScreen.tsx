@@ -1,3 +1,4 @@
+import { ControlButton } from "./CallControls";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ConnectionQuality, ConnectionState, Room, RoomEvent, Track, createLocalVideoTrack, type Participant, type RemoteTrack, type RemoteTrackPublication, type RemoteParticipant } from "livekit-client";
@@ -191,7 +192,6 @@ export function CallScreen({
   const [locked, setLocked] = useState(false);
   // Caption correction editor (tap a finished caption).
   const [capEdit, setCapEdit] = useState<{ id: number; draft: string } | null>(null);
-  const [capEditToGlossary, setCapEditToGlossary] = useState(true);
   // Caption history drawer + in-call AI drawer + diagnostics sheet.
   const [histOpen, setHistOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -278,8 +278,7 @@ export function CallScreen({
   };
 
   // Saving a caption correction: my copy updates, the peer's copy
-  // updates over the data channel with 已更正， and (by default) the
-  // corrected pair joins the personal glossary.
+  // updates over the data channel with 已更正.
   const saveCapCorrection = () => {
     if (!capEdit) return;
     const cap = captions.find((c) => c.id === capEdit.id);
@@ -314,16 +313,6 @@ export function CallScreen({
           revision,
         });
       }
-    }
-    if (capEditToGlossary) {
-      const pair =
-        from === "zh"
-          ? { zh: cap.original, vi: text }
-          : { zh: text, vi: cap.original };
-      void api
-        .addGlossaryTerm(pair)
-        .then(() => qc.invalidateQueries({ queryKey: ["glossary"] }))
-        .catch(() => {});
     }
     setCapEdit(null);
     vibrate(6);
@@ -730,7 +719,7 @@ export function CallScreen({
     provisional?: boolean;
     pending?: boolean;
     /* The raw pair behind the rendered lines, kept so a caption
-       can be corrected (tap to edit), filed into the glossary and
+       can be corrected (tap to edit) and
        exported after the call. `from` is the ORIGINAL's language. */
     original?: string;
     translation?: string;
@@ -1201,10 +1190,8 @@ export function CallScreen({
           }, 1200);
         }
       }
-    } catch (error) {
-      const status = error instanceof Error && /^(OpenRouter|Z\.AI) /.test(error.message)
-        ? t(error.message)
-        : t("翻译暂不可用，原文已保留");
+    } catch {
+      const status = t("翻译暂不可用，原文已保留");
       // A failed FINAL translation must not leave the caption
       // sitting at 翻译中… forever: the translation slot says
       // 翻译失败 plainly and the original stays on screen.
@@ -2805,31 +2792,6 @@ export function CallScreen({
                 : t("打开后，译文用系统语音读出：对方听到{peerLang}，我听到{myLang}", { peerLang: t(myLang === "zh" ? "越南语" : "中文"), myLang: t(myLang === "zh" ? "中文" : "越南语") })}
           </p>
         </div>
-        {/* STT channel honesty line: which recogniser is actually
-            feeding the captions. The server relay only when the
-            server reports a channel configured (Deepgram primary,
-            Groq backup — the relay fails over between them on its
-            own); a mid-call relay failure says it fell back;
-            otherwise the browser recogniser is named and the
-            server channels are stated 未配置 — never implied. */}
-        <p className={`call-adapt-dim mb-2 text-xs text-white/55 ${chromeFade}`} style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>
-          {useDeepgram
-            ? dgConfigured && gqConfigured
-              ? t("识别通道：Deepgram Nova-3（服务端主通道 · Groq 备用）")
-              : dgConfigured
-                ? t("识别通道：Deepgram Nova-3（服务端）")
-                : t("识别通道：Groq Whisper（服务端）")
-            : (dgConfigured || gqConfigured) && dgFailed
-              ? t("识别通道：浏览器识别（服务端识别连接失败，已回退）")
-              : sttQuery.isPending
-                ? t("识别通道：查询中…")
-                : t("识别通道：浏览器识别 · 服务端识别未配置")}
-        </p>
-        {liveOn && !configured ? (
-          <p className={`call-adapt-dim mb-2 text-xs text-white/55 ${chromeFade}`} style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>
-            {t("本地演示模式：字幕经服务端记录同步（每 2.5 秒按序拉取，断线重连自动补齐）；接通通话服务后还会多一路实时数据通道。")}
-          </p>
-        ) : null}
         {/* Caption tools row: full history (scroll back to a missed
             number, export the bilingual transcript) and the private
             in-call AI (answers from THIS call's captions only). */}
@@ -2881,7 +2843,6 @@ export function CallScreen({
                   aria-label={c.provisional || c.pending ? undefined : t("修改这条字幕的译文")}
                   onClick={() => {
                     if (c.provisional || c.pending || !c.original) return;
-                    setCapEditToGlossary(true);
                     setCapEdit({ id: c.id, draft: c.translation ?? "" });
                   }}
                   className={`vt-cap-in max-w-[82%] ${
@@ -3064,18 +3025,6 @@ export function CallScreen({
               className="w-full resize-none rounded-xl bg-white/10 px-3.5 py-2.5 text-base text-white placeholder:text-white/35"
               placeholder={t("输入更准确的译文…")}
             />
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={capEditToGlossary}
-              onClick={() => setCapEditToGlossary((v) => !v)}
-              className="mt-3 flex items-center gap-2 text-sm text-white/70"
-            >
-              <span className={`flex h-5 w-5 items-center justify-center rounded-md ${capEditToGlossary ? "bg-[var(--accent)] text-white" : "border border-white/30"}`}>
-                {capEditToGlossary ? I.check(13) : null}
-              </span>
-              {t("同时记入我的词库")}
-            </button>
             <div className="mt-4 flex gap-2.5 pb-4">
               <button type="button" onClick={() => setCapEdit(null)} className="lg-press rounded-2xl bg-white/12 px-6 py-3.5 text-base font-semibold text-white">
                 {t("取消")}
@@ -3473,73 +3422,6 @@ export function IncomingCallScreen({
           {t("来电提醒只在 App 打开时响铃；App 未打开时的真推送需服务器支持，等部署到服务器后接入")}
         </p>
       </div>
-    </div>
-  );
-}
-
-function ControlButton({
-  label,
-  caption,
-  icon,
-  onClick,
-  tone = "glass",
-  pressed,
-}: {
-  label: string;
-  caption: string;
-  icon: React.ReactNode;
-  onClick: () => void;
-  /* One colour system for all four call keys, 64px each:
-     glass = frosted white translucent (idle), on = Telegram blue
-     #0088FF (feature live: camera on, speaker on), off = deep red
-     (muted / camera off — the icon itself carries the slash). */
-  tone?: "glass" | "on" | "off";
-  pressed?: boolean;
-}) {
-  /* The glass-tone key is a Glisse Button (clear glass over the
-     stage, 64px like every key); the solid on / off keys are not
-     glass and keep their fills exactly as before. */
-  if (tone === "glass") {
-    return (
-      <div className="flex flex-col items-center gap-1.5">
-        <GlisseButton
-          aria-label={label}
-          aria-pressed={pressed}
-          onClick={onClick}
-          icon={icon}
-          className="call-key"
-          style={{ width: 64, height: 64, borderRadius: 9999 }}
-        />
-        <span className="call-adapt-dim text-xs text-white/85" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>{caption}</span>
-      </div>
-    );
-  }
-  const style: React.CSSProperties =
-    tone === "on"
-      ? {
-          background: "#0088FF",
-          border: "0.5px solid rgba(255,255,255,0.45)",
-          boxShadow: "0 8px 20px rgba(0,136,255,0.35)",
-        }
-      : {
-          background: "rgba(122,42,36,0.92)",
-          border: "0.5px solid rgba(255,255,255,0.30)",
-          boxShadow: "0 8px 20px rgba(0,0,0,0.30)",
-        };
-  return (
-    <div className="flex flex-col items-center gap-1.5">
-      <button
-        type="button"
-        aria-label={label}
-        aria-pressed={pressed}
-        onClick={onClick}
-        data-tone={tone}
-        className="call-key lg-press flex h-16 w-16 items-center justify-center rounded-full text-white"
-        style={style}
-      >
-        {icon}
-      </button>
-      <span className="call-adapt-dim text-xs text-white/85" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.85)" }}>{caption}</span>
     </div>
   );
 }

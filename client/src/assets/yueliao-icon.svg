@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="越聊">
+<defs>
+<linearGradient id="a" x1="0" y1="0" x2=".92" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#8251EA"/><stop offset=".5" stop-color="#356DE2"/><stop offset="1" stop-color="#19BCE2"/></linearGradient>
+<linearGradient id="b" x1=".9" y1=".1" x2=".12" y2=".95" gradientUnits="objectBoundingBox"><stop stop-color="#54DCA1"/><stop offset="1" stop-color="#078FBB"/></linearGradient>
+</defs>
+<rect width="128" height="128" rx="28" fill="#F6FAFF"/>
+<path d="M58 67C53 48 40 32 25 27c-10-4-18 7-11 15 15 13 25 21 30 34-11 6-24 17-30 26-6 10 7 17 17 10 13-8 24-18 35-34 9-14 26-28 39-42 8-10-2-21-12-18-15 5-29 23-35 36z" fill="url(#a)"/>
+<path d="M60 84c11-16 25-28 42-37 8-4 16 3 12 11-4 9-14 17-19 27-4 9 3 14 14 14 11 0 13 14 2 17-18 5-34-3-41-12-5-6-6-13-6-17z" fill="url(#b)"/>
+<circle cx="63" cy="73" r="9" fill="#FFB33B"/>
+</svg>

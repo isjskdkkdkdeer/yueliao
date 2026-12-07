@@ -748,7 +748,7 @@ async function deleteDeviceSession(
     );
 }
 
-async function resolveSessionAccount(
+export async function resolveSessionAccount(
   ctx: Ctx,
   sessionToken?: string,
 ): Promise<AccountRow | null> {

@@ -491,32 +491,119 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/* Edge swipe-back for push views: a touch that starts within 24px of
-   the left edge and travels right past 72px (with little vertical
-   drift) triggers onBack. Returned handlers spread onto the view's
-   root element; scrollable content elsewhere is untouched. */
+/* Keep an in-app swipe separate from Safari's outer edge. Only
+   pushed views use this hook. It never writes browser history,
+   changes account state or starts on an interactive control. */
 export function useSwipeBack(onBack: () => void) {
-  const start = useRef<{ x: number; y: number } | null>(null);
-  const fired = useRef(false);
+  type Gesture = {
+    root: HTMLElement;
+    id: number; x: number; y: number; width: number;
+    tracking: boolean; remove: () => void;
+  };
+  const gesture = useRef<Gesture | null>(null);
+  const settling = useRef<{ root: HTMLElement; frame: number; timer?: number } | null>(null);
+  const clearPosition = (root: HTMLElement) => {
+    root.style.removeProperty("translate");
+    delete root.dataset.ylSwipePhase;
+  };
+  const takeGesture = () => {
+    const active = gesture.current;
+    gesture.current = null;
+    active?.remove();
+    return active;
+  };
+  const finish = (leave: boolean, active = takeGesture()) => {
+    if (!active?.tracking) return;
+    const { root, width } = active;
+    const back = () => { if (leave) { vibrate(6); onBack(); } };
+    if (reducedMotion()) { clearPosition(root); back(); return; }
+    if (leave) root.dataset.ylSwipePhase = "exit";
+    else root.dataset.ylSwipePhase = "return";
+    const motion = { root, frame: 0, timer: undefined as number | undefined };
+    settling.current = motion;
+    motion.frame = window.requestAnimationFrame(() => {
+      root.style.translate = leave ? `${width}px 0` : "0px 0";
+      motion.timer = window.setTimeout(() => {
+        settling.current = null;
+        if (!leave) clearPosition(root);
+        back();
+      }, leave ? 185 : 215);
+    });
+  };
+  useEffect(() => () => {
+    const active = gesture.current;
+    gesture.current = null;
+    active?.remove();
+    if (active) {
+      active.root.style.removeProperty("translate");
+      delete active.root.dataset.ylSwipePhase;
+    }
+    const motion = settling.current;
+    if (motion) {
+      window.cancelAnimationFrame(motion.frame);
+      window.clearTimeout(motion.timer);
+      motion.root.style.removeProperty("translate");
+      delete motion.root.dataset.ylSwipePhase;
+    }
+    settling.current = null;
+  }, []);
+
   return {
-    onTouchStart: (e: React.TouchEvent) => {
-      const t = e.touches[0];
-      start.current = t && t.clientX < 24 ? { x: t.clientX, y: t.clientY } : null;
-      fired.current = false;
+    "data-yl-swipe-back": "",
+    onTouchStart: (event: React.TouchEvent<HTMLElement>) => {
+      if (settling.current) return;
+      if (gesture.current) { finish(false); return; }
+      const root = event.currentTarget;
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest("[data-yl-swipe-back]") !== root ||
+          target.closest("button,a,input,textarea,select,[contenteditable],[role=slider],[role=dialog],[data-no-swipe]") ||
+          event.touches.length !== 1) return;
+      const first = event.touches[0];
+      if (!first) return;
+      const bounds = root.getBoundingClientRect();
+      const startX = first.clientX - bounds.left;
+      // Reserve the physical outer edge for the browser. Use the left third
+      // of the actual page, including when it is inset on a wider display.
+      if (first.clientX < 24 || startX < 0 || startX > bounds.width / 3) return;
+
+      const move = (e: TouchEvent) => {
+        const state = gesture.current;
+        const finger = e.touches[0];
+        if (!state || !finger || e.touches.length !== 1 || finger.identifier !== state.id) {
+          finish(false);
+          return;
+        }
+        const dx = finger.clientX - state.x;
+        const dy = Math.abs(finger.clientY - state.y);
+        if (!state.tracking && ((dy > 10 && dy >= dx) || dx < -8)) {
+          takeGesture();
+          return;
+        }
+        if (!state.tracking && dx > 10 && dx > dy * 1.7) {
+          state.tracking = true;
+          if (!reducedMotion()) root.dataset.ylSwipePhase = "drag";
+        }
+        if (!state.tracking) return;
+        if (e.cancelable) e.preventDefault();
+        if (root.dataset.ylSwipePhase === "drag") {
+          root.style.translate = `${Math.min(state.width, Math.max(0, dx - 10))}px 0`;
+        }
+      };
+      gesture.current = { root, id: first.identifier, x: first.clientX, y: first.clientY, width: bounds.width,
+        tracking: false, remove: () => root.removeEventListener("touchmove", move) };
+      // Only a deliberate horizontal drag suppresses native scrolling.
+      root.addEventListener("touchmove", move, { passive: false });
     },
-    onTouchMove: (e: React.TouchEvent) => {
-      const s = start.current;
-      const t = e.touches[0];
-      if (!s || !t || fired.current) return;
-      if (t.clientX - s.x > 72 && Math.abs(t.clientY - s.y) < 56) {
-        fired.current = true;
-        vibrate(6);
-        onBack();
-      }
+    onTouchEnd: (event: React.TouchEvent<HTMLElement>) => {
+      const active = takeGesture();
+      if (!active) return;
+      const finger = Array.from(event.changedTouches).find((t) => t.identifier === active.id);
+      const dx = finger ? finger.clientX - active.x : 0;
+      const dy = finger ? Math.abs(finger.clientY - active.y) : Infinity;
+      const leave = !!finger && event.touches.length === 0 && dx >= Math.max(80, active.width * .23) && dx >= dy * 1.7;
+      finish(leave, active);
     },
-    onTouchEnd: () => {
-      start.current = null;
-    },
+    onTouchCancel: () => finish(false),
   };
 }
 
@@ -751,55 +838,63 @@ export function Segmented<T extends string>({
   value,
   onChange,
   ariaLabel,
+  className = "",
+  vibrateOnChange = true,
 }: {
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; lang?: string }[];
   value: T;
   onChange: (v: T) => void;
   ariaLabel: string;
+  className?: string;
+  vibrateOnChange?: boolean;
 }) {
-  const idx = Math.max(
-    0,
-    options.findIndex((o) => o.value === value),
-  );
+  const idx = Math.max(0, options.findIndex((o) => o.value === value));
+  const change = (v: T) => {
+    if (vibrateOnChange) vibrate(6);
+    onChange(v);
+  };
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className="glass-track relative flex rounded-full p-1"
+      className={`yl-segment-track relative flex rounded-full p-1 ${className}`}
+      onKeyDown={(e) => {
+        const current = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+        const from = current.indexOf(e.target as HTMLButtonElement);
+        const offset = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 :
+          e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+        if (from < 0 || (!offset && e.key !== "Home" && e.key !== "End")) return;
+        const next = e.key === "Home" ? 0 : e.key === "End" ? options.length - 1 :
+          (from + offset + options.length) % options.length;
+        e.preventDefault();
+        current[next]?.focus();
+        const option = options[next];
+        if (option && next !== from) change(option.value);
+      }}
     >
-      {/* One sliding pill, sprung like the tab bar's: selection is a
-          place the pill travels to, not a background each option fades.
-          The pill is one step above its track; labels separate by ink
-          step (full text vs dim), not by weight. */}
       <span
         aria-hidden="true"
-        className="vt-seg-indicator absolute top-1 bottom-1 rounded-full bg-[var(--seg-pill)] shadow-[0_0_0_0.5px_var(--card-border),0_1px_2px_rgba(23,33,43,0.14)]"
+        className="yl-segment-marker absolute top-1 bottom-1 rounded-full"
         style={{
           left: 4,
           width: `calc((100% - 8px) / ${options.length})`,
           transform: `translateX(${idx * 100}%)`,
         }}
       />
-      {options.map((o) => {
-        const active = o.value === value;
-        return (
-          <button
-            key={o.value}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            onClick={() => {
-              vibrate(6);
-              onChange(o.value);
-            }}
-            className={`relative z-10 min-h-[34px] flex-1 rounded-full px-2 text-sm whitespace-nowrap transition-colors duration-150 ${
-              active ? "font-medium text-[var(--text)]" : "text-[var(--dim)]"
-            }`}
-          >
-            {o.label}
-          </button>
-        );
-      })}
+      {options.map((o, i) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          lang={o.lang}
+          aria-checked={o.value === value}
+          tabIndex={idx === i ? 0 : -1}
+          onClick={() => change(o.value)}
+          className="yl-segment-option relative z-10 min-w-0 flex-1 rounded-full px-1 text-sm"
+        >
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }

@@ -1,4 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AuthPanel, CodeField, EMAIL_OK, useEmailCode } from "./email-auth";
+import { TelegramAlerts } from "./TelegramAlerts";
+import { PrivacyPage } from "./legal";
+import { PushHeader, Section, SubPage } from "./settings-layout";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "./fields.generated" with { type: "macro" };
 import { fileToBase64 } from "./rpc";
@@ -6,7 +10,6 @@ import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import { mapAuthError } from "./authErrors";
 import {
-  getCurrentUiLang,
   getUiLangPref,
   resolveUiLang,
   seedUiLangPref,
@@ -31,21 +34,12 @@ import {
   copyText,
   fmtDayTime,
   morphTitleOrigin,
-  reducedMotion,
   useSwipeBack,
   type AppSettings,
 } from "./ui";
 import { TranslationHistorySheet } from "./pages";
 import { NetworkDiagnostics } from "./netdiag";
-import { startTelegramLogin, telegramRedirectUri } from "./telegram";
 import { clearSessionToken, getSessionToken, setSessionToken } from "./session";
-/* The welcome hero icon: the user's own uploaded app-icon artwork
-   (YL letters + speech bubble on a pastel squircle), used as-is —
-   never redrawn or recoloured. The JPEG carries black matte
-   corners outside its squircle, so the hero clips it with an
-   iOS-style rounded crop (see the logged-out branch below). */
-import ylAppIcon from "./assets/yl-app-icon.jpg";
-
 const FIELDS = actionFields<typeof Actions>();
 
 type SettingsPatch = Parameters<typeof api.updateSettings>[0];
@@ -113,38 +107,6 @@ function ProfileAvatar({
     );
   }
   return <Avatar name={s.profile_name} size={size} fontSize={fontSize} />;
-}
-
-function Section({
-  title,
-  footnote,
-  tight,
-  plain,
-  children,
-}: {
-  title?: string;
-  footnote?: string;
-  /** Tighter top gap — used by the settings home list only, so the
-      whole list fits one screen; sub-pages keep the roomier rhythm. */
-  tight?: boolean;
-  /** No card, no title, no margins: the children render flat.
-      Used when the section's content lives inside a sheet, whose
-      own padding and title already frame it. */
-  plain?: boolean;
-  children: React.ReactNode;
-}) {
-  if (plain) return <>{children}</>;
-  return (
-    <section className={tight ? "mt-4" : "mt-7"}>
-      {title ? (
-        <h2 className="px-4 pb-2 text-sm font-semibold text-[var(--dim)]">{title}</h2>
-      ) : null}
-      <div className="vt-card mx-4 overflow-hidden rounded-[20px] bg-[var(--surface)]">{children}</div>
-      {footnote ? (
-        <p className="px-4 pt-2 text-sm leading-relaxed text-[var(--faint)]">{footnote}</p>
-      ) : null}
-    </section>
-  );
 }
 
 /* Telegram-style settings row: a small coloured icon tile, the label,
@@ -278,41 +240,6 @@ function MoreSettings({
       </Section>
       {open ? children : null}
     </>
-  );
-}
-
-/* Second-level page shell: slides in from the right over the settings
-   menu, with the shared push header (back button + centred title). */
-function SubPage({
-  title,
-  backLabel,
-  onBack,
-  children,
-}: {
-  title: string;
-  backLabel: string;
-  onBack: () => void;
-  children: React.ReactNode;
-}) {
-  const swipe = useSwipeBack(onBack);
-  // Scrolling condenses the header title into the top bar (pattern a,
-  // second half): past a short scroll the centred title settles
-  // smaller and dimmer while the bar stays put.
-  const [scrolled, setScrolled] = useState(false);
-  return (
-    <div
-      className="vt-push-in absolute inset-0 z-30 flex flex-col"
-      style={{ background: "var(--ambient)" }}
-      {...swipe}
-    >
-      <PushHeader title={title} backLabel={backLabel} onBack={onBack} condensed={scrolled} />
-      <div
-        className="min-h-0 flex-1 overflow-y-auto pb-12"
-        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 36)}
-      >
-        {children}
-      </div>
-    </div>
   );
 }
 
@@ -670,749 +597,8 @@ function ProfilePage({
    server says so (mail_configured=false) and the forms below
    show 邮件服务未配置 instead of pretending a code is coming. */
 
-const EMAIL_OK = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 function errText(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
-}
-
-/* One code sender per purpose: owns the code input value, the
-   60-second resend countdown (the server enforces the same
-   cooldown) and the send result line. Failures never clear the
-   form: the email and the typed code stay exactly as entered so
-   the user retries in place. */
-function useEmailCode(purpose: "register" | "login" | "change") {
-  const [code, setCode] = useState("");
-  const [countdown, setCountdown] = useState(0);
-  const [notice, setNotice] = useState("");
-  const [unconfigured, setUnconfigured] = useState(false);
-  /* Remaining guesses for the outstanding code (the server allows
-     5 per code): reset on every successful send, burned one at a
-     time by a wrong-code submit through noteWrongCode(). The
-     submit handler reads it so a wrong-code error can say how
-     many tries are left. */
-  const attemptsLeftRef = useRef(5);
-  useEffect(() => {
-    if (countdown <= 0) return;
-    const t = setTimeout(() => setCountdown((c) => c - 1), 1000);
-    return () => clearTimeout(t);
-  }, [countdown]);
-  const sendMutation = useMutation({
-    mutationFn: async (email: string) =>
-      await api.sendEmailCode({
-        email,
-        purpose,
-        session_token: getSessionToken(),
-      }),
-    onSuccess: (res) => {
-      if (!res.mail_configured) {
-        setUnconfigured(true);
-        setNotice("");
-        return;
-      }
-      setUnconfigured(false);
-      attemptsLeftRef.current = 5;
-      setNotice(
-        t(
-          "验证码已发送到邮箱，10 分钟内有效。没收到？请检查垃圾邮件文件夹，并确认邮箱地址无误。",
-        ),
-      );
-      setCountdown(60);
-    },
-    onError: (e) => {
-      const mapped = mapAuthError(e);
-      /* A cooldown error carries the server's own wait: feed it
-         into the countdown so the resend button shows the same
-         number instead of a stale 60. */
-      if (mapped.kind === "cooldown" && mapped.seconds) {
-        setCountdown(mapped.seconds);
-      }
-      if (mapped.kind === "unknown") {
-        /* Network drop or anything unrecognised while sending:
-           the send-specific fallback, not the generic line. */
-        setNotice(t("验证码发送失败：邮件没有发出，请确认邮箱地址后重试"));
-      } else {
-        setNotice(mapped.message);
-      }
-    },
-  });
-  const send = (emailRaw: string) => {
-    const v = emailRaw.trim();
-    if (!EMAIL_OK.test(v)) {
-      setNotice(t("请先填写正确的邮箱"));
-      return;
-    }
-    setNotice("");
-    sendMutation.mutate(v);
-  };
-  /* Burns one of the 5 guesses and returns how many are left. */
-  const noteWrongCode = () => {
-    attemptsLeftRef.current = Math.max(0, attemptsLeftRef.current - 1);
-    return attemptsLeftRef.current;
-  };
-  return {
-    code,
-    setCode,
-    countdown,
-    notice,
-    unconfigured,
-    send,
-    sending: sendMutation.isPending,
-    noteWrongCode,
-  };
-}
-
-type CodeTools = ReturnType<typeof useEmailCode>;
-
-function CodeField({
-  id,
-  tools,
-  email,
-  fieldProps,
-  welcome = false,
-  outerClassName,
-}: {
-  id: string;
-  tools: CodeTools;
-  email: string;
-  fieldProps: Record<string, unknown>;
-  /* Welcome page only: margin on the field wrapper (the 10px
-     inter-field gap where no label holds the spacing). */
-  outerClassName?: string;
-  /* Welcome (logged-out) page: no field label — the code input
-     carries its key icon and the send button sits INSIDE the
-     input's right edge (like the reference's 获取验证码), so the
-     field costs exactly one 48px row. Everywhere else the field
-     renders exactly as before. */
-  welcome?: boolean;
-}) {
-  const sendLabel =
-    tools.countdown > 0
-      ? t("{countdown} 秒后重发", { countdown: tools.countdown })
-      : tools.sending
-        ? t("发送中…")
-        : t("发送验证码");
-  if (welcome) {
-    return (
-      <>
-        <div className={`relative ${outerClassName ?? ""}`}>
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-[var(--faint)]"
-          >
-            {I.key(20)}
-          </span>
-          <input
-            id={id}
-            {...fieldProps}
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            aria-label={t("邮箱验证码")}
-            value={tools.code}
-            onChange={(e) => tools.setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-            className="vt-well h-12 w-full rounded-2xl pr-[8.5rem] pl-11 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
-            placeholder={t("6 位验证码")}
-          />
-          <button
-            type="button"
-            disabled={tools.sending || tools.countdown > 0}
-            onClick={() => tools.send(email)}
-            className="lg-press absolute top-1/2 right-2 max-w-[7.75rem] -translate-y-1/2 truncate rounded-full px-2 py-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--accent)] disabled:opacity-40"
-          >
-            {sendLabel}
-          </button>
-        </div>
-        {tools.unconfigured ? (
-          <p role="alert" className="pt-2 text-sm text-[var(--red)]">
-            {t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")}
-          </p>
-        ) : tools.notice ? (
-          <p className="pt-2 text-sm text-[var(--dim)]">{tools.notice}</p>
-        ) : null}
-      </>
-    );
-  }
-  return (
-    <>
-      <label htmlFor={id} className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-        {t("邮箱验证码")}
-      </label>
-      <div className="flex gap-2.5">
-        <input
-          id={id}
-          {...fieldProps}
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          value={tools.code}
-          onChange={(e) => tools.setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-          className="vt-well min-w-0 flex-1 rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
-          placeholder={t("6 位验证码")}
-        />
-        <button
-          type="button"
-          disabled={tools.sending || tools.countdown > 0}
-          onClick={() => tools.send(email)}
-          className="lg-press shrink-0 rounded-xl bg-[var(--surface-2)] px-4 py-2.5 text-base font-medium text-[var(--accent)] disabled:opacity-40"
-        >
-          {sendLabel}
-        </button>
-      </div>
-      {tools.unconfigured ? (
-        <p role="alert" className="pt-2 text-sm text-[var(--red)]">
-          {t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")}
-        </p>
-      ) : tools.notice ? (
-        <p className="pt-2 text-sm text-[var(--dim)]">{tools.notice}</p>
-      ) : null}
-    </>
-  );
-}
-
-/* Auth text field with a leading AI Canvas Line icon inside the well
-   (welcome page only). The icon is decorative; the input keeps its
-   field props, placeholder and behaviour — only the chrome changes.
-   Outside the welcome page the plain well input renders as before. */
-function AuthField({
-  welcome,
-  icon,
-  outerClassName,
-  ...inputProps
-}: {
-  welcome: boolean;
-  icon: React.ReactNode;
-  /* Welcome page only: margin on the icon-well wrapper (the
-     10px inter-field gap, since welcome fields carry no labels
-     to hold the spacing). Ignored outside the welcome page. */
-  outerClassName?: string;
-} & React.InputHTMLAttributes<HTMLInputElement>) {
-  if (!welcome) {
-    return (
-      <input
-        {...inputProps}
-        className="vt-well w-full rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
-      />
-    );
-  }
-  return (
-    <div className={`relative ${outerClassName ?? ""}`}>
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-[var(--faint)]"
-      >
-        {icon}
-      </span>
-      <input
-        {...inputProps}
-        className="vt-well h-12 w-full rounded-2xl pr-3.5 pl-11 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
-      />
-    </div>
-  );
-}
-
-/* Login / register panel. Login is email + password OR email +
-   code (both real, user's choice); registration is email + code
-   + a password for later password logins. On success the server
-   returns the fresh settings and the panel's owner just closes —
-   the settings query already carries the signed-in state. */
-export function AuthPanel({
-  notify,
-  embedded = false,
-  welcome = false,
-  onOpenTerms,
-}: {
-  notify: (m: string, tone?: "ok" | "error") => void;
-  /* Inside the 账号安全 sheet the panel must not wear its page
-     chrome: the Section card + mx-4 would compound with the
-     sheet's own px-5 into a double inset and a card inside the
-     drawer. Embedded renders the same form flat, ruled by the
-     sheet's padding alone. */
-  embedded?: boolean;
-  /* Logged-out welcome page: no Section card, no 登录/注册 title
-     (a link under the card switches between the two forms),
-     fields carry their leading icons. State, mutations and
-     validation are shared — only the chrome differs. */
-  welcome?: boolean;
-  /* Welcome page only: opens the in-app 用户协议 / 隐私政策
-     pages from the terms checkbox. The settings card and the
-     账号安全 sheet never show the checkbox, so they never pass
-     this. */
-  onOpenTerms?: (which: "terms" | "privacy") => void;
-}) {
-  const qc = useQueryClient();
-  const mailStatus = useQuery({
-    queryKey: ["mail-status"],
-    queryFn: () => api.getMailStatus({}),
-  });
-  // The logged-out welcome page opens on the register form (the
-  // user's 首页注册 request); the settings card and the 账号安全
-  // sheet keep opening on login.
-  const [tab, setTab] = useState<"login" | "register">(
-    welcome ? "register" : "login",
-  );
-  const [method, setMethod] = useState<"password" | "code">("password");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  /* Welcome register form only: the terms checkbox. Registration
-     must not submit until it is ticked (submitRegister guards on
-     it); the settings card and the sheet never render it. */
-  const [agreed, setAgreed] = useState(false);
-  const loginCode = useEmailCode("login");
-  const registerCode = useEmailCode("register");
-  /* Telegram login: the config query only ever returns the
-     public client ID plus a configured flag — the secret stays
-     on the server. When the server has no bot credentials the
-     button still renders, and tapping it explains the situation
-     instead of starting a flow that cannot finish. */
-  const tgConfig = useQuery({
-    queryKey: ["telegram-config"],
-    queryFn: () => api.getTelegramAuthConfig({}),
-  });
-  const startTelegram = async () => {
-    setError("");
-    const cfg = tgConfig.data;
-    if (!cfg?.configured || !cfg.client_id) {
-      setError(t("Telegram 登录暂未配置，请稍后再试"));
-      return;
-    }
-    /* Pre-flight: Telegram only processes logins whose
-       redirect_uri was pre-registered in @BotFather (Login
-       Widget → Allowed URLs); without that registration its
-       authorize page is a plain-text dead end ("redirect_uri
-       required") with no way back. The server probe replays the
-       authorize request and reports that exact refusal, so the
-       warning can name the missing step — and the exact callback
-       URL to register — right here. The probe fails open: any
-       doubt and the flow proceeds exactly as before. */
-    try {
-      const check = await api.checkTelegramLoginReady({
-        redirect_uri: telegramRedirectUri(),
-      });
-      if (check.configured && !check.ready) {
-        if (check.problem === "redirect_uri_not_registered") {
-          setError(
-            t(
-              "Telegram 登录还没开通：回调地址没有在 @BotFather 登记。请打开 @BotFather → 这个机器人 → Login Widget → Allowed URLs，添加：{redirect_uri}",
-              { redirect_uri: telegramRedirectUri() },
-            ),
-          );
-        } else {
-          setError(t("Telegram 登录暂未配置，请稍后再试"));
-        }
-        return;
-      }
-    } catch {
-      /* Probe unreachable — proceed with the redirect as before. */
-    }
-    try {
-      await startTelegramLogin(cfg.client_id);
-    } catch {
-      setError(t("无法打开 Telegram 授权页，请检查网络后重试"));
-    }
-  };
-  const telegramBlock = (
-    <>
-      <div className="mt-5 flex items-center gap-3" aria-hidden="true">
-        <span className="h-px flex-1 bg-[var(--hairline)]" />
-        <span className="text-[13px] text-[var(--faint)]">{t("或")}</span>
-        <span className="h-px flex-1 bg-[var(--hairline)]" />
-      </div>
-      <button
-        type="button"
-        onClick={() => void startTelegram()}
-        className="lg-press mt-4 flex h-[50px] w-full items-center justify-center gap-2 rounded-full bg-[#229ed9] text-base font-semibold text-white disabled:opacity-50"
-      >
-        <span aria-hidden="true" className="-ml-0.5 flex">{I.send(19)}</span>
-        {t("使用 Telegram 登录")}
-      </button>
-      <p className="pt-2.5 text-center text-[13px] leading-relaxed text-[var(--faint)]">
-        {t("首次授权会自动注册，之后直接登录")}
-      </p>
-    </>
-  );
-
-  const applySession = (
-    res: { settings: AppSettings; session_token?: string },
-    msg: string,
-  ) => {
-    // Keep this device's session token: it is what makes this
-    // phone's login its own, separate from any other phone's.
-    if (res.session_token) setSessionToken(res.session_token);
-    qc.setQueryData(["settings"], { settings: res.settings });
-    notify(msg);
-  };
-  /* Submit failures go through the bilingual mapper, never the raw
-     server string: in Vietnamese mode a Chinese-only error is no
-     better than no message. The form state (email, code, password)
-     is left exactly as entered — the user retries in place. */
-  const fail = (e: unknown) => setError(mapAuthError(e).message);
-  /* Code submits burn one of the 5 guesses on a wrong code, so the
-     error can say how many tries are left. Other failures (expired,
-     too many attempts, already registered) map as-is. */
-  const failWithCode = (tools: CodeTools) => (e: unknown) => {
-    const mapped = mapAuthError(e);
-    if (mapped.kind === "wrongCode") {
-      setError(
-        mapAuthError(e, { attemptsLeft: tools.noteWrongCode() }).message,
-      );
-    } else {
-      setError(mapped.message);
-    }
-  };
-
-  const loginPwMutation = useMutation({
-    mutationFn: async () =>
-      await api.loginWithPassword({ email: email.trim(), password }),
-    onSuccess: (res) => applySession(res, t("已登录")),
-    onError: fail,
-  });
-  const loginCodeMutation = useMutation({
-    mutationFn: async () =>
-      await api.loginWithCode({ email: email.trim(), code: loginCode.code }),
-    onSuccess: (res) => applySession(res, t("已登录")),
-    onError: failWithCode(loginCode),
-  });
-  const registerMutation = useMutation({
-    mutationFn: async () =>
-      await api.registerAccount({
-        email: email.trim(),
-        code: registerCode.code,
-        password,
-      }),
-    onSuccess: (res) => applySession(res, t("注册成功，已登录")),
-    onError: failWithCode(registerCode),
-  });
-
-  const checkEmail = (): boolean => {
-    if (!EMAIL_OK.test(email.trim())) {
-      setError(t("邮箱格式不正确"));
-      return false;
-    }
-    return true;
-  };
-  const submitLogin = () => {
-    setError("");
-    if (!checkEmail()) return;
-    if (method === "password") {
-      if (!password) {
-        setError(t("请输入密码"));
-        return;
-      }
-      loginPwMutation.mutate();
-    } else {
-      if (!/^\d{6}$/.test(loginCode.code)) {
-        setError(t("请输入 6 位验证码"));
-        return;
-      }
-      loginCodeMutation.mutate();
-    }
-  };
-  const submitRegister = () => {
-    setError("");
-    /* The terms checkbox gates registration on the welcome page:
-       the button stays tappable so the user gets a clear hint
-       instead of a dead button. */
-    if (welcome && !agreed) {
-      setError(t("请先阅读并同意用户协议与隐私政策"));
-      return;
-    }
-    if (!checkEmail()) return;
-    if (!/^\d{6}$/.test(registerCode.code)) {
-      setError(t("请输入 6 位验证码"));
-      return;
-    }
-    if (password.length < 6) {
-      setError(t("密码至少 6 位"));
-      return;
-    }
-    registerMutation.mutate();
-  };
-
-  const busy =
-    loginPwMutation.isPending ||
-    loginCodeMutation.isPending ||
-    registerMutation.isPending;
-
-  /* The one primary button: on the welcome page it is the flat
-     near-black ink button (#17171D) as a big pill; the settings
-     card and the embedded sheet keep the app's gloss primary. */
-  const primaryBtn = welcome
-    ? "btn-ink lg-press mt-3 flex h-[50px] w-full items-center justify-center rounded-full text-base font-semibold disabled:opacity-50"
-    : "btn-gloss lg-press mt-4 w-full rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50";
-
-  /* The form body is written once and shared by the welcome page,
-     the settings card and the embedded sheet — only the wrapper
-     differs, so the three surfaces can never drift apart. */
-  const mailBanner =
-    mailStatus.data && !mailStatus.data.configured ? (
-      <div
-        className={
-          welcome
-            ? "mb-3 flex gap-2.5 px-5"
-            : `vt-card flex gap-2.5 rounded-[20px] px-4 py-3 ${
-                embedded ? "mb-4" : "mx-4 mt-4"
-              }`
-        }
-      >
-        <span className="mt-0.5 shrink-0 text-[var(--orange)]">{I.alert(18)}</span>
-        <p
-          className={
-            welcome
-              ? "text-[13px] leading-snug text-[var(--dim)]"
-              : "text-sm leading-relaxed text-[var(--dim)]"
-          }
-        >
-          {t("邮件服务未配置，验证码暂时发不出去。请稍后再试，或联系客服。")}
-        </p>
-      </div>
-    ) : null;
-
-  const formBody = (
-    <>
-      {/* On the welcome page the link under the card switches
-          login / register, so there is no segmented switcher
-          here; the settings card and the sheet keep it. */}
-      {welcome ? null : (
-        <Segmented
-          ariaLabel={t("登录或注册")}
-          value={tab}
-          onChange={(v) => {
-            setTab(v);
-            setError("");
-          }}
-          options={[
-            { value: "login", label: t("登录") },
-            { value: "register", label: t("注册") },
-          ]}
-        />
-      )}
-      {/* Welcome page: no per-field labels — the placeholder and
-          the in-well icon name the field, like the reference. The
-          settings card and the sheet keep their labels (and the
-          label's mt-4 is the card's top spacing there). */}
-      {welcome ? null : (
-        <label htmlFor="auth-email" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-          {t("邮箱")}
-        </label>
-      )}
-      <AuthField
-        welcome={welcome}
-        icon={I.mail(20)}
-        id="auth-email"
-        aria-label={t("邮箱")}
-        {...FIELDS.registerAccount.email}
-        type="email"
-        autoComplete="email"
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        placeholder="name@example.com"
-      />
-
-      {tab === "login" ? (
-        <>
-          <div className={welcome ? "mt-2.5" : "mt-4"}>
-            <Segmented
-              ariaLabel={t("登录方式")}
-              value={method}
-              onChange={(v) => {
-                setMethod(v);
-                setError("");
-              }}
-              options={[
-                { value: "password", label: t("密码登录") },
-                { value: "code", label: t("验证码登录") },
-              ]}
-            />
-          </div>
-          {method === "password" ? (
-            <>
-              {welcome ? null : (
-                <label htmlFor="auth-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-                  {t("密码")}
-                </label>
-              )}
-              <AuthField
-                welcome={welcome}
-                icon={I.lock(20)}
-                id="auth-password"
-                aria-label={t("密码")}
-                outerClassName={welcome ? "mt-2.5" : undefined}
-                {...FIELDS.loginWithPassword.password}
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={t("注册时设置的密码")}
-              />
-            </>
-          ) : (
-            <CodeField
-              id="auth-login-code"
-              tools={loginCode}
-              email={email}
-              fieldProps={FIELDS.loginWithCode.code}
-              welcome={welcome}
-            />
-          )}
-          {error ? (
-            <p role="alert" className="pt-2 text-sm text-[var(--red)]">{error}</p>
-          ) : null}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={submitLogin}
-            className={primaryBtn}
-          >
-            {t("登录")}
-          </button>
-        </>
-      ) : (
-        <>
-          <CodeField
-            id="auth-register-code"
-            tools={registerCode}
-            email={email}
-            fieldProps={FIELDS.registerAccount.code}
-            welcome={welcome}
-            outerClassName={welcome ? "mt-2.5" : undefined}
-          />
-          {welcome ? null : (
-            <label htmlFor="auth-new-password" className="mt-4 mb-1.5 block text-sm text-[var(--dim)]">
-              {t("设置密码")}
-            </label>
-          )}
-          <AuthField
-            welcome={welcome}
-            icon={I.lock(20)}
-            id="auth-new-password"
-            aria-label={t("设置密码")}
-            outerClassName={welcome ? "mt-2.5" : undefined}
-            {...FIELDS.registerAccount.password}
-            type="password"
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder={t("至少 6 位，之后可用密码登录")}
-          />
-          {/* The welcome page's terms checkbox is NOT in the
-              card: it renders small at the very bottom of the
-              page, under the login/register switch link (see the
-              welcome wrapper below). The settings card and the
-              sheet never showed it. */}
-          {error ? (
-            <p role="alert" className="pt-2 text-sm text-[var(--red)]">{error}</p>
-          ) : null}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={submitRegister}
-            className={primaryBtn}
-          >
-            {welcome ? (
-              <>
-                {t("注册并进入越聊")} <span aria-hidden="true">→</span>
-              </>
-            ) : (
-              t("注册并登录")
-            )}
-          </button>
-          {welcome ? null : (
-            <p className="pt-3 text-sm leading-relaxed text-[var(--faint)]">
-              {t("注册要用邮箱验证码确认这个邮箱是你的；密码只存哈希，验证码 10 分钟内有效。")}
-            </p>
-          )}
-        </>
-      )}
-      {telegramBlock}
-    </>
-  );
-
-  /* Welcome page: the form sits in ONE soft white rounded card
-     on the pearl ambient (compact 16px padding, fine border,
-     faint shadow — .vt-card carries the border/shadow); a centred
-     link 14px under the card switches between the register and
-     login forms, and the small terms checkbox line sits 10px
-     under that (register form only — it gates registration in
-     submitRegister, exactly as before). */
-  if (welcome) {
-    return (
-      <div className="vt-fade-in">
-        {mailBanner}
-        <div className="mx-5">
-          <div className="vt-card rounded-[28px] p-4">{formBody}</div>
-        </div>
-        <div className="px-6 pt-3.5 text-center">
-          <button
-            type="button"
-            onClick={() => {
-              setTab(tab === "register" ? "login" : "register");
-              setError("");
-            }}
-            className="lg-press text-[15px] leading-[22px] font-medium text-[var(--accent)]"
-          >
-            {tab === "register" ? t("已有账号？立即登录") : t("还没有账号？去注册")}
-          </button>
-        </div>
-        {tab === "register" ? (
-          <div className="flex items-start justify-center gap-2 px-8 pt-2.5">
-            <input
-              id="auth-agree"
-              type="checkbox"
-              checked={agreed}
-              onChange={(e) => {
-                setAgreed(e.target.checked);
-                if (e.target.checked) setError("");
-              }}
-              aria-label={t("我已阅读并同意用户协议与隐私政策")}
-              className="mt-[1px] h-4 w-4 shrink-0 accent-[#17171d]"
-            />
-            <span className="text-[12.5px] leading-[20px] text-[var(--dim)]">
-              {/* The two document names are buttons opening the
-                  real in-app pages; the surrounding words are
-                  labels for the same checkbox, so tapping the
-                  text ticks it while tapping a document name
-                  opens that page (the buttons sit outside any
-                  label, so they never toggle the box by
-                  accident). Explicit spaces between the parts:
-                  JSX drops the line breaks, and Vietnamese
-                  needs the spaces ("với Điều khoản sử dụng và
-                  …"); in Chinese the spaces simply set the two
-                  links apart. */}
-              <label htmlFor="auth-agree" className="cursor-pointer">
-                {t("我已阅读并同意")}
-              </label>{" "}
-              <button
-                type="button"
-                onClick={() => onOpenTerms?.("terms")}
-                className="font-medium text-[var(--accent)]"
-              >
-                {t("用户协议")}
-              </button>{" "}
-              <label htmlFor="auth-agree" className="cursor-pointer">
-                {t("与")}
-              </label>{" "}
-              <button
-                type="button"
-                onClick={() => onOpenTerms?.("privacy")}
-                className="font-medium text-[var(--accent)]"
-              >
-                {t("隐私政策")}
-              </button>
-            </span>
-          </div>
-        ) : null}
-      </div>
-    );
-  }
-
-  return (
-    <div>
-      {mailBanner}
-      <Section plain={embedded} title={tab === "login" ? t("登录") : t("注册")}>
-        <div className={embedded ? "py-1" : "px-4 py-3"}>{formBody}</div>
-      </Section>
-    </div>
-  );
 }
 
 /* Change-email sheet: the code goes to the NEW address, and the
@@ -1590,6 +776,7 @@ function SecurityPage({
 
   return (
     <SubPage title={t("账号安全")} backLabel={t("返回设置")} onBack={onBack}>
+      {hasAccount && <TelegramAlerts language={s.ui_language} />}
       <Section
         title={t("账号")}
         footnote={
@@ -3525,108 +2712,6 @@ function AboutSettingsPage({
   );
 }
 
-/* The privacy text is shared: from 关于 it is titled 隐私条款
-   and returns there; from the welcome page's terms checkbox it
-   is titled 隐私政策 and returns to the welcome page. */
-function PrivacyPage({
-  onBack,
-  title,
-  backLabel,
-}: {
-  onBack: () => void;
-  title?: string;
-  backLabel?: string;
-}) {
-  const blocks: { t: string; d: string }[] = [
-    {
-      t: "数据与保存",
-      d: "在自建部署中，账号、联系人、会话、通话记录、字幕和翻译历史等由部署方的服务器保存。设备或浏览器也可能保存语言偏好等本地设置。数据保存期限和备份安排以部署方公布的政策为准。",
-    },
-    {
-      t: "翻译与语音识别",
-      d: "启用云端翻译时，待翻译的文字会发给所配置的翻译服务（例如 OpenRouter、Z.AI 国际版或 Gemini）。使用云端语音识别时，麦克风音频片段会发给所配置的识别服务（例如 Deepgram 或 Groq）；使用浏览器内置识别时，音频按浏览器供应商的方式处理。最终通话字幕可能保存在服务器上。",
-    },
-    {
-      t: "登录与邮件",
-      d: "使用邮件验证码时，邮件服务商（例如 Resend）会收到收件地址和发送所需信息。选择 Telegram 登录时，Telegram 会验证授权，应用接收账号标识及授权范围内的资料。密码和邮件验证码以哈希形式保存。",
-    },
-    {
-      t: "你如何控制数据",
-      d: "在应用中可管理自己有权限的记录。删除自己视图中的记录不代表删除对方的副本或部署方的备份；保存期限及数据请求请向部署方确认。",
-    },
-    {
-      t: "媒体与设备权限",
-      d: "远程通话的音视频经部署方配置的 LiveKit 服务传输。麦克风和摄像头由你在设备或浏览器中授权，可在通话中关闭；本地预览本身不会向对方发送画面。",
-    },
-  ];
-  return (
-    <SubPage
-      title={title ?? t("隐私条款")}
-      backLabel={backLabel ?? t("返回关于")}
-      onBack={onBack}
-    >
-      <p className="vt-read px-4 pt-5 text-sm text-[var(--dim)]">
-        {t("本说明介绍越聊各项功能的数据处理。实际使用的服务以当前部署的配置为准。")}
-      </p>
-      {blocks.map((b) => (
-        <section key={b.t} className="mt-7">
-          <h2 className="px-4 pb-2 text-sm font-semibold text-[var(--dim)]">{t(b.t)}</h2>
-          <div className="vt-card mx-4 rounded-[20px] bg-[var(--surface)] px-4 py-3.5">
-            <p className="vt-read text-base text-[var(--text)]">{t(b.d)}</p>
-          </div>
-        </section>
-      ))}
-      <p className="pt-6 text-center text-xs text-[var(--faint)]">{t("越聊 · 中越通话翻译 1.0")}</p>
-    </SubPage>
-  );
-}
-
-/* ---------------- 用户协议 ---------------- */
-
-/* Opened from the welcome page's terms checkbox. Real, short
-   terms that describe what the app actually does today — same
-   shape as PrivacyPage, so the two documents read as a pair. */
-function TermsPage({ onBack }: { onBack: () => void }) {
-  const blocks: { t: string; d: string }[] = [
-    {
-      t: "越聊是什么",
-      d: "越聊是一款中越视频通话翻译应用：帮你和越南朋友打电话、发消息时，把中文和越南语实时翻译成对方的语言。",
-    },
-    {
-      t: "账号与邮箱",
-      d: "可使用部署方开通的邮箱或 Telegram 登录。邮箱验证码用于验证地址归属；Telegram 登录由 Telegram 授权。请只使用你有权管理的账号。",
-    },
-    {
-      t: "通话与翻译",
-      d: "通话的音视频经服务端配置的 LiveKit Cloud 项目在双方之间传输；字幕翻译由 AI 引擎生成。翻译可能出错，重要内容请以对方原话为准。",
-    },
-    {
-      t: "你的内容归你",
-      d: "账号和内容按本应用的隐私说明处理。你可以管理自己有权限的记录；共享内容的其他副本或备份不一定会随之删除。",
-    },
-    {
-      t: "合理使用",
-      d: "请不要用越聊发送违法、骚扰或欺诈内容；违规账号可能被限制使用。服务按现状提供，免费额度与第三方服务的可用性可能变化。",
-    },
-  ];
-  return (
-    <SubPage title={t("用户协议")} backLabel={t("返回")} onBack={onBack}>
-      <p className="vt-read px-4 pt-5 text-sm text-[var(--dim)]">
-        {t("欢迎使用越聊。请在使用前阅读以下条款；注册即表示你同意这些条款。")}
-      </p>
-      {blocks.map((b) => (
-        <section key={b.t} className="mt-7">
-          <h2 className="px-4 pb-2 text-sm font-semibold text-[var(--dim)]">{t(b.t)}</h2>
-          <div className="vt-card mx-4 rounded-[20px] bg-[var(--surface)] px-4 py-3.5">
-            <p className="vt-read text-base text-[var(--text)]">{t(b.d)}</p>
-          </div>
-        </section>
-      ))}
-      <p className="pt-6 text-center text-xs text-[var(--faint)]">{t("越聊 · 中越通话翻译 1.0")}</p>
-    </SubPage>
-  );
-}
-
 /* ---------------- 设置主页 ---------------- */
 
 type SettingsView =
@@ -3669,12 +2754,6 @@ export function SettingsPage({
      remember which one so its back label returns there. */
   const [accentReturn, setAccentReturn] = useState<"translate" | "advanced">("translate");
   const [confirmLogout, setConfirmLogout] = useState(false);
-  /* Welcome page language menu (top-right selector): open state
-     only — the preference itself lives in localStorage (see
-     i18n.ts) and a change re-renders the whole tree from the
-     root, so no local copy of the preference is kept here. */
-  const [langMenuOpen, setLangMenuOpen] = useState(false);
-
   const updateMutation = useMutation({
     // Every settings write carries this device's session token:
     // profile edits land on this device's account, and 退出登录
@@ -3690,18 +2769,6 @@ export function SettingsPage({
   const update: UpdateFn = (patch, opts) =>
     updateMutation.mutate(patch, opts ? { onSuccess: opts.onSuccess } : undefined);
 
-  /* Welcome page language selector: the same three-way
-     preference as 设置 → 界面语言 (see LanguagePage's
-     changeLangPref) — localStorage first, zh/vi also synced to
-     the server, 跟随系统 never sent (updateSettings accepts
-     zh/vi only). */
-  const changeLangPref = (v: UiLangPref) => {
-    setUiLangPref(v);
-    setCurrentUiLang(resolveUiLang(v));
-    if (v === "zh" || v === "vi") update({ ui_language: v });
-    setLangMenuOpen(false);
-  };
-
   // Loading / failure states: until the settings query answers,
   // the page must not silently render the fallback defaults (they
   // made the saved theme flash and hid outages). A skeleton stands
@@ -3710,7 +2777,7 @@ export function SettingsPage({
     return (
       <div className="flex h-full flex-col" aria-busy="true" aria-label={t("设置加载中")}>
         <header className="pt-safe shrink-0">
-          <div className="px-4 pt-4 pb-3">
+          <div className="vt-navbar px-4 pt-4 pb-3">
             <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">{t("设置")}</h1>
           </div>
         </header>
@@ -3736,7 +2803,7 @@ export function SettingsPage({
     return (
       <div className="flex h-full flex-col">
         <header className="pt-safe shrink-0">
-          <div className="px-4 pt-4 pb-3">
+          <div className="vt-navbar px-4 pt-4 pb-3">
             <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">{t("设置")}</h1>
           </div>
         </header>
@@ -3754,135 +2821,10 @@ export function SettingsPage({
 
   const s: AppSettings = settings ?? FALLBACK_SETTINGS;
 
-  if (s.logged_out) {
-    /* Language selector state: the stored three-way preference
-       (null = never set yet, behaves as 跟随系统). Read fresh on
-       every render — a language change re-renders the whole tree
-       from the root, so this is never stale. */
-    const langPref: UiLangPref = getUiLangPref() ?? "system";
-    return (
-      <div className="flex h-full flex-col">
-        {/* The welcome view IS the whole screen: fixed height,
-            flex column. The compact budget (top bar, 56px icon,
-            one card, switch link, terms line, 16px bottom)
-            totals ~530px, so at normal phone heights the content
-            fits one screen exactly — scrollHeight equals the
-            viewport height and nothing scrolls. The container
-            still allows vertical scrolling for the two cases
-            where the VISIBLE area shrinks below the content:
-            the software keyboard opening over a small phone
-            (the focused field and the 注册 button must stay
-            reachable, never clipped), and the tallest combo
-            (Vietnamese + mail-unconfigured banner) on a 667px
-            screen. */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4">
-          {/* Language selector, top-right: a small plain-text
-              button (中文⌄ / Tiếng Việt⌄), no glass pill — the
-              minimal top bar of the welcome page. The menu it
-              opens carries the same three options as
-              设置 → 界面语言, and switching re-renders
-              the whole UI in that language. */}
-          <div className="pt-safe flex justify-end px-5 pt-3">
-            <div className="relative">
-              <button
-                type="button"
-                aria-label={t("选择语言")}
-                aria-expanded={langMenuOpen}
-                onClick={() => setLangMenuOpen((o) => !o)}
-                className="lg-press flex min-h-[36px] items-center gap-1 px-2 text-[15px] font-medium text-[var(--text)]"
-              >
-                {getCurrentUiLang() === "vi" ? "Tiếng Việt" : t("中文")}
-                <span aria-hidden="true" className="text-[var(--dim)]">
-                  {I.chevD(13)}
-                </span>
-              </button>
-              {langMenuOpen ? (
-                <>
-                  <button
-                    type="button"
-                    aria-hidden="true"
-                    tabIndex={-1}
-                    onClick={() => setLangMenuOpen(false)}
-                    className="fixed inset-0 z-40 cursor-default"
-                  />
-                  <div className="vt-card absolute top-[calc(100%+8px)] right-0 z-50 w-48 rounded-[20px] py-1.5">
-                    {(
-                      [
-                        { value: "system", label: t("跟随系统") },
-                        { value: "zh", label: t("简体中文") },
-                        { value: "vi", label: "Tiếng Việt" },
-                      ] as { value: UiLangPref; label: string }[]
-                    ).map((o) => (
-                      <button
-                        key={o.value}
-                        type="button"
-                        onClick={() => changeLangPref(o.value)}
-                        className="lg-press flex w-full items-center justify-between px-4 py-2.5 text-left text-base text-[var(--text)]"
-                      >
-                        {o.label}
-                        {langPref === o.value ? (
-                          <span className="text-[var(--accent)]">{I.check(18)}</span>
-                        ) : null}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              ) : null}
-            </div>
-          </div>
-          {/* Welcome hero: the user's own app-icon artwork at
-              56px, a 28px bold title and the grey positioning
-              line, flat on the pearl ambient — no card, no glass
-              on the content layer, no decoration, and no
-              logged-out notice (the local data simply stays; the
-              page does not announce it). The artwork is a
-              squircle baked into a square JPEG with black matte
-              corners: a 14px (≈25%) rounded crop hides the matte,
-              and the image sits a touch enlarged (scale 1.08) so
-              the squircle's fuller corners never peek black
-              slivers past the circular clip. The file itself is
-              used byte-for-byte, unredrawn and unrecoloured. */}
-          <div className="vt-fade-in px-5 pt-3 text-center">
-            <div
-              aria-hidden="true"
-              className="mx-auto h-14 w-14 overflow-hidden rounded-[14px] shadow-[0_10px_24px_rgba(35,40,60,0.18)] ring-1 ring-black/5"
-            >
-              <img
-                src={ylAppIcon}
-                alt=""
-                className="h-full w-full scale-[1.08] object-cover"
-                draggable={false}
-              />
-            </div>
-            <h1 className="mt-3.5 text-[28px] leading-9 font-bold tracking-tight text-[var(--text)]">
-              {t("欢迎来到越聊")}
-            </h1>
-            <p className="mt-1.5 text-[15px] leading-[22px] text-[var(--dim)]">{t("中越通话实时翻译")}</p>
-          </div>
-          <div className="pt-[18px]">
-            <AuthPanel
-              notify={notify}
-              welcome
-              onOpenTerms={(w) => setView(w)}
-            />
-          </div>
-        </div>
-        {view === "terms" ? <TermsPage onBack={() => setView(null)} /> : null}
-        {view === "privacy" ? (
-          <PrivacyPage
-            title={t("隐私政策")}
-            backLabel={t("返回")}
-            onBack={() => setView(null)}
-          />
-        ) : null}
-      </div>
-    );
-  }
-
   return (
     <div className="flex h-full flex-col">
       <header className="pt-safe shrink-0">
-        <div className="px-4 pt-4 pb-3">
+        <div className="vt-navbar px-4 pt-4 pb-3">
           <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">{t("设置")}</h1>
         </div>
       </header>
@@ -4100,83 +3042,12 @@ export function SettingsPage({
 
 /* ---------------- push views ---------------- */
 
-function PushHeader({
-  title,
-  onBack,
-  backLabel = t("返回设置"),
-  condensed,
-}: {
-  title: string;
-  onBack: () => void;
-  backLabel?: string;
-  condensed?: boolean;
-}) {
-  const titleRef = useRef<HTMLSpanElement>(null);
-  // Title flight: if the tap that opened this page was recorded by
-  // the settings Row, the header title starts at that row's exact
-  // centre (slightly enlarged, like the row label it was) and flies
-  // home on the expand curve; the parent page's name rides in as the
-  // back label beside the chevron.
-  useLayoutEffect(() => {
-    const origin = morphTitleOrigin.current;
-    morphTitleOrigin.current = null;
-    const el = titleRef.current;
-    if (!origin || !el || origin.label !== title || reducedMotion()) return;
-    const r = el.getBoundingClientRect();
-    const dy = origin.cy - (r.top + r.height / 2);
-    if (Math.abs(dy) < 4) return;
-    const anim = el.animate(
-      [
-        { transform: `translateY(${dy}px) scale(1.12)`, opacity: "0.35" },
-        { transform: "translateY(0px) scale(1)", opacity: "1" },
-      ],
-      { duration: 540, easing: "cubic-bezier(0.32, 0.72, 0, 1)" },
-    );
-    return () => anim.cancel();
-    // Runs once on mount: the origin is the tap that opened the page.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const backText = backLabel.replace(/^返回/, "") || t("返回");
-  return (
-    <header className="pt-safe shrink-0">
-      <div
-        className="vt-navbar relative flex items-center gap-1 px-2 pb-2"
-        style={{ background: "var(--navbar)", backdropFilter: "blur(24px) saturate(160%) brightness(1.05)", WebkitBackdropFilter: "blur(24px) saturate(160%) brightness(1.05)" }}
-      >
-        <button
-          type="button"
-          aria-label={backLabel}
-          onClick={onBack}
-          className="vt-hit relative z-10 flex h-10 items-center gap-0.5 rounded-full pr-2 pl-1 text-[var(--accent)] active:bg-[var(--surface-3)]"
-        >
-          {I.chevL(24)}
-          <span className="vt-backlabel-in text-base">{backText}</span>
-        </button>
-        <h1 className="pointer-events-none absolute inset-0 flex items-center justify-center text-base font-semibold text-[var(--text)]">
-          <span
-            ref={titleRef}
-            className="transition-[transform,opacity] duration-300"
-            style={
-              condensed
-                ? { transform: "scale(0.9)", opacity: 0.75 }
-                : undefined
-            }
-          >
-            {title}
-          </span>
-        </h1>
-        <span className="ml-auto w-10" />
-      </div>
-      <div className="vt-hairline" />
-    </header>
-  );
-}
-
 export function DesignSystemPage({ onBack }: { onBack: () => void }) {
   const [demoOn, setDemoOn] = useState(true);
   const [demoSeg, setDemoSeg] = useState<"a" | "b">("a");
+  const swipe = useSwipeBack(onBack);
   return (
-    <div className="vt-push-in absolute inset-0 z-30 flex flex-col" style={{ background: "var(--ambient)" }}>
+    <div className="vt-push-in absolute inset-0 z-30 flex flex-col" style={{ background: "var(--yl-ambient, var(--ambient))" }} {...swipe}>
       <PushHeader title={t("设计规范")} onBack={onBack} />
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10">
         <h2 className="pt-6 pb-2 text-sm font-semibold text-[var(--dim)]">{t("材质 · 玻璃与 Telegram 配色")}</h2>
@@ -4312,8 +3183,9 @@ export function DesignSystemPage({ onBack }: { onBack: () => void }) {
 }
 
 export function AboutPage({ onBack }: { onBack: () => void }) {
+  const swipe = useSwipeBack(onBack);
   return (
-    <div className="vt-push-in absolute inset-0 z-30 flex flex-col" style={{ background: "var(--ambient)" }}>
+    <div className="vt-push-in absolute inset-0 z-30 flex flex-col" style={{ background: "var(--yl-ambient, var(--ambient))" }} {...swipe}>
       <PushHeader title={t("关于与能力说明")} onBack={onBack} />
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10">
         <p className="vt-read pt-5 text-base text-[var(--text)]">

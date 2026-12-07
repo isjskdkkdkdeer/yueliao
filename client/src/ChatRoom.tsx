@@ -15,6 +15,7 @@ import {
   Segmented,
   Sheet,
   SkeletonRows,
+  Toggle,
   copyText,
   reducedMotion,
   useSwipeBack,
@@ -205,7 +206,7 @@ export function ChatRoom({
     );
     window.setTimeout(onBack, 310);
   };
-  const swipe = useSwipeBack(closeAnimated);
+  const swipe = useSwipeBack(onBack);
   // Telegram keeps your reading position when new messages arrive and
   // offers a jump-to-bottom button instead of yanking the scroll.
   const nearBottomRef = useRef(true);
@@ -381,7 +382,6 @@ export function ChatRoom({
     } catch {
       /* preference is best-effort */
     }
-    vibrate(6);
   };
   const vietnameseCount = rows.filter((m) => sourceOf(m) === "vi").length;
   const foreignDominant =
@@ -430,24 +430,12 @@ export function ChatRoom({
     };
   }, [previewOn, draft, draftLang]);
 
-  /* ---- Tap-to-correct a translation （字幕/译文可点可改） ----
-     Tapping a bubble's translation opens the editor; saving writes
-     the correction back (bubble gains a 已更正 marker) and, by
-     default, files the corrected pair into the personal glossary
-     so the same term translates right next time. */
+  // Save a correction on the message without adding a glossary entry.
   const [editMsg, setEditMsg] = useState<{ msg: Message; draft: string } | null>(null);
-  const [editToGlossary, setEditToGlossary] = useState(true);
   const correct = useMutation({
-    mutationFn: async (vars: { msg: Message; translation: string; toGlossary: boolean }) => {
-      await api.correctMessage({ message_id: vars.msg.id, translation: vars.translation });
-      if (!vars.toGlossary) return { glossarySaved: false };
-      const pair = sourceOf(vars.msg) === "zh"
-        ? { zh: vars.msg.original, vi: vars.translation }
-        : { zh: vars.translation, vi: vars.msg.original };
-      const glossarySaved = await api.addGlossaryTerm(pair).then(() => true).catch(() => false);
-      return { glossarySaved };
-    },
-    onSuccess: ({ glossarySaved }, vars) => {
+    mutationFn: (vars: { msg: Message; translation: string }) =>
+      api.correctMessage({ message_id: vars.msg.id, translation: vars.translation }),
+    onSuccess: (_result, vars) => {
       const patch = (m: Message) => m.id === vars.msg.id
         ? { ...m, translation: vars.translation, corrected: true }
         : m;
@@ -456,25 +444,10 @@ export function ChatRoom({
         previous && { ...previous, messages: previous.messages.map(patch) });
       qc.invalidateQueries({ queryKey: ["messages", conversation.id] });
       qc.invalidateQueries({ queryKey: ["conversations"] });
-      qc.invalidateQueries({ queryKey: ["glossary"] });
       setEditMsg(null);
-      notify(glossarySaved ? t("译文已更正，并记入我的词库")
-        : vars.toGlossary ? t("译文已更正，暂未加入词库") : t("译文已更正"));
+      notify(t("译文已更正"));
     },
     onError: () => notify(t("更正失败：译文没有存下，请检查网络后重试"), "error"),
-  });
-  const addToGlossary = useMutation({
-    mutationFn: async (m: Message) =>
-      await api.addGlossaryTerm(
-        sourceOf(m) === "zh"
-          ? { zh: m.original, vi: m.translation }
-          : { zh: m.translation, vi: m.original },
-      ),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["glossary"] });
-      notify(t("已加入我的词库"));
-    },
-    onError: () => notify(t("加入词库失败，请检查网络后重试"), "error"),
   });
 
   const translateOne = useMutation({
@@ -551,11 +524,6 @@ export function ChatRoom({
       <header className="pt-safe shrink-0">
         <div
           className="vt-navbar flex items-center gap-1 px-2 pb-2"
-          style={{
-            background: "var(--navbar)",
-            backdropFilter: "blur(24px) saturate(160%) brightness(1.05)",
-            WebkitBackdropFilter: "blur(24px) saturate(160%) brightness(1.05)",
-          }}
         >
           <button
             type="button"
@@ -665,20 +633,11 @@ export function ChatRoom({
                   ? t("越南语已在设置里设为不翻译")
                   : t("整聊翻译：一次给全部消息附上译文")}
           </p>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={chatTranslate}
-            aria-label={t("整聊自动翻译")}
-            onClick={() => toggleChatTranslate(!chatTranslate)}
-            className={`lg-press shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium ${
-              chatTranslate
-                ? "bg-[var(--surface-2)] text-[var(--dim)]"
-                : "bg-[var(--accent)] text-white"
-            }`}
-          >
-            {chatTranslate ? t("关闭") : t("开启")}
-          </button>
+          <Toggle
+            ariaLabel={t("整聊自动翻译")}
+            on={chatTranslate}
+            onChange={toggleChatTranslate}
+          />
         </div>
       ) : null}
 
@@ -769,8 +728,7 @@ export function ChatRoom({
                       onCopy={() => void copyMessage(m)}
                       onTranslate={() => translateOne.mutate(m.id)}
                       onEditTranslation={() => {
-                        setEditToGlossary(true);
-                        setEditMsg({ msg: m, draft: m.translation });
+                              setEditMsg({ msg: m, draft: m.translation });
                       }}
                       onLongPress={(rect) => {
                         const root = rootRef.current?.getBoundingClientRect();
@@ -942,8 +900,7 @@ export function ChatRoom({
       />
 
       {/* Correction editor: tap a translation, fix it, and the
-          bubble re-renders with the correction + 已更正 marker;
-          the pair is filed into 我的词库 unless unchecked. */}
+          bubble re-renders with the correction + 已更正 marker. */}
       <Sheet
         open={editMsg !== null}
         onClose={() => setEditMsg(null)}
@@ -969,25 +926,6 @@ export function ChatRoom({
               className="vt-well w-full resize-none rounded-xl px-3.5 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--faint)]"
               placeholder={t("输入更准确的译文…")}
             />
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={editToGlossary}
-              onClick={() => setEditToGlossary((v) => !v)}
-              className="mt-3 flex items-center gap-2 text-sm text-[var(--dim)]"
-            >
-              <span
-                className={`flex h-5 w-5 items-center justify-center rounded-md ${
-                  editToGlossary
-                    ? "bg-[var(--accent)] text-white"
-                    : "border border-[var(--card-border)] bg-[var(--surface)]"
-                }`}
-                style={{ borderWidth: "0.5px" }}
-              >
-                {editToGlossary ? I.check(13) : null}
-              </span>
-              {t("同时记入我的词库（下次自动用这个译法）")}
-            </button>
             <div className="mt-4 flex gap-2.5 pb-2">
               <button
                 type="button"
@@ -1004,7 +942,6 @@ export function ChatRoom({
                   correct.mutate({
                     msg: editMsg.msg,
                     translation: editMsg.draft.trim(),
-                    toGlossary: editToGlossary,
                   })
                 }
                 className="btn-gloss lg-press flex-1 rounded-2xl py-3.5 text-base font-semibold disabled:opacity-50"
@@ -1075,7 +1012,6 @@ export function ChatRoom({
                 onClick={() => {
                   const m = menu.msg;
                   setMenu(null);
-                  setEditToGlossary(true);
                   setEditMsg({ msg: m, draft: m.translation });
                 }}
                 className="vt-menu-item flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--text)] active:bg-[var(--surface-2)]"
@@ -1083,18 +1019,7 @@ export function ChatRoom({
               >
                 <span className="text-[var(--dim)]">{I.pencil(19)}</span> {t("修改译文")}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const m = menu.msg;
-                  setMenu(null);
-                  addToGlossary.mutate(m);
-                }}
-                className="vt-menu-item flex w-full items-center gap-3 px-4 py-3 text-left text-base text-[var(--text)] active:bg-[var(--surface-2)]"
-                style={{ animationDelay: "75ms" }}
-              >
-                <span className="text-[var(--dim)]">{I.book(19)}</span> {t("加入词库")}
-              </button>
+
             </>
           ) : null}
         </AnchoredMenu>

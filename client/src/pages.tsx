@@ -63,7 +63,7 @@ function PageHeader({
 }) {
   return (
     <header className="pt-safe shrink-0">
-      <div className="flex items-end justify-between px-4 pt-4 pb-3">
+      <div className="vt-navbar flex items-end justify-between px-4 pt-4 pb-3">
         <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">{title}</h1>
         <div className="flex items-center gap-2 pb-1">{children}</div>
       </div>

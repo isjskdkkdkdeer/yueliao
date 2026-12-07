@@ -372,7 +372,7 @@
    surface for empty states, so the pastel shows up as a designed
    moment without sitting behind readable list content. */
 .vt-pastel-panel {
-  background: var(--ambient);
+  background: var(--yl-ambient, var(--ambient));
   border: 1px solid var(--hairline);
 }
 
