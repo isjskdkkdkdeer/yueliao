@@ -18,3 +18,11 @@ export const ZAI_ERRORS = {
   network: "Z.AI 暂时无法连接",
   failed: "Z.AI 暂时无法翻译",
 } as const;
+
+export const SELFHOST_ERRORS = {
+  notConfigured: "自建翻译未配置",
+  unavailable: "自建翻译服务暂不可用",
+  timeout: "自建翻译超时",
+  network: "自建翻译暂时无法连接",
+  failed: "自建翻译暂时无法翻译",
+} as const;

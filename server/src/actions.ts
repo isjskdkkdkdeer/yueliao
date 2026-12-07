@@ -4,8 +4,9 @@ import { OPENROUTER_ERRORS, ZAI_ERRORS } from "./translation-errors.js";
 // Data model: everything is a user-created record (contacts, conversations,
 // messages, call logs, translation history, settings). The app starts empty.
 // zh<->vi translation prefers OpenRouter free models with Z.AI
-// international on 429. Gemini and the local phrasebook remain
-// available to deployments without either new provider.
+// international on 429. Gemini next, then the self-hosted local
+// service. No channel configured means no translation: there is
+// no fixed-phrase fallback.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./sdk.js";
 import { and, asc, desc, eq, gt, gte, or, sql } from "drizzle-orm";
@@ -68,17 +69,19 @@ function glossaryHint(pairs: { zh: string; vi: string }[]): string {
 /* Chat, captions and translation history share this router. OpenRouter and
    Z.AI use fixed free routes; no metered-model fallback is implicit. */
 type CloudTranslationChannel = "openrouter" | "zai";
-type TranslationChannel = CloudTranslationChannel | "gemini" | "inference";
+type TranslationChannel = CloudTranslationChannel | "gemini" | "selfhost";
 type TranslationConfig = {
   openrouter_configured: boolean; openrouter_cooling: boolean;
-  zai_configured: boolean; gemini_configured: boolean;
+  zai_configured: boolean; gemini_configured: boolean; selfhost_configured: boolean;
 };
-let lastCloudTranslation: CloudTranslationChannel | undefined;
+let lastCloudTranslation: TranslationChannel | undefined;
 
-function activeTranslationChannel(config: TranslationConfig): TranslationChannel {
+function activeTranslationChannel(config: TranslationConfig): TranslationChannel | "none" {
   if (config.openrouter_configured && !(config.openrouter_cooling && config.zai_configured)) return "openrouter";
   if (config.zai_configured) return "zai";
-  return config.gemini_configured ? "gemini" : "inference";
+  if (config.gemini_configured) return "gemini";
+  if (config.selfhost_configured) return "selfhost";
+  return "none";
 }
 
 function isUsableTranslation(source: string, target: string, from: "zh" | "vi"): boolean {
@@ -112,6 +115,7 @@ async function translationRollup(ctx: Ctx) {
     openrouter_month_chars: chars("openrouter"),
     zai_month_chars: chars("zai"),
     gemini_month_chars: chars("gemini"),
+    selfhost_month_chars: chars("selfhost"),
     glm_month_chars: chars("glm"),
     inference_month_chars: chars("inference"),
     month_chars: rows.reduce((total, row) => total + row.chars, 0),
@@ -126,8 +130,8 @@ async function translationRollup(ctx: Ctx) {
 
 async function logTranslationSwitch(
   ctx: Ctx,
-  from: CloudTranslationChannel,
-  to: CloudTranslationChannel,
+  from: TranslationChannel,
+  to: TranslationChannel,
   reason: string,
 ): Promise<void> {
   const db = ctx.db<typeof schema>();
@@ -155,40 +159,24 @@ async function recordTranslationUsage(
   }
 }
 
-/* The platform inference engine — the pre-task-05 route, kept as
-   the honest fallback for deployments with no channel key at all. */
-async function inferenceTranslate(
+/* Last resort: the local M2M100 service. No key, no quota — it only
+   serves when SELFHOST_TRANSLATE_URL is set and the service answers.
+   Returns the translation, or "" when it cannot serve, so the caller
+   keeps its original error instead of swapping in a new one. */
+async function trySelfhost(
   ctx: Ctx,
-  text: string,
-  from: "zh" | "vi",
-  to: "zh" | "vi",
-  fast: boolean,
-  hint: string,
+  args: { text: string; from: "zh" | "vi"; to: "zh" | "vi"; hint: string; fast: boolean },
+  fromChannel: TranslationChannel,
+  reason: string,
 ): Promise<string> {
-  const fromName = from === "zh" ? "Chinese" : "Vietnamese";
-  const toName = to === "zh" ? "Chinese" : "Vietnamese";
-  if (fast) {
-    const result = await ctx.inference.complete(
-      `${fromName} to ${toName}: ${text}`,
-      {
-        system:
-          "Translation engine. Output only the translation: faithful, natural, keep names and numbers. No notes." +
-          hint,
-        schema: z.object({ translation: z.string() }),
-        timeout_secs: 4,
-      },
-    );
-    return result.translation;
+  const result = await ctx.executePrivileged(privileged.selfhostTranslate, args);
+  if (!result.ok || !isUsableTranslation(args.text, result.translation, args.from)) return "";
+  const previous = lastCloudTranslation ?? fromChannel;
+  lastCloudTranslation = "selfhost";
+  if (previous !== "selfhost") {
+    await logTranslationSwitch(ctx, previous, "selfhost", reason).catch(() => {});
   }
-  const result = await ctx.inference.complete(
-    `Translate from ${fromName} to ${toName}: ${text}`,
-    {
-      system:
-        "You are a translation engine between Chinese (zh) and Vietnamese (vi). Translate faithfully and naturally, preserving tone, names, numbers and formatting. Output only the translation in the requested field." +
-        hint,
-      schema: z.object({ translation: z.string() }),
-    },
-  );
+  await recordTranslationUsage(ctx, "selfhost", args.text.length);
   return result.translation;
 }
 
@@ -202,7 +190,8 @@ async function translateViaChannels(
   if (from === to) throw new Error("请选择两种不同的翻译语言");
   const config = await ctx.executePrivileged(privileged.translationConfig, {});
   const active = activeTranslationChannel(config);
-  const hint = fast || active === "inference" ? "" : glossaryHint(await loadGlossaryPairs(ctx));
+  if (active === "none") throw new Error("没有可用的翻译通道");
+  const hint = fast ? "" : glossaryHint(await loadGlossaryPairs(ctx));
   const args = { text, from, to, hint, fast };
   if (active === "openrouter" || active === "zai") {
     await requireSessionAccount(ctx);
@@ -213,6 +202,12 @@ async function translateViaChannels(
     if (active === "openrouter" && !result.ok && result.error === OPENROUTER_ERRORS.rate && config.zai_configured) {
       channel = "zai";
       result = await ctx.executePrivileged(privileged.zaiTranslate, args);
+    }
+    if ((!result.ok || !isUsableTranslation(text, result.translation, from)) && config.selfhost_configured) {
+      const fallback = await trySelfhost(ctx, args, channel,
+        !result.ok ? (result.error || "翻译失败，请稍后重试")
+          : channel === "openrouter" ? OPENROUTER_ERRORS.failed : ZAI_ERRORS.failed);
+      if (fallback) return fallback;
     }
     if (!result.ok) throw new Error(result.error || "翻译失败，请稍后重试");
     if (!isUsableTranslation(text, result.translation, from)) {
@@ -230,16 +225,26 @@ async function translateViaChannels(
 
   if (active === "gemini") {
     const result = await ctx.executePrivileged(privileged.geminiTranslate, args);
+    if ((!result.ok || !isUsableTranslation(text, result.translation, from)) && config.selfhost_configured) {
+      const fallback = await trySelfhost(ctx, args, "gemini",
+        !result.ok ? (result.error || "翻译失败，请稍后重试") : "没有获得可用译文，请重试");
+      if (fallback) return fallback;
+    }
     if (!result.ok) throw new Error(result.error || "翻译失败，请稍后重试");
     if (!isUsableTranslation(text, result.translation, from)) throw new Error("没有获得可用译文，请重试");
     await recordTranslationUsage(ctx, active, text.length);
     return result.translation;
   }
 
-  const translated = await inferenceTranslate(ctx, text, from, to, fast, hint);
-  if (!isUsableTranslation(text, translated, from)) throw new Error("没有获得可用译文，请重试");
-  await recordTranslationUsage(ctx, active, text.length);
-  return translated;
+  if (active === "selfhost") {
+    const result = await ctx.executePrivileged(privileged.selfhostTranslate, args);
+    if (!result.ok) throw new Error(result.error || "翻译失败，请稍后重试");
+    if (!isUsableTranslation(text, result.translation, from)) throw new Error("没有获得可用译文，请重试");
+    await recordTranslationUsage(ctx, active, text.length);
+    return result.translation;
+  }
+
+  throw new Error("没有可用的翻译通道");
 }
 
 async function aiTranslate(
@@ -317,25 +322,26 @@ const translationStatusResponse = z.object({
   openrouter_error: z.string(),
   gemini_configured: z.boolean(),
   gemini_healthy: z.boolean(),
+  selfhost_configured: z.boolean(),
+  selfhost_healthy: z.boolean(),
+  selfhost_error: z.string(),
   glm_configured: z.boolean(),
   // Deprecated compatibility field; the retired domestic route always reports none.
   glm_route: z.enum(["direct", "none"]),
   glm_healthy: z.boolean(),
   // The channel the translation router would use right now.
-  // "inference" = no external channel is configured, so the
-  // platform's built-in engine serves (the pre-task-05 route).
-  active_channel: z.enum(["openrouter", "zai", "gemini", "glm", "inference"]),
+  // "none" = no channel is configured, so translation fails
+  // honestly instead of falling back to fixed phrases.
+  active_channel: z.enum(["openrouter", "zai", "gemini", "selfhost", "glm", "none"]),
   // This month's real usage in source characters, split per
   // channel — summed from translation_usage rows of that channel
   // only, written only by successful calls. inference_month_chars
-  // counts the built-in engine's rows (booked for cross-checking;
-  // they consume no free quota). month_chars is the all-channels
-  // total INCLUDING the built-in engine, so it grows with every
-  // successful translation even when nothing external is
-  // configured.
+  // counts rows from the retired built-in engine, kept so old
+  // months still add up. month_chars is the all-channels total.
   openrouter_month_chars: z.number(),
   zai_month_chars: z.number(),
   gemini_month_chars: z.number(),
+  selfhost_month_chars: z.number(),
   glm_month_chars: z.number(),
   inference_month_chars: z.number(),
   month_chars: z.number(),
@@ -394,13 +400,17 @@ const serviceStatusResponse = z.object({
     openrouter_error: z.string(),
     gemini_configured: z.boolean(),
     gemini_healthy: z.boolean(),
+    selfhost_configured: z.boolean(),
+    selfhost_healthy: z.boolean(),
+    selfhost_error: z.string(),
     glm_configured: z.boolean(),
     glm_route: z.enum(["direct", "none"]),
     glm_healthy: z.boolean(),
-    active_channel: z.enum(["openrouter", "zai", "gemini", "glm", "inference"]),
+    active_channel: z.enum(["openrouter", "zai", "gemini", "selfhost", "glm", "none"]),
     openrouter_month_chars: z.number(),
     zai_month_chars: z.number(),
     gemini_month_chars: z.number(),
+    selfhost_month_chars: z.number(),
     glm_month_chars: z.number(),
     inference_month_chars: z.number(),
     month_chars: z.number(),
@@ -1368,6 +1378,7 @@ export const Actions = {
       privileged.geminiTranslate,
       privileged.openrouterTranslate,
       privileged.zaiTranslate,
+      privileged.selfhostTranslate,
     ],
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -1698,6 +1709,7 @@ export const Actions = {
       privileged.geminiTranslate,
       privileged.openrouterTranslate,
       privileged.zaiTranslate,
+      privileged.selfhostTranslate,
     ],
     async handler(ctx, args) {
       const owner = await resolveSessionAccount(ctx);
@@ -1730,6 +1742,7 @@ export const Actions = {
       privileged.geminiTranslate,
       privileged.openrouterTranslate,
       privileged.zaiTranslate,
+      privileged.selfhostTranslate,
     ],
     async handler(ctx, args) {
       const translation = await aiTranslateFast(ctx, args.text, args.from, args.to);
@@ -2032,24 +2045,6 @@ export const Actions = {
     },
   }),
 
-  livekitStatus: defineAction({
-    description:
-      "Reports whether LiveKit server environment credentials are complete, without exposing the secret.",
-    request: z.object({}),
-    response: z.object({
-      configured: z.boolean(),
-      api_secret_set: z.boolean(),
-    }),
-    privileged: [privileged.livekitEnvCreds],
-    async handler(ctx) {
-      const creds = await readLiveKitCreds(ctx);
-      return {
-        configured: Boolean(creds.wsUrl && creds.apiKey && creds.apiSecret),
-        api_secret_set: Boolean(creds.apiSecret),
-      };
-    },
-  }),
-
   // ---------- Speech-to-text (Deepgram primary + Groq backup, voice chain 03/04) ----------
   getSttStatus: defineAction({
     description:
@@ -2264,7 +2259,7 @@ export const Actions = {
   // ---------- Translation channels (OpenRouter / Z.AI international / legacy Gemini) ----------
   getTranslationStatus: defineAction({
     description:
-      "Reports the available zh<->vi translation channels — OpenRouter free models, Z.AI international GLM-4.7-Flash, and Gemini: each one's configured state (server env key presence only, keys never leave the server) and health from provider diagnostics, the channel the router would use now ('inference' when no external channel is configured and the platform's built-in engine serves), this month's real per-channel usage in source characters from the usage table — including the built-in engine's own 'inference' rows and an all-channels month total — and recent failover switch records.",
+      "Reports the available zh<->vi translation channels — OpenRouter free models, Z.AI international GLM-4.7-Flash, Gemini, and the self-hosted local service: each one's configured state (server env key presence only, keys never leave the server) and health from provider diagnostics, the channel the router would use now ('none' when no channel is configured and translation fails honestly), this month's real per-channel usage in source characters from the usage table, and recent failover switch records.",
     request: z.object({}),
     response: translationStatusResponse,
     privileged: [privileged.translationChannelsStatus],
@@ -2286,7 +2281,7 @@ export const Actions = {
   // ---------- Unified service status (voice chain task 10) ----------
   getServiceStatus: defineAction({
     description:
-      "Unified failover overview (voice chain task 10): in ONE response, every channel of the realtime voice chain — STT (Deepgram primary / Groq Whisper backup) and text translation (OpenRouter / Z.AI international / Gemini / built-in inference) — plus the TTS note: translated voice is synthesized on each device by the system speech engine (browser speechSynthesis), so it reports mode='system' with nothing to configure, probe or count. Each server channel reports configured (server-side key presence only; keys never leave the server) and healthy (the same diagnostics the per-area status actions use), the channel each router would use right now, the most recent failover switches, and this month's real usage summed from the usage tables — STT in provider-reported audio seconds plus call counts per channel, translation in characters per channel. Nothing is estimated or hard-coded: unconfigured channels report configured=false and zero usage.",
+      "Unified failover overview (voice chain task 10): in ONE response, every channel of the realtime voice chain — STT (Deepgram primary / Groq Whisper backup) and text translation (OpenRouter / Z.AI international / Gemini / self-hosted) — plus the TTS note: translated voice is synthesized on each device by the system speech engine (browser speechSynthesis), so it reports mode='system' with nothing to configure, probe or count. Each server channel reports configured (server-side key presence only; keys never leave the server) and healthy (the same diagnostics the per-area status actions use), the channel each router would use right now, the most recent failover switches, and this month's real usage summed from the usage tables — STT in provider-reported audio seconds plus call counts per channel, translation in characters per channel. Nothing is estimated or hard-coded: unconfigured channels report configured=false and zero usage.",
     request: z.object({}),
     response: serviceStatusResponse,
     privileged: [
@@ -2493,6 +2488,7 @@ export const Actions = {
       privileged.geminiTranslate,
       privileged.openrouterTranslate,
       privileged.zaiTranslate,
+      privileged.selfhostTranslate,
     ],
     async handler(ctx, args) {
       await requireSessionAccount(ctx);

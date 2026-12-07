@@ -10,8 +10,6 @@ export type Conversation =
 export type Message = ApiResponse<typeof api, "listMessages">["messages"][number];
 export type CallRow = ApiResponse<typeof api, "listCalls">["calls"][number];
 export type AppSettings = ApiResponse<typeof api, "getSettings">["settings"];
-export type TranslationRow =
-  ApiResponse<typeof api, "listTranslations">["translations"][number];
 
 /* ---------------- icons: AI Canvas Line (aicanvas.me) ----------------
    Every icon in the app comes from the AI Canvas Line set installed
@@ -1046,16 +1044,3 @@ export function PrimaryButton({
     </button>
   );
 }
-
-/* Quick phrases for in-call subtitles: common trade/coordination lines,
-   zh original with its vi rendering, shown bilingually like chat bubbles. */
-export const PHRASES: { zh: string; vi: string }[] = [
-  { zh: "你好，今天过得怎么样？", vi: "Xin chào, hôm nay bạn thế nào?" },
-  { zh: "这批货什么时候可以发货？", vi: "Lô hàng này khi nào có thể giao?" },
-  { zh: "价格还能再优惠一点吗？", vi: "Giá có thể giảm thêm một chút không?" },
-  { zh: "质量没有问题，请放心。", vi: "Chất lượng không có vấn đề gì, bạn cứ yên tâm." },
-  { zh: "请把合同发给我看一下。", vi: "Vui lòng gửi hợp đồng cho tôi xem." },
-  { zh: "我们明天再确认订单细节。", vi: "Ngày mai chúng ta xác nhận lại chi tiết đơn hàng nhé." },
-  { zh: "好的，没问题，就这么定了。", vi: "Được, không vấn đề gì, quyết định vậy nhé." },
-  { zh: "谢谢你的合作。", vi: "Cảm ơn bạn đã hợp tác." },
-];

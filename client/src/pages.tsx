@@ -853,9 +853,11 @@ function AddFriendSheet({
   );
 }
 
+const useContacts = () => useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({ session_token: getSessionToken() }) });
+
 export function ContactsPage({ nav }: { nav: Nav }) {
   const qc = useQueryClient();
-  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({ session_token: getSessionToken() }) });
+  const contacts = useContacts();
   const [query, setQuery] = useState("");
   const [searchFocus, setSearchFocus] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
@@ -1154,7 +1156,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
 export function CallsPage({ nav }: { nav: Nav }) {
   const qc = useQueryClient();
   const calls = useQuery({ queryKey: ["calls"], queryFn: () => api.listCalls({}) });
-  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({ session_token: getSessionToken() }) });
+  const contacts = useContacts();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   // Single-record delete gets the same confirmation every other
@@ -1554,7 +1556,7 @@ export function ChatsPage({ nav }: { nav: Nav }) {
     queryKey: ["conversations"],
     queryFn: () => api.listConversations({}),
   });
-  const contacts = useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({ session_token: getSessionToken() }) });
+  const contacts = useContacts();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [query, setQuery] = useState("");

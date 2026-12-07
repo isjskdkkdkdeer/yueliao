@@ -89,6 +89,7 @@ export const privileged = definePrivilegedContracts({
       openrouter_cooling: z.boolean(),
       zai_configured: z.boolean(),
       gemini_configured: z.boolean(),
+      selfhost_configured: z.boolean(),
       glm_configured: z.boolean(),
       glm_route: z.enum(["direct", "none"]),
     }),
@@ -106,6 +107,9 @@ export const privileged = definePrivilegedContracts({
       openrouter_error: z.string(),
       gemini_configured: z.boolean(),
       gemini_healthy: z.boolean(),
+      selfhost_configured: z.boolean(),
+      selfhost_healthy: z.boolean(),
+      selfhost_error: z.string(),
       glm_configured: z.boolean(),
       glm_route: z.enum(["direct", "none"]),
       glm_healthy: z.boolean(),
@@ -144,6 +148,21 @@ export const privileged = definePrivilegedContracts({
     }),
   },
   openrouterTranslate: {
+    request: z.object({
+      text: z.string(),
+      from: z.enum(["zh", "vi"]),
+      to: z.enum(["zh", "vi"]),
+      hint: z.string(),
+      fast: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      configured: z.boolean(),
+      translation: z.string(),
+      error: z.string(),
+    }),
+  },
+  selfhostTranslate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),

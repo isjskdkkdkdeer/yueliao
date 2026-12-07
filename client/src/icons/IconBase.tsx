@@ -1,5 +1,5 @@
 // AI Canvas icon runtime (aicanvas.me). Free under the AI Canvas Premium License; keep this notice.
-import { Children, createElement, forwardRef, Fragment, isValidElement, type CSSProperties, type ReactNode, type SVGProps } from 'react'
+import { Children, createElement, forwardRef, Fragment, isValidElement, type ReactNode, type SVGProps } from 'react'
 
 export type IconNode = ReadonlyArray<readonly ['path' | 'circle', Readonly<Record<string, string>>]>
 
@@ -14,22 +14,6 @@ export interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'ref' | 'stroke
   size?: number | string
   color?: string
   weight?: IconWeight
-}
-
-export interface IconProviderProps {
-  weight?: IconWeight
-  color?: string
-  children: ReactNode
-}
-
-type ProviderStyle = CSSProperties & { '--aic-icon-stroke'?: number }
-
-// Sets --aic-icon-stroke; icons read it, so no context is needed.
-export function IconProvider({ weight, color, children }: IconProviderProps) {
-  const style: ProviderStyle = { display: 'contents' }
-  if (weight !== undefined) style['--aic-icon-stroke'] = STROKE[weight]
-  if (color !== undefined) style.color = color
-  return createElement('span', { style }, children)
 }
 
 const pascal = (name: string) => name.split('-').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join('').replace(/^(\d)/, 'Icon$1')

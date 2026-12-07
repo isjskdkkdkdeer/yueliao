@@ -478,7 +478,6 @@ export const FIELDS = {
       "maxLength": 128
     }
   },
-  "livekitStatus": {},
   "getSttStatus": {},
   "transcribeSpeech": {
     "audio_base64": {

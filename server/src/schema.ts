@@ -282,21 +282,13 @@ export const sttSwitches = sqliteTable("stt_switches", {
 });
 
 /* Translation channel usage accounting: one row per SUCCESSFUL
-   translation, booked under the channel that actually served it
-   — "gemini" (Google Gemini free tier, primary), "glm"
-   (historic domestic-provider records), or "inference" for
-   the platform's built-in engine when no external channel is
-   configured. (Rows booked "gpt" / "azure" by removed channels
-   may still exist from before their removal; no new ones are
-   written and the status actions fold them into the month total
-   only.) `chars` is the source text's character count for that
-   call — the consistent per-channel measure for the LLM
-   channels. "inference" rows are bookkeeping for cross-checking
-   only: the built-in engine consumes no channel's free quota, so
-   the quota display never counts them against one. Failed calls
-   write nothing, and a failed usage write never fails the
-   translation itself. The failover page sums these rows per
-   month and channel. */
+   translation, booked under the channel that actually served it —
+   "openrouter", "zai", "gemini", or "selfhost" (router order).
+   Historic rows may still carry retired values ("glm", "gpt",
+   "azure", "inference") from before their removal; no new ones
+   are written. `chars` is the source text's character count —
+   the consistent per-channel measure. Failed calls write nothing,
+   and a failed usage write never fails the translation itself. */
 export const translationUsage = sqliteTable("translation_usage", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   channel: text("channel").notNull(),
@@ -307,12 +299,11 @@ export const translationUsage = sqliteTable("translation_usage", {
 });
 
 /* Translation channel failover log: one row per automatic switch
-   between the Gemini primary and the GLM backup channel — in
-   either direction, including the switch back when the primary
-   recovers. `reason` is the failing channel's own error wording,
-   never invented. Rows are written only when a switch actually
-   happens; with no external channel configured the table stays
-   empty. */
+   between the router's channels — in either direction, including
+   the switch back when the primary recovers. `reason` is the
+   failing channel's own error wording, never invented. Rows are
+   written only when a switch actually happens; with no channel
+   configured the table stays empty. */
 export const translationSwitches = sqliteTable("translation_switches", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   fromChannel: text("from_channel").notNull(),

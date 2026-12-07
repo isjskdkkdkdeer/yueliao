@@ -1,5 +1,6 @@
 import { ZAI_ERRORS, zaiKey } from "./zai.js";
 import { OPENROUTER_ERRORS, openRouterKey } from "./openrouter.js";
+import { SELFHOST_ERRORS } from "./selfhost.js";
 // Standalone YueLiao server (Node + Express host for the ported actions).
 //
 // RPC contract (fixed, mirrors the Hatch artifact): POST /actions with
@@ -91,11 +92,13 @@ const publicActions = new Map<string, [number, string]>([
   ...[
     "添加失败，请稍后重试", "验证码发送失败，请稍后重试",
     "Telegram 登录失败，请稍后重试", "Telegram 登录失败，请检查网络后重试",
-    "翻译失败，请稍后重试", "越聊 ID 生成失败，请稍后重试",
+    "翻译失败，请稍后重试", "没有可用的翻译通道", "越聊 ID 生成失败，请稍后重试",
   ].map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
   ["Telegram 登录未配置：服务器缺少机器人凭据", [503, "UNAVAILABLE"]],
   ...[...Object.values(OPENROUTER_ERRORS), ...Object.values(ZAI_ERRORS)]
     .filter(message => message !== OPENROUTER_ERRORS.rate && message !== ZAI_ERRORS.rate)
+    .map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
+  ...Object.values(SELFHOST_ERRORS)
     .map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
   [OPENROUTER_ERRORS.rate, [429, "RATE_LIMITED"]],
   [ZAI_ERRORS.rate, [429, "RATE_LIMITED"]],
@@ -239,12 +242,14 @@ const privilegedTransport: PrivilegedTransport = async (
 // Minimal stubs for Ctx surfaces this app's actions never use.
 // agent/tool/blobs/viewer exist so the Ctx type is satisfied; anything
 // calling them gets an explicit "not available" failure, never a fake.
+const AGENT_UNAVAILABLE_ERROR = "Background agent tasks are not available in the standalone server";
+
 const agentStub: AgentClient = {
   async spawnTask() {
-    return { ok: false, error: "Background agent tasks are not available in the standalone server" };
+    return { ok: false, error: AGENT_UNAVAILABLE_ERROR };
   },
   async send() {
-    return { ok: false, error: "Background agent tasks are not available in the standalone server" };
+    return { ok: false, error: AGENT_UNAVAILABLE_ERROR };
   },
   async status(taskId) {
     return { taskId, status: "not_found" };

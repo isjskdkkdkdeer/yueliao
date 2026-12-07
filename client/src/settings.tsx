@@ -1802,6 +1802,10 @@ function SecurityPage({
 
 /* ---------------- 翻译 ---------------- */
 
+const ZAI_SUB = "国际版免费 · GLM-4.7-Flash";
+const trChannelName = (c: string) =>
+  c === "openrouter" ? "OpenRouter" : c === "zai" ? "Z.AI" : c === "gemini" ? "Gemini" : c === "selfhost" ? t("自建翻译") : c === "glm" ? t("已停用的旧通道") : t("未配置");
+
 function TranslateSettingsPage({
   s,
   update,
@@ -1843,8 +1847,6 @@ function TranslateSettingsPage({
   const chanStateTr = (configured: boolean, healthy: boolean) =>
     tr.isPending ? "…" : !configured ? t("未配置") : healthy ? t("已配置 · 正常") : t("已配置 · 探测未通");
   const fmtChars = (n: number) => t("{n} 字符", { n: n.toLocaleString("zh-CN") });
-  const trChannelName = (c: string) =>
-    c === "openrouter" ? "OpenRouter" : c === "zai" ? "Z.AI" : c === "gemini" ? "Gemini" : c === "glm" ? t("已停用的旧通道") : t("内置短语库（仅支持固定短语）");
   const trSwitches = tr.data?.recent_switches ?? [];
   const other = (l: "zh" | "vi"): "zh" | "vi" => (l === "zh" ? "vi" : "zh");
 
@@ -1893,7 +1895,7 @@ function TranslateSettingsPage({
 
       <Section
         title={t("文字翻译")}
-        footnote={t("OpenRouter 返回限流时，切换到已配置的 Z.AI 国际版免费模型，不自动切收费模型。")}
+        footnote={t("OpenRouter 返回限流时切到 Z.AI；云端通道失败时切到自建翻译，不自动切收费模型。")}
       >
         <Row
           icon={I.languages(17)}
@@ -1914,8 +1916,15 @@ function TranslateSettingsPage({
           icon={I.languages(17)}
           tint="#34c759"
           label="Z.AI"
-          sub={t("国际版免费 · GLM-4.7-Flash")}
+          sub={t(ZAI_SUB)}
           value={tr.data?.zai_error ? t(tr.data.zai_error) : chanStateTr(zaiConfigured, tr.data?.zai_healthy === true)}
+        />
+        <Row
+          icon={I.languages(17)}
+          tint="#34c759"
+          label={t("自建翻译")}
+          sub={t("本地 M2M100 · 中越互译")}
+          value={tr.data?.selfhost_error ? t(tr.data.selfhost_error) : chanStateTr(tr.data?.selfhost_configured === true, tr.data?.selfhost_healthy === true)}
         />
         <Row
           icon={I.activity(17)}
@@ -1954,9 +1963,9 @@ function TranslateSettingsPage({
         <Row
           icon={I.clock(17)}
           tint="#ff9500"
-          label={t("本月用量 · 内置引擎")}
-          sub={t("内置短语命中统计，不计入云服务用量。")}
-          value={fmtChars(tr.data?.inference_month_chars ?? 0)}
+          label={t("本月用量 · 自建翻译")}
+          sub={t("此处统计已翻译原文字符，不消耗云服务额度。")}
+          value={fmtChars(tr.data?.selfhost_month_chars ?? 0)}
           last
         />
       </Section>
@@ -2646,8 +2655,6 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
         : t("{sec} 秒", { sec: Math.round(sec * 10) / 10 });
   const fmtChars = (n: number) => t("{n} 字符", { n: n.toLocaleString("zh-CN") });
   const sttName = (p: string) => (p === "groq" ? "Groq Whisper" : "Deepgram Nova-3");
-  const trName = (c: string) =>
-    c === "openrouter" ? "OpenRouter" : c === "zai" ? "Z.AI" : c === "gemini" ? "Gemini" : c === "glm" ? t("已停用的旧通道") : t("内置短语库（仅支持固定短语）");
   const fmtSwitchTime = (iso: string) =>
     new Date(iso).toLocaleString("zh-CN", { hour12: false });
 
@@ -2732,7 +2739,7 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
 
           <Section
             title={t("文字翻译")}
-            footnote={t("OpenRouter 返回限流时，切换到已配置的 Z.AI 国际版免费模型，不自动切收费模型。")}
+            footnote={t("OpenRouter 返回限流时切到 Z.AI；云端通道失败时切到自建翻译，不自动切收费模型。")}
           >
             <Row
               icon={I.languages(17)}
@@ -2753,15 +2760,22 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
               icon={I.languages(17)}
               tint="#34c759"
               label="Z.AI"
-              sub={t("国际版免费 · GLM-4.7-Flash")}
+              sub={t(ZAI_SUB)}
               value={d.translation.zai_error ? t(d.translation.zai_error) : chanState(d.translation.zai_configured, d.translation.zai_healthy)}
+            />
+            <Row
+              icon={I.languages(17)}
+              tint="#34c759"
+              label={t("自建翻译")}
+              sub={t("本地 M2M100 · 中越互译")}
+              value={d.translation.selfhost_error ? t(d.translation.selfhost_error) : chanState(d.translation.selfhost_configured, d.translation.selfhost_healthy)}
             />
             <Row
               icon={I.activity(17)}
               tint="#34c759"
               label={t("当前通道")}
               sub={t("自动路由现在走的通道")}
-              value={trName(d.translation.active_channel)}
+              value={trChannelName(d.translation.active_channel)}
               last
             />
           </Section>
@@ -2783,9 +2797,9 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
               detail={t("此处统计已翻译原文字符，不是免费请求额度。")}
             />
             <UsageBlock
-              label={t("内置短语库（仅支持固定短语）")}
-              value={fmtChars(d.translation.inference_month_chars)}
-              detail={t("只统计命中的内置短语，不计入云服务用量。")}
+              label={t("自建翻译")}
+              value={fmtChars(d.translation.selfhost_month_chars ?? 0)}
+              detail={t("此处统计已翻译原文字符，不消耗云服务额度。")}
               last
             />
           </Section>
@@ -2840,7 +2854,7 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
                   key={`${sw.at}-${i}`}
                   icon={I.flip(17)}
                   tint="#ff9500"
-                  label={`${trName(sw.from_channel)} → ${trName(sw.to_channel)}`}
+                  label={`${trChannelName(sw.from_channel)} → ${trChannelName(sw.to_channel)}`}
                   sub={`${fmtSwitchTime(sw.at)} · ${sw.reason}`}
                   last={i === d.translation.recent_switches.length - 1}
                 />
@@ -3164,8 +3178,6 @@ function ChannelLogsPage({ onBack }: { onBack: () => void }) {
   const trSwitches = tr.data?.recent_switches ?? [];
   const providerName = (p: string) =>
     p === "groq" ? "Groq Whisper" : "Deepgram Nova-3";
-  const trChannelName = (c: string) =>
-    c === "openrouter" ? "OpenRouter" : c === "zai" ? "Z.AI" : c === "gemini" ? "Gemini" : c === "glm" ? t("已停用的旧通道") : t("内置短语库（仅支持固定短语）");
 
   return (
     <SubPage title={t("渠道日志")} backLabel={t("返回高级设置")} onBack={onBack}>
