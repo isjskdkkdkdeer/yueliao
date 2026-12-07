@@ -435,7 +435,19 @@ test("Gemini failures keep their distinct static messages (401/429/timeout/empty
     await new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted"))));
     throw new Error("never resolves");
   };
-  await assert.rejects(generateGemini({ prompt: "谢谢", timeoutMs: 50 }), (e) => e.message === "Gemini 请求超时");
+  // AbortSignal.timeout's internal timer is unref'd: it does not
+  // keep the event loop alive. On Node 22 the loop drains before
+  // the 50ms abort fires and the runner cancels this test — and,
+  // because tests in a file run sequentially, every test after it
+  // in this file too (that is why the whitelist and sendEmailCode
+  // tests were cancelled on CI without ever running). Hold the
+  // loop open with a ref'd timer while we wait for the abort.
+  const keepAlive = setTimeout(() => {}, 5000);
+  try {
+    await assert.rejects(generateGemini({ prompt: "谢谢", timeoutMs: 50 }), (e) => e.message === "Gemini 请求超时");
+  } finally {
+    clearTimeout(keepAlive);
+  }
 });
 
 /* The host cannot be imported in a test (it starts the server on

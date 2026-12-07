@@ -104,11 +104,20 @@ test("mini-app login times out on a hung request and can be retried", async () =
         once: true,
       });
     });
+  // AbortSignal.timeout's internal timer is unref'd: it does not
+  // keep the event loop alive. On Node 22 the loop drains before
+  // the 50ms abort fires and the runner cancels the test. Hold the
+  // loop open with a ref'd timer while we wait for the timeout.
+  const keepAlive = setTimeout(() => {}, 5000);
   const started = Date.now();
-  await assert.rejects(
-    tg.loginWithTelegramMiniApp("auth_date=1&hash=x", { timeoutMs: 50 }),
-    (e) => tg.isTelegramMiniAppLoginTimeout(e),
-  );
+  try {
+    await assert.rejects(
+      tg.loginWithTelegramMiniApp("auth_date=1&hash=x", { timeoutMs: 50 }),
+      (e) => tg.isTelegramMiniAppLoginTimeout(e),
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
   assert.ok(
     Date.now() - started < 5000,
     "timeout fired promptly instead of hanging",

@@ -9,7 +9,7 @@
 
 ## 本地启动
 
-需要 Node.js 22 或以上和 npm。根目录不使用 npm workspaces；前后端分别用各自提交的锁文件。
+需要 Node.js 22 或以上和 npm。根目录不使用 npm workspaces；前后端分别用各自提交的锁文件。本地门禁（check:fields、typecheck、build、test:upgrade、node --test、test:smoke）必须用 Node 22 跑——与 CI（.github/workflows/check.yml）同一个大版本；Node 24 上通过的测试在 Node 22 上可能因事件循环行为差异而挂起被取消。
 
 ```bash
 npm run install:all
