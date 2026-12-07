@@ -1,11 +1,10 @@
-import { probeZai, zaiKey, zaiTranslate } from "./zai.js";
+import { mt3Translate, mt3Url, probeMt3 } from "./mt3.js";
 import { openRouterCooling, openRouterKey, openRouterTranslate, probeOpenRouter } from "./openrouter.js";
-import { probeSelfhost, selfhostTranslate, selfhostUrl } from "./selfhost.js";
 // Host-only capabilities: reading service configuration from the
 // server environment and calling keyed third-party APIs (Resend
 // mail, Deepgram + Groq Whisper speech-to-text, the zh<->vi
-// translation channels: Google Gemini free tier (primary) /
-// Z.AI international GLM-4.7-Flash (free backup), and the
+// translation channels: MT3 local router / OpenRouter free models /
+// Google Gemini free tier, and the
 // LiveKit environment fallback for call credentials). Action
 // code is portable and must not read
 // `process` or the environment, so both live here behind typed
@@ -111,11 +110,10 @@ export const privileged = definePrivilegedContracts({
   translationConfig: {
     request: z.object({}),
     response: z.object({
+      mt3_configured: z.boolean(),
       openrouter_configured: z.boolean(),
       openrouter_cooling: z.boolean(),
-      zai_configured: z.boolean(),
       gemini_configured: z.boolean(),
-      selfhost_configured: z.boolean(),
       glm_configured: z.boolean(),
       glm_route: z.enum(["direct", "none"]),
     }),
@@ -124,38 +122,18 @@ export const privileged = definePrivilegedContracts({
   translationChannelsStatus: {
     request: z.object({}),
     response: z.object({
+      mt3_configured: z.boolean(),
+      mt3_healthy: z.boolean(),
+      mt3_error: z.string(),
       openrouter_configured: z.boolean(),
       openrouter_cooling: z.boolean(),
-      zai_configured: z.boolean(),
-      zai_healthy: z.boolean(),
-      zai_error: z.string(),
       openrouter_healthy: z.boolean(),
       openrouter_error: z.string(),
       gemini_configured: z.boolean(),
       gemini_healthy: z.boolean(),
-      selfhost_configured: z.boolean(),
-      selfhost_healthy: z.boolean(),
-      selfhost_error: z.string(),
       glm_configured: z.boolean(),
       glm_route: z.enum(["direct", "none"]),
       glm_healthy: z.boolean(),
-    }),
-  },
-  zaiTranslate: {
-    request: z.object({
-      text: z.string(),
-      from: z.enum(["zh", "vi"]),
-      to: z.enum(["zh", "vi"]),
-      // Glossary pairs rendered as a prompt hint by the action
-      // layer ("" when the glossary is empty).
-      hint: z.string(),
-      fast: z.boolean(),
-    }),
-    response: z.object({
-      ok: z.boolean(),
-      configured: z.boolean(),
-      translation: z.string(),
-      error: z.string(),
     }),
   },
   geminiTranslate: {
@@ -173,7 +151,7 @@ export const privileged = definePrivilegedContracts({
       error: z.string(),
     }),
   },
-  openrouterTranslate: {
+  mt3Translate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),
@@ -188,7 +166,7 @@ export const privileged = definePrivilegedContracts({
       error: z.string(),
     }),
   },
-  selfhostTranslate: {
+  openrouterTranslate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),
@@ -668,45 +646,38 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   },
   translationConfig() {
     return {
+      mt3_configured: Boolean(mt3Url()),
       openrouter_configured: Boolean(openRouterKey()),
       openrouter_cooling: openRouterCooling(),
-      zai_configured: Boolean(zaiKey()),
       gemini_configured: Boolean(geminiKey()),
-      selfhost_configured: Boolean(selfhostUrl()),
       glm_configured: false,
       glm_route: "none" as const,
     };
   },
   async translationChannelsStatus() {
     const useOpenRouter = Boolean(openRouterKey());
-    const useZai = Boolean(zaiKey());
-    const [geminiHealthy, router, zai, selfhost] = await Promise.all([
-      useOpenRouter || useZai ? Promise.resolve(false) : probeGeminiModel(),
+    const [geminiHealthy, router, mt3] = await Promise.all([
+      useOpenRouter ? Promise.resolve(false) : probeGeminiModel(),
       probeOpenRouter(),
-      probeZai(),
-      probeSelfhost(),
+      probeMt3(),
     ]);
     return {
+      mt3_configured: Boolean(mt3Url()),
+      mt3_healthy: mt3.ok,
+      mt3_error: mt3Url() ? mt3.error : "",
       openrouter_configured: useOpenRouter,
       openrouter_cooling: openRouterCooling(),
       openrouter_healthy: router.ok,
       openrouter_error: useOpenRouter ? router.error : "",
-      zai_configured: useZai,
-      zai_healthy: zai.ok,
-      zai_error: useZai ? zai.error : "",
       gemini_configured: Boolean(geminiKey()),
       gemini_healthy: geminiHealthy,
-      selfhost_configured: Boolean(selfhostUrl()),
-      selfhost_healthy: selfhost.ok,
-      selfhost_error: selfhostUrl() ? selfhost.error : "",
       glm_configured: false,
       glm_route: "none" as const,
       glm_healthy: false,
     };
   },
   openrouterTranslate: openRouterTranslate,
-  zaiTranslate,
-  selfhostTranslate,
+  mt3Translate,
   async geminiTranslate(args) {
     // Primary channel: Google Gemini free tier via AI Studio.
     // Key is GEMINI_API_KEY (GOOGLE_API_KEY accepted as alias),

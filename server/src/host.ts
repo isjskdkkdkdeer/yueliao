@@ -1,6 +1,6 @@
-import { ZAI_ERRORS, zaiKey } from "./zai.js";
+import { MT3_ERRORS, mt3Url } from "./mt3.js";
 import { OPENROUTER_ERRORS, openRouterKey } from "./openrouter.js";
-import { SELFHOST_ERRORS } from "./selfhost.js";
+import { geminiKey } from "./gemini.js";
 // Standalone YueLiao server (Node + Express host for the ported actions).
 //
 // RPC contract (fixed, mirrors the Hatch artifact): POST /actions with
@@ -101,13 +101,10 @@ const publicActions = new Map<string, [number, string]>([
   ["Telegram 小程序授权已过期或无效，请关闭后重新打开", [401, "AUTH_REQUIRED"]],
   ["请先在 Safari 或电脑网页用 Telegram 登录一次原账号", [401, "AUTH_REQUIRED"]],
   ["请先退出当前越聊账号，再使用 Telegram 登录", [409, "BAD_REQUEST"]],
-  ...[...Object.values(OPENROUTER_ERRORS), ...Object.values(ZAI_ERRORS)]
-    .filter(message => message !== OPENROUTER_ERRORS.rate && message !== ZAI_ERRORS.rate)
-    .map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
-  ...Object.values(SELFHOST_ERRORS)
+  ...[...Object.values(OPENROUTER_ERRORS), ...Object.values(MT3_ERRORS)]
+    .filter(message => message !== OPENROUTER_ERRORS.rate)
     .map((message): [string, [number, string]] => [message, [503, "UNAVAILABLE"]]),
   [OPENROUTER_ERRORS.rate, [429, "RATE_LIMITED"]],
-  [ZAI_ERRORS.rate, [429, "RATE_LIMITED"]],
 ]);
 
 function actionFailure(error: unknown, reqId: string, action: string) {
@@ -289,7 +286,7 @@ function makeCtx(
     slug: "yueliao",
     invocationId: requestId,
     sessionToken: token,
-    captionFinalOnly: Boolean(openRouterKey() || zaiKey()),
+    captionFinalOnly: Boolean((openRouterKey() || geminiKey()) && !mt3Url()),
     spaceDir: serverDir,
     db: (() => db) as unknown as SpaceDbAccessor,
     blobs: blobsStub,

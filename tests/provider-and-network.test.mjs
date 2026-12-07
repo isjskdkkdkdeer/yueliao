@@ -180,7 +180,7 @@ test("OpenRouter service diagnostic reuses a synthetic check, not a real chat me
   assert.equal(observed[0].messages.at(-1).content, "你好");
 });
 
-test("configured OpenRouter failure never sends chat text to Gemini or GLM", async () => {
+test("OpenRouter failure falls back to Gemini when configured", async () => {
   const calls = [];
   let activeAccount = false;
   const date = new Date();
@@ -200,51 +200,125 @@ test("configured OpenRouter failure never sends chat text to Gemini or GLM", asy
         activeAccount = true;
         return { ok: false, configured: true, translation: "", error: or.OPENROUTER_ERRORS.rate };
       }
+      if (contract.name === "geminiTranslate") return { ok: true, configured: true, translation: "Bạn đang làm gì?", error: "" };
       throw new Error("unexpected fallback");
     },
   };
-  await assert.rejects(
-    Actions.translateFast.handler(ctx, { text: sample.text, from: "zh", to: "vi", record: false }),
-    /OpenRouter 免费额度/,
+  assert.deepEqual(
+    await Actions.translateFast.handler(ctx, { text: sample.text, from: "zh", to: "vi", record: false }),
+    { translation: "Bạn đang làm gì?" },
   );
   assert.equal(activeAccount, true);
-  assert.deepEqual(calls, ["translationConfig", "openrouterTranslate"]);
+  assert.deepEqual(calls, ["translationConfig", "openrouterTranslate", "geminiTranslate"]);
 });
 
 
-const zai = await import("../server/dist/zai.js");
-const oldZaiKey = process.env.ZAI_API_KEY;
-beforeEach(() => { delete process.env.ZAI_API_KEY; });
+const mt3 = await import("../server/dist/mt3.js");
+const oldMt3Url = process.env.YUELIAO_MT3_URL;
+beforeEach(() => { delete process.env.YUELIAO_MT3_URL; });
 afterEach(() => {
-  if (oldZaiKey === undefined) delete process.env.ZAI_API_KEY;
-  else process.env.ZAI_API_KEY = oldZaiKey;
+  if (oldMt3Url === undefined) delete process.env.YUELIAO_MT3_URL;
+  else process.env.YUELIAO_MT3_URL = oldMt3Url;
 });
 
-test("Z.AI pins international endpoint and free model with thinking disabled", async () => {
-  process.env.ZAI_API_KEY = "local-fixture-key";
+test("MT3 translates through the local router and requires its engine header", async () => {
+  process.env.YUELIAO_MT3_URL = "http://127.0.0.1:8002";
   globalThis.fetch = async (url, config) => {
-    assert.equal(url, "https://api.z.ai/api/paas/v4/chat/completions");
-    assert.equal(config.headers.Authorization, "Bearer local-fixture-key");
+    assert.equal(url, "http://127.0.0.1:8002/translate");
+    assert.equal(config.method, "POST");
     const payload = JSON.parse(config.body);
-    assert.equal(payload.model, "glm-4.7-flash");
-    assert.deepEqual(payload.thinking, { type: "disabled" });
-    assert.equal(payload.messages.at(-1).content, sample.text);
-    return Response.json({ choices: [{ message: { content: "Bạn đang làm gì?" } }] });
+    assert.equal(payload.text, sample.text);
+    assert.equal(payload.from, "zh");
+    assert.equal(payload.to, "vi");
+    return new Response(JSON.stringify({ translation: "Bạn đang làm gì?" }), {
+      headers: { "x-yueliao-local-engine": "mt3" },
+    });
   };
-  assert.equal((await zai.zaiTranslate(sample)).translation, "Bạn đang làm gì?");
+  assert.equal((await mt3.mt3Translate(sample)).translation, "Bạn đang làm gì?");
+  // A response without the MT3 engine header is not a usable MT3 result.
+  globalThis.fetch = async () => new Response(JSON.stringify({ translation: "Bạn đang làm gì?" }));
+  assert.equal((await mt3.mt3Translate(sample)).ok, false);
+  // A non-loopback URL never enables the channel.
+  process.env.YUELIAO_MT3_URL = "http://203.0.113.10:8002";
+  assert.equal((await mt3.mt3Translate(sample)).configured, false);
 });
 
-test("Z.AI rejects provider secrets and truncated results from the UI contract", async () => {
-  process.env.ZAI_API_KEY = "local-fixture-key";
-  globalThis.fetch = async () => new Response("private error", { status: 401 });
-  assert.equal((await zai.zaiTranslate(sample)).error, zai.ZAI_ERRORS.auth);
-  globalThis.fetch = async () => Response.json({
-    choices: [{ finish_reason: "length", message: { content: "incomplete" } }],
+test("MT3 health probe accepts only a loaded mt3 engine", async () => {
+  process.env.YUELIAO_MT3_URL = "http://127.0.0.1:8002";
+  globalThis.fetch = async (url) => {
+    assert.equal(url, "http://127.0.0.1:8002/health");
+    return Response.json({ engine: "mt3", ok: true, loaded: true });
+  };
+  assert.equal((await mt3.probeMt3()).ok, true);
+  globalThis.fetch = async () => Response.json({ engine: "mt3", ok: true, loaded: false });
+  assert.equal((await mt3.probeMt3()).ok, false);
+});
+
+test("MT3 failure falls back to OpenRouter, then Gemini; nothing configured reports honestly", async () => {
+  const calls = [];
+  const date = new Date();
+  const db = {
+    select: () => ({ from: (table) => ({ where: () => ({
+      limit: async () => Object.keys(table).includes("accountId") ? [{ accountId: 1, createdAt: date }] : [{ id: 1 }],
+    }) }) }),
+    insert: () => ({ values: async () => {} }),
+  };
+  const input = { text: sample.text, from: "zh", to: "vi", record: false };
+  const makeCtx = (config, handlers) => ({
+    db: () => db,
+    sessionToken: "a".repeat(64),
+    executePrivileged: async (contract) => {
+      calls.push(contract.name);
+      if (contract.name === "translationConfig") return config;
+      return handlers(contract);
+    },
   });
-  assert.equal((await zai.zaiTranslate(sample)).ok, false);
+  // MT3 serves: it answers first and no cloud channel is called.
+  process.env.YUELIAO_MT3_URL = "http://127.0.0.1:8002";
+  let ctx = makeCtx(
+    { mt3_configured: true, openrouter_configured: true, openrouter_cooling: false, gemini_configured: true },
+    (contract) => {
+      if (contract.name === "mt3Translate") return { ok: true, configured: true, translation: "Bạn đang làm gì?", error: "" };
+      throw new Error("unexpected provider");
+    },
+  );
+  assert.deepEqual(await Actions.translateFast.handler(ctx, input), { translation: "Bạn đang làm gì?" });
+  assert.deepEqual(calls.splice(0), ["translationConfig", "mt3Translate"]);
+  // MT3 down, OpenRouter serves.
+  globalThis.fetch = async () => { throw new Error("mt3 down"); };
+  ctx = makeCtx(
+    { mt3_configured: true, openrouter_configured: true, openrouter_cooling: false, gemini_configured: true },
+    (contract) => {
+      if (contract.name === "mt3Translate") return { ok: false, configured: true, translation: "", error: "MT3 翻译暂时不可用" };
+      if (contract.name === "openrouterTranslate") return { ok: true, configured: true, translation: "Bạn đang làm gì?", error: "" };
+      throw new Error("unexpected provider");
+    },
+  );
+  assert.deepEqual(await Actions.translateFast.handler(ctx, input), { translation: "Bạn đang làm gì?" });
+  assert.deepEqual(calls.splice(0), ["translationConfig", "mt3Translate", "openrouterTranslate"]);
+  // MT3 down, OpenRouter down, Gemini serves.
+  ctx = makeCtx(
+    { mt3_configured: true, openrouter_configured: true, openrouter_cooling: false, gemini_configured: true },
+    (contract) => {
+      if (contract.name === "mt3Translate") return { ok: false, configured: true, translation: "", error: "MT3 翻译暂时不可用" };
+      if (contract.name === "openrouterTranslate") return { ok: false, configured: true, translation: "", error: or.OPENROUTER_ERRORS.rate };
+      if (contract.name === "geminiTranslate") return { ok: true, configured: true, translation: "Bạn đang làm gì?", error: "" };
+      throw new Error("unexpected provider");
+    },
+  );
+  assert.deepEqual(await Actions.translateFast.handler(ctx, input), { translation: "Bạn đang làm gì?" });
+  assert.deepEqual(calls.splice(0), ["translationConfig", "mt3Translate", "openrouterTranslate", "geminiTranslate"]);
+  // Nothing configured at all: honest error, no provider called.
+  delete process.env.YUELIAO_MT3_URL;
+  ctx = makeCtx(
+    { mt3_configured: false, openrouter_configured: false, openrouter_cooling: false, gemini_configured: false },
+    () => { throw new Error("no provider should be called"); },
+  );
+  await assert.rejects(Actions.translateFast.handler(ctx, input), /没有可用的翻译通道/);
+  assert.deepEqual(calls.splice(0), ["translationConfig"]);
 });
 
-test("OpenRouter 429 switches to Z.AI, cooldown skips it, auth errors do not fall back", async () => {
+test("OpenRouter 429 falls back to Gemini, cooldown skips it, auth errors fall back too", async () => {
   const calls = [];
   let cooling = false;
   let upstream = or.OPENROUTER_ERRORS.rate;
@@ -261,21 +335,22 @@ test("OpenRouter 429 switches to Z.AI, cooldown skips it, auth errors do not fal
     executePrivileged: async (contract) => {
       calls.push(contract.name);
       if (contract.name === "translationConfig") return {
-        openrouter_configured: true, openrouter_cooling: cooling, zai_configured: true, gemini_configured: true,
+        mt3_configured: false, openrouter_configured: true, openrouter_cooling: cooling, gemini_configured: true,
       };
       if (contract.name === "openrouterTranslate") return { ok: false, configured: true, translation: "", error: upstream };
-      if (contract.name === "zaiTranslate") return { ok: true, configured: true, translation: "Bạn đang làm gì?", error: "" };
+      if (contract.name === "geminiTranslate") return { ok: true, configured: true, translation: "Bạn đang làm gì?", error: "" };
       throw new Error("unexpected provider");
     },
   };
   const input = { text: sample.text, from: "zh", to: "vi", record: false };
   assert.deepEqual(await Actions.translateFast.handler(ctx, input), { translation: "Bạn đang làm gì?" });
-  assert.deepEqual(calls.splice(0), ["translationConfig", "openrouterTranslate", "zaiTranslate"]);
+  assert.deepEqual(calls.splice(0), ["translationConfig", "openrouterTranslate", "geminiTranslate"]);
   cooling = true;
   await Actions.translateFast.handler(ctx, input);
-  assert.deepEqual(calls.splice(0), ["translationConfig", "zaiTranslate"]);
+  assert.deepEqual(calls.splice(0), ["translationConfig", "geminiTranslate"]);
   cooling = false;
   upstream = or.OPENROUTER_ERRORS.auth;
-  await assert.rejects(Actions.translateFast.handler(ctx, input), /密钥未获授权/);
-  assert.deepEqual(calls, ["translationConfig", "openrouterTranslate"]);
+  // An auth failure is a failure like any other: the router falls back to Gemini.
+  assert.deepEqual(await Actions.translateFast.handler(ctx, input), { translation: "Bạn đang làm gì?" });
+  assert.deepEqual(calls, ["translationConfig", "openrouterTranslate", "geminiTranslate"]);
 });

@@ -328,9 +328,9 @@ export const sttSwitches = sqliteTable("stt_switches", {
 
 /* Translation channel usage accounting: one row per SUCCESSFUL
    translation, booked under the channel that actually served it —
-   "openrouter", "zai", "gemini", or "selfhost" (router order).
+   "mt3", "openrouter", or "gemini" (router order).
    Historic rows may still carry retired values ("glm", "gpt",
-   "azure", "inference") from before their removal; no new ones
+   "azure", "inference", "zai", "selfhost") from before their removal; no new ones
    are written. `chars` is the source text's character count —
    the consistent per-channel measure. Failed calls write nothing,
    and a failed usage write never fails the translation itself. */

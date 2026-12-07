@@ -989,9 +989,8 @@ function SecurityPage({
 
 /* ---------------- 翻译 ---------------- */
 
-const ZAI_SUB = "国际版免费 · GLM-4.7-Flash";
 const trChannelName = (c: string) =>
-  c === "openrouter" ? "OpenRouter" : c === "zai" ? "Z.AI" : c === "gemini" ? "Gemini" : c === "selfhost" ? t("自建翻译") : c === "glm" ? t("已停用的旧通道") : t("未配置");
+  c === "mt3" ? "MT3" : c === "openrouter" ? "OpenRouter" : c === "gemini" ? "Gemini" : c === "glm" ? t("已停用的旧通道") : t("未配置");
 
 function TranslateSettingsPage({
   s,
@@ -1029,8 +1028,10 @@ function TranslateSettingsPage({
     queryFn: () => api.getTranslationStatus({}),
   });
   const geminiConfigured = tr.data?.gemini_configured === true;
-  const zaiConfigured = tr.data?.zai_configured === true;
-  const freeConfigured = zaiConfigured || tr.data?.openrouter_configured === true;
+  const mt3Configured = tr.data?.mt3_configured === true;
+  const orConfigured = tr.data?.openrouter_configured === true;
+  // Gemini 只在 MT3 和 OpenRouter 都没配时才会被路由用到。
+  const geminiStandby = (mt3Configured || orConfigured) && geminiConfigured;
   const chanStateTr = (configured: boolean, healthy: boolean) =>
     tr.isPending ? "…" : !configured ? t("未配置") : healthy ? t("已配置 · 正常") : t("已配置 · 探测未通");
   const fmtChars = (n: number) => t("{n} 字符", { n: n.toLocaleString("zh-CN") });
@@ -1082,36 +1083,29 @@ function TranslateSettingsPage({
 
       <Section
         title={t("文字翻译")}
-        footnote={t("OpenRouter 返回限流时切到 Z.AI；云端通道失败时切到自建翻译，不自动切收费模型。")}
+        footnote={t("翻译按 MT3 → OpenRouter → Gemini 的顺序自动路由，前一个通道失败时切到下一个，不自动切收费模型。")}
       >
+        <Row
+          icon={I.languages(17)}
+          tint="#34c759"
+          label="MT3"
+          sub={t("本地路由 · 中越互译")}
+          value={tr.data?.mt3_error ? t(tr.data.mt3_error) : chanStateTr(mt3Configured, tr.data?.mt3_healthy === true)}
+        />
         <Row
           icon={I.languages(17)}
           tint="#7057db"
           label="OpenRouter"
           sub={t("免费模型 · 中越互译")}
-          value={tr.data?.openrouter_error ? t(tr.data.openrouter_error) : chanStateTr(
-            tr.data?.openrouter_configured === true, tr.data?.openrouter_healthy === true)}
+          value={tr.data?.openrouter_error ? t(tr.data.openrouter_error) : mt3Configured && orConfigured ? t("已配置 · 未启用") : chanStateTr(
+            orConfigured, tr.data?.openrouter_healthy === true)}
         />
         <Row
           icon={I.languages(17)}
           tint="#0088ff"
           label="Gemini"
           sub={t("Google · 中越互译")}
-          value={freeConfigured && geminiConfigured ? t("已配置 · 未启用") : chanStateTr(geminiConfigured, tr.data?.gemini_healthy === true)}
-        />
-        <Row
-          icon={I.languages(17)}
-          tint="#34c759"
-          label="Z.AI"
-          sub={t(ZAI_SUB)}
-          value={tr.data?.zai_error ? t(tr.data.zai_error) : chanStateTr(zaiConfigured, tr.data?.zai_healthy === true)}
-        />
-        <Row
-          icon={I.languages(17)}
-          tint="#34c759"
-          label={t("自建翻译")}
-          sub={t("本地 M2M100 · 中越互译")}
-          value={tr.data?.selfhost_error ? t(tr.data.selfhost_error) : chanStateTr(tr.data?.selfhost_configured === true, tr.data?.selfhost_healthy === true)}
+          value={geminiStandby ? t("已配置 · 未启用") : chanStateTr(geminiConfigured, tr.data?.gemini_healthy === true)}
         />
         <Row
           icon={I.activity(17)}
@@ -1129,6 +1123,13 @@ function TranslateSettingsPage({
         <Row
           icon={I.clock(17)}
           tint="#ff9500"
+          label={t("本月用量 · MT3")}
+          sub={t("此处统计已翻译原文字符，不消耗云服务额度。")}
+          value={fmtChars(tr.data?.mt3_month_chars ?? 0)}
+        />
+        <Row
+          icon={I.clock(17)}
+          tint="#ff9500"
           label={t("本月用量 · OpenRouter")}
           sub={t("此处统计已翻译原文字符，不是免费请求额度。")}
           value={fmtChars(tr.data?.openrouter_month_chars ?? 0)}
@@ -1139,20 +1140,6 @@ function TranslateSettingsPage({
           label={t("本月用量 · Gemini")}
           sub={geminiConfigured ? t("Gemini 已翻译原文") : t("未配置，暂无用量")}
           value={geminiConfigured ? fmtChars(tr.data?.gemini_month_chars ?? 0) : t("0 字符")}
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label={t("本月用量 · Z.AI")}
-          sub={t("此处统计已翻译原文字符，不是免费请求额度。")}
-          value={fmtChars(tr.data?.zai_month_chars ?? 0)}
-        />
-        <Row
-          icon={I.clock(17)}
-          tint="#ff9500"
-          label={t("本月用量 · 自建翻译")}
-          sub={t("此处统计已翻译原文字符，不消耗云服务额度。")}
-          value={fmtChars(tr.data?.selfhost_month_chars ?? 0)}
           last
         />
       </Section>
@@ -1926,36 +1913,30 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
 
           <Section
             title={t("文字翻译")}
-            footnote={t("OpenRouter 返回限流时切到 Z.AI；云端通道失败时切到自建翻译，不自动切收费模型。")}
+            footnote={t("翻译按 MT3 → OpenRouter → Gemini 的顺序自动路由，前一个通道失败时切到下一个，不自动切收费模型。")}
           >
+            <Row
+              icon={I.languages(17)}
+              tint="#34c759"
+              label="MT3"
+              sub={t("本地路由 · 中越互译")}
+              value={d.translation.mt3_error ? t(d.translation.mt3_error) :
+                chanState(d.translation.mt3_configured, d.translation.mt3_healthy)}
+            />
             <Row
               icon={I.languages(17)}
               tint="#7057db"
               label="OpenRouter"
               sub={t("免费模型 · 中越互译")}
               value={d.translation.openrouter_error ? t(d.translation.openrouter_error) :
-                chanState(d.translation.openrouter_configured, d.translation.openrouter_healthy)}
+                d.translation.mt3_configured && d.translation.openrouter_configured ? t("已配置 · 未启用") : chanState(d.translation.openrouter_configured, d.translation.openrouter_healthy)}
             />
             <Row
               icon={I.languages(17)}
               tint="#0088ff"
               label="Gemini"
               sub={t("Google · 中越互译")}
-              value={(d.translation.openrouter_configured || d.translation.zai_configured) && d.translation.gemini_configured ? t("已配置 · 未启用") : chanState(d.translation.gemini_configured, d.translation.gemini_healthy)}
-            />
-            <Row
-              icon={I.languages(17)}
-              tint="#34c759"
-              label="Z.AI"
-              sub={t(ZAI_SUB)}
-              value={d.translation.zai_error ? t(d.translation.zai_error) : chanState(d.translation.zai_configured, d.translation.zai_healthy)}
-            />
-            <Row
-              icon={I.languages(17)}
-              tint="#34c759"
-              label={t("自建翻译")}
-              sub={t("本地 M2M100 · 中越互译")}
-              value={d.translation.selfhost_error ? t(d.translation.selfhost_error) : chanState(d.translation.selfhost_configured, d.translation.selfhost_healthy)}
+              value={(d.translation.mt3_configured || d.translation.openrouter_configured) && d.translation.gemini_configured ? t("已配置 · 未启用") : chanState(d.translation.gemini_configured, d.translation.gemini_healthy)}
             />
             <Row
               icon={I.activity(17)}
@@ -1969,6 +1950,11 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
 
           <Section title={t("翻译用量（本月）")}>
             <UsageBlock
+              label="MT3"
+              value={fmtChars(d.translation.mt3_month_chars ?? 0)}
+              detail={t("此处统计已翻译原文字符，不消耗云服务额度。")}
+            />
+            <UsageBlock
               label="OpenRouter"
               value={fmtChars(d.translation.openrouter_month_chars ?? 0)}
               detail={t("此处统计已翻译原文字符，不是免费请求额度。")}
@@ -1977,16 +1963,6 @@ function ServiceStatusPage({ onBack, backLabel }: { onBack: () => void; backLabe
               label="Gemini"
               value={fmtChars(d.translation.gemini_month_chars)}
               detail={t("实际费用与额度以 Google 账户为准。")}
-            />
-            <UsageBlock
-              label="Z.AI"
-              value={fmtChars(d.translation.zai_month_chars ?? 0)}
-              detail={t("此处统计已翻译原文字符，不是免费请求额度。")}
-            />
-            <UsageBlock
-              label={t("自建翻译")}
-              value={fmtChars(d.translation.selfhost_month_chars ?? 0)}
-              detail={t("此处统计已翻译原文字符，不消耗云服务额度。")}
               last
             />
           </Section>

@@ -85,11 +85,10 @@ export const privileged = definePrivilegedContracts({
   translationConfig: {
     request: z.object({}),
     response: z.object({
+      mt3_configured: z.boolean(),
       openrouter_configured: z.boolean(),
       openrouter_cooling: z.boolean(),
-      zai_configured: z.boolean(),
       gemini_configured: z.boolean(),
-      selfhost_configured: z.boolean(),
       glm_configured: z.boolean(),
       glm_route: z.enum(["direct", "none"]),
     }),
@@ -98,38 +97,18 @@ export const privileged = definePrivilegedContracts({
   translationChannelsStatus: {
     request: z.object({}),
     response: z.object({
+      mt3_configured: z.boolean(),
+      mt3_healthy: z.boolean(),
+      mt3_error: z.string(),
       openrouter_configured: z.boolean(),
       openrouter_cooling: z.boolean(),
-      zai_configured: z.boolean(),
-      zai_healthy: z.boolean(),
-      zai_error: z.string(),
       openrouter_healthy: z.boolean(),
       openrouter_error: z.string(),
       gemini_configured: z.boolean(),
       gemini_healthy: z.boolean(),
-      selfhost_configured: z.boolean(),
-      selfhost_healthy: z.boolean(),
-      selfhost_error: z.string(),
       glm_configured: z.boolean(),
       glm_route: z.enum(["direct", "none"]),
       glm_healthy: z.boolean(),
-    }),
-  },
-  zaiTranslate: {
-    request: z.object({
-      text: z.string(),
-      from: z.enum(["zh", "vi"]),
-      to: z.enum(["zh", "vi"]),
-      // Glossary pairs rendered as a prompt hint by the action
-      // layer ("" when the glossary is empty).
-      hint: z.string(),
-      fast: z.boolean(),
-    }),
-    response: z.object({
-      ok: z.boolean(),
-      configured: z.boolean(),
-      translation: z.string(),
-      error: z.string(),
     }),
   },
   geminiTranslate: {
@@ -147,7 +126,7 @@ export const privileged = definePrivilegedContracts({
       error: z.string(),
     }),
   },
-  openrouterTranslate: {
+  mt3Translate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),
@@ -162,7 +141,7 @@ export const privileged = definePrivilegedContracts({
       error: z.string(),
     }),
   },
-  selfhostTranslate: {
+  openrouterTranslate: {
     request: z.object({
       text: z.string(),
       from: z.enum(["zh", "vi"]),
