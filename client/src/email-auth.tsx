@@ -7,7 +7,7 @@ import { api } from "./api";
 import { mapAuthError } from "./authErrors";
 import { t } from "./i18n";
 import { getSessionToken, setSessionToken } from "./session";
-import { loginWithTelegramMiniApp, readTelegramMiniAppInitData, startTelegramLogin, telegramRedirectUri } from "./telegram";
+import { decideTelegramLoginEntry, isTelegramMiniAppLoginTimeout, isTelegramWebApp, loginWithTelegramMiniApp, readTelegramMiniAppInitData, startTelegramLogin, telegramRedirectUri } from "./telegram";
 import { I, Segmented, type AppSettings } from "./ui";
 import { Section } from "./settings-layout";
 
@@ -322,52 +322,63 @@ export function AuthPanel({
     queryKey: ["telegram-config"],
     queryFn: () => api.getTelegramAuthConfig({}),
   });
+  /* Telegram login in flight (Mini App exchange only — the OIDC
+     path navigates away, so it needs no busy state). While it
+     runs the button is disabled; on timeout or failure it
+     becomes tappable again so the user can retry. */
+  const [telegramBusy, setTelegramBusy] = useState(false);
   const startTelegram = async () => {
+    if (telegramBusy) return;
     setError("");
     /* Mini App first: inside Telegram, initData is already signed
-       for this user — no OIDC redirect, and no @BotFather callback
-       registration needed. Outside Telegram there is no initData
-       and the OIDC flow below runs exactly as before. */
-    const miniAppInitData = readTelegramMiniAppInitData();
-    if (miniAppInitData) {
+       for this user — no OIDC redirect. Inside Telegram WITHOUT
+       initData (the app was opened from a link in Telegram's
+       in-app browser, not from the bot menu) the OIDC authorize
+       page cannot complete in that WebView — it just spins — so
+       the tap stops here with wording that names the right way
+       in, and never opens the authorize page. Outside Telegram
+       there is no initData and no WebApp bridge, and the OIDC
+       flow below runs exactly as before. */
+    const entry = decideTelegramLoginEntry(
+      readTelegramMiniAppInitData(),
+      isTelegramWebApp(),
+    );
+    if (entry.kind === "blocked-no-init-data") {
+      setError(t("请从 Telegram 机器人菜单打开越聊小程序，不要直接点链接进入"));
+      return;
+    }
+    if (entry.kind === "mini-app") {
+      setTelegramBusy(true);
       try {
-        const res = await loginWithTelegramMiniApp(miniAppInitData);
+        const res = await loginWithTelegramMiniApp(entry.initData);
         applySession(res, t("已通过 Telegram 登录"));
-        return;
       } catch (e) {
-        setError(mapAuthError(e).message);
-        return;
+        if (isTelegramMiniAppLoginTimeout(e)) {
+          setError(t("登录超时，请检查网络后重试"));
+        } else {
+          setError(mapAuthError(e).message);
+        }
+      } finally {
+        setTelegramBusy(false);
       }
+      return;
     }
     const cfg = tgConfig.data;
     if (!cfg?.configured || !cfg.client_id) {
       setError(t("Telegram 登录暂未配置，请稍后再试"));
       return;
     }
-    /* Pre-flight: Telegram only processes logins whose
-       redirect_uri was pre-registered in @BotFather (Login
-       Widget → Allowed URLs); without that registration its
-       authorize page is a plain-text dead end ("redirect_uri
-       required") with no way back. The server probe replays the
-       authorize request and reports that exact refusal, so the
-       warning can name the missing step — and the exact callback
-       URL to register — right here. The probe fails open: any
-       doubt and the flow proceeds exactly as before. */
+    /* Pre-flight: probe whether Telegram accepts this deployment's
+       redirect_uri before sending the user to the authorize page,
+       so a refused login fails here with wording instead of on a
+       dead-end authorize page with no way back. The probe fails
+       open: any doubt and the flow proceeds exactly as before. */
     try {
       const check = await api.checkTelegramLoginReady({
         redirect_uri: telegramRedirectUri(),
       });
       if (check.configured && !check.ready) {
-        if (check.problem === "redirect_uri_not_registered") {
-          setError(
-            t(
-              "Telegram 登录还没开通：回调地址没有在 @BotFather 登记。请打开 @BotFather → 这个机器人 → Login Widget → Allowed URLs，添加：{redirect_uri}",
-              { redirect_uri: telegramRedirectUri() },
-            ),
-          );
-        } else {
-          setError(t("Telegram 登录暂未配置，请稍后再试"));
-        }
+        setError(t("Telegram 登录暂未配置，请稍后再试"));
         return;
       }
     } catch {
@@ -388,11 +399,12 @@ export function AuthPanel({
       </div>
       <button
         type="button"
+        disabled={telegramBusy}
         onClick={() => void startTelegram()}
-        className={welcome ? "yl-signup-telegram lg-press mt-3" : "lg-press mt-4 flex h-[50px] w-full items-center justify-center gap-2 rounded-full bg-[#229ed9] text-base font-semibold text-white disabled:opacity-50"}
+        className={welcome ? "yl-signup-telegram lg-press mt-3 disabled:opacity-50" : "lg-press mt-4 flex h-[50px] w-full items-center justify-center gap-2 rounded-full bg-[#229ed9] text-base font-semibold text-white disabled:opacity-50"}
       >
         <span aria-hidden="true" className="-ml-0.5 flex">{I.send(19)}</span>
-        {t("使用 Telegram 登录")}
+        {telegramBusy ? t("正在通过 Telegram 登录…") : t("使用 Telegram 登录")}
       </button>
       <p className="pt-2.5 text-center text-[13px] leading-relaxed text-[var(--faint)]">
         {t("首次授权会自动注册，之后直接登录")}

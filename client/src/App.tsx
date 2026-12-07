@@ -183,7 +183,15 @@ export function App() {
     // This device's session token rides along so the account
     // identity in the response is THIS phone's account, not
     // whichever account signed in last on the shared server.
-    queryFn: () => api.getSettings({ session_token: getSessionToken() }),
+    // A hung fetch must not spin forever: 15s bounds it, then
+    // the retry (1) below runs, then isError owns the screen
+    // with 重新加载 — including right after a login, when
+    // applySession / the OIDC callback refetches settings.
+    queryFn: ({ signal }) =>
+      api.getSettings(
+        { session_token: getSessionToken() },
+        { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) },
+      ),
     // One retry: a single transient failure (weak network, a 500)
     // must not look like a logout — see the isError branch below.
     retry: 1,

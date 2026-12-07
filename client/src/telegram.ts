@@ -55,8 +55,12 @@ async function sha256Base64Url(text: string): Promise<string> {
    string Telegram generated for this user. The client only
    forwards the raw string — the server verifies the HMAC with
    the bot token and takes the user id from the verified data.
-   Returns null outside Telegram (plain browser / WebView), where
-   the OIDC redirect flow below is used instead. */
+   Returns null outside a Mini App launch — plain browser, and
+   also Telegram's in-app browser / a WebView opened from a
+   link, where Telegram gives the page no signed data. Null
+   inside Telegram must NOT fall through to the OIDC redirect
+   (see decideTelegramLoginEntry): the authorize page cannot
+   complete in that WebView. */
 export function readTelegramMiniAppInitData(): string | null {
   const initData = window.Telegram?.WebApp?.initData;
   return typeof initData === "string" && initData.length > 0
@@ -64,17 +68,87 @@ export function readTelegramMiniAppInitData(): string | null {
     : null;
 }
 
+/* True when the page runs inside Telegram's WebApp container
+   (the Mini App / bot-menu WebView, or Telegram's in-app
+   browser opening a link): window.Telegram.WebApp exists. It
+   says nothing about initData — a link opened in Telegram's
+   in-app browser has the bridge but an empty initData. */
+export function isTelegramWebApp(): boolean {
+  return (
+    typeof window !== "undefined" && window.Telegram?.WebApp !== undefined
+  );
+}
+
+export type TelegramLoginEntry =
+  | { kind: "mini-app"; initData: string }
+  | { kind: "blocked-no-init-data" }
+  | { kind: "oidc" };
+
+/* Where a Telegram-login tap goes, as a pure function of the
+   two facts that decide it (kept pure so node tests can cover
+   it without a DOM): signed initData wins and logs in through
+   the Mini App exchange; inside Telegram with no initData the
+   tap is blocked with wording that names the right way in —
+   the OIDC authorize page cannot complete in that WebView, so
+   falling through to it is just a spinner; anywhere else the
+   OIDC redirect runs as before. */
+export function decideTelegramLoginEntry(
+  initData: string | null,
+  inTelegramWebApp: boolean,
+): TelegramLoginEntry {
+  if (initData) return { kind: "mini-app", initData };
+  if (inTelegramWebApp) return { kind: "blocked-no-init-data" };
+  return { kind: "oidc" };
+}
+
+/* Mini App login timeout: the exchange is one POST, but on a
+   stalled network it can hang while the button spins. 15
+   seconds bounds it; the caller maps the timeout error to
+   retry wording and the button becomes tappable again. */
+export const TELEGRAM_MINI_APP_LOGIN_TIMEOUT_MS = 15_000;
+
+export class TelegramMiniAppLoginTimeoutError extends Error {
+  constructor() {
+    super("telegram-mini-app-login-timeout");
+    this.name = "TelegramMiniAppLoginTimeoutError";
+  }
+}
+
+export function isTelegramMiniAppLoginTimeout(e: unknown): boolean {
+  return e instanceof TelegramMiniAppLoginTimeoutError;
+}
+
 /* Finishes a Mini App login: hands the raw initData to the server
    exchange and returns its response (settings + session token).
    The device session token is this phone's login from now on,
    exactly as with the OIDC flow. Server refusals propagate as
-   errors for the caller to map to user-facing wording. */
+   errors for the caller to map to user-facing wording; a fetch
+   that outlives the timeout surfaces as
+   TelegramMiniAppLoginTimeoutError instead of hanging. */
 export async function loginWithTelegramMiniApp(
   initData: string,
+  opts?: { timeoutMs?: number },
 ): Promise<ApiResponse<typeof api, "loginWithTelegramMiniApp">> {
-  const res = await api.loginWithTelegramMiniApp({ init_data: initData });
-  setSessionToken(res.session_token);
-  return res;
+  try {
+    const res = await api.loginWithTelegramMiniApp(
+      { init_data: initData },
+      {
+        signal: AbortSignal.timeout(
+          opts?.timeoutMs ?? TELEGRAM_MINI_APP_LOGIN_TIMEOUT_MS,
+        ),
+      },
+    );
+    setSessionToken(res.session_token);
+    return res;
+  } catch (e) {
+    if (
+      e instanceof DOMException &&
+      (e.name === "TimeoutError" || e.name === "AbortError")
+    ) {
+      throw new TelegramMiniAppLoginTimeoutError();
+    }
+    throw e;
+  }
 }
 
 /* The callback this deployment registers with @BotFather
