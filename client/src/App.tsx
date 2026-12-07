@@ -4,6 +4,7 @@ import { Glass } from "glisse";
 import { LiquidDock } from "./LiquidDock";
 import { setFailureNoticeText } from "./rpc";
 import { api } from "./api";
+import { useFriendRequests } from "./friend-requests";
 import {
   getUiLangPref,
   resolveUiLang,
@@ -229,6 +230,9 @@ export function App() {
   // entry: a logged-out visitor can only get in by registering or
   // logging in. Logged-in users never see this branch.
   const loggedOut = settings.data?.settings.logged_out !== false;
+  const friendAccount = loggedOut ? "" : settings.data?.settings.account_id ?? "";
+  const friendRequests = useFriendRequests(friendAccount);
+  const seenRequests = useRef<{ account: string; incoming: number; accepted: Set<number> } | null>(null);
 
   // ---- UI language (中越双语 + 跟随系统): once settings load,
   // seed the localStorage preference from the server's stored
@@ -285,6 +289,21 @@ export function App() {
   // red alert glyph; everything else keeps the green check.
   const notify = (msg: string, tone: "ok" | "error" = "ok") =>
     setToast({ msg, key: Date.now(), tone });
+
+  useEffect(() => {
+    if (!friendAccount || !friendRequests.data) return;
+    const inbox = friendRequests.data;
+    const incoming = Math.max(0, ...inbox.incoming.map((r) => r.id));
+    const accepted = new Set(inbox.outgoing.filter((r) => r.status === "accepted").map((r) => r.id));
+    const previous = seenRequests.current?.account === friendAccount ? seenRequests.current : null;
+    seenRequests.current = { account: friendAccount, incoming: Math.max(incoming, previous?.incoming ?? 0), accepted };
+    if (previous && [...accepted].some((id) => !previous.accepted.has(id))) {
+      void qc.invalidateQueries({ queryKey: ["contacts"] });
+    }
+    if (incoming && (!previous || incoming > previous.incoming)) {
+      notify(t("收到新的好友申请，去联系人查看"));
+    }
+  }, [friendAccount, friendRequests.data, qc]);
 
   // Aha moment (07): a first that only happens once — first
   // connected call, first successful translation, first contact.
@@ -657,7 +676,7 @@ export function App() {
             key={tab}
             className={`h-full ${tabDir === 1 ? "vt-tab-from-right" : "vt-tab-from-left"}`}
           >
-            {tab === "contacts" ? <ContactsPage nav={nav} /> : null}
+            {tab === "contacts" ? <ContactsPage nav={nav} friendRequests={friendRequests} /> : null}
             {tab === "calls" ? <CallsPage nav={nav} /> : null}
             {tab === "chats" ? <ChatsPage nav={nav} /> : null}
             {tab === "settings" ? (

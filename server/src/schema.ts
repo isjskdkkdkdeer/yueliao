@@ -24,6 +24,34 @@ export const contacts = sqliteTable("contacts", {
     .$defaultFn(() => new Date()),
 });
 
+/* Friend requests: one row per directed request. At most one
+   pending request per unordered pair — sendRequest checks both
+   directions first, and the unique index below makes the
+   same-direction insert atomic (onConflictDoNothing). Accepting
+   a request creates both owned contacts, not in application code
+   but in the migration's AFTER UPDATE trigger, so the status flip
+   and the two contact inserts land in one statement. */
+export const friendRequests = sqliteTable("friend_requests", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  senderAccountId: integer("sender_account_id").notNull(),
+  recipientAccountId: integer("recipient_account_id").notNull(),
+  // The name the sender typed for the recipient when sending the
+  // request; the sender's contact row (created by the trigger on
+  // accept) uses it, while the recipient's row uses the sender's
+  // profile name.
+  recipientAlias: text("recipient_alias").notNull().default(""),
+  status: text("status", { enum: ["pending", "accepted", "declined"] }).notNull().default("pending"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (t) => [
+  uniqueIndex("friend_requests_sender_recipient").on(t.senderAccountId, t.recipientAccountId),
+  index("friend_requests_recipient_status").on(t.recipientAccountId, t.status),
+]);
+
 export const conversations = sqliteTable("conversations", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   contactId: integer("contact_id")

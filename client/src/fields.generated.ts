@@ -26,6 +26,42 @@ export const FIELDS = {
       "maxLength": 128
     }
   },
+  "sendFriendRequest": {
+    "yueliao_id": {
+      "name": "yueliao_id",
+      "minLength": 1,
+      "required": true,
+      "maxLength": 20
+    },
+    "name": {
+      "name": "name",
+      "minLength": 1,
+      "required": true,
+      "maxLength": 40
+    },
+    "session_token": {
+      "name": "session_token"
+    }
+  },
+  "listFriendRequests": {
+    "session_token": {
+      "name": "session_token"
+    }
+  },
+  "respondFriendRequest": {
+    "id": {
+      "name": "id",
+      "type": "number",
+      "step": 1,
+      "required": true
+    },
+    "decision": {
+      "name": "decision"
+    },
+    "session_token": {
+      "name": "session_token"
+    }
+  },
   "addContact": {
     "name": {
       "name": "name",

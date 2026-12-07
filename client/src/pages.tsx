@@ -6,6 +6,7 @@ import { api } from "./api";
 import { getSessionToken } from "./session";
 import { t } from "./i18n";
 import { ahaClaim } from "./aha";
+import { FriendRequestsSheet, friendRequestsKey, type useFriendRequests } from "./friend-requests";
 import {
 Avatar,
 ConfirmSheet,
@@ -541,12 +542,10 @@ function ContactProfile({
    which is why adding a friend felt disconnected). */
 function AddFriendByIdForm({
   notify,
-  celebrate,
   onAdded,
   submitPrimary,
 }: {
   notify: (m: string, tone?: "ok" | "error") => void;
-  celebrate: (m: string) => void;
   onAdded: () => void;
   submitPrimary?: boolean;
 }) {
@@ -557,55 +556,37 @@ function AddFriendByIdForm({
   });
   const myId = settings.data?.settings.account_id ?? "";
 
-  // Add-by-ID: the other side sends me THEIR YueLiao ID; I type
-  // it here with the name they go by. The server verifies the ID
-  // against the accounts table — it must belong to a real
-  // account — and creates the friendship on BOTH sides, so the
-  // other side finds me in their contacts too. Server refusals
-  // (no such ID, already friends, my own ID, not signed in) are
-  // shown verbatim under the form. The form's state lives here,
-  // inside the sheet's children, so closing the sheet unmounts
-  // it and the next open starts clean instead of resurrecting
-  // the last attempt's ID, name and error.
   const [friendId, setFriendId] = useState("");
   const [friendName, setFriendName] = useState("");
   const [addError, setAddError] = useState("");
   const addFriend = useMutation({
     mutationFn: async () =>
-      await api.addFriendById({
+      await api.sendFriendRequest({
         yueliao_id: friendId.trim().toUpperCase(),
         name: friendName.trim(),
         session_token: getSessionToken(),
       }),
     onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: ["contacts"] });
-      if (res.already_friend) {
-        // Already friends: say so under the form, keep the sheet
-        // open — nothing was created and nothing needs closing.
-        setAddError(t("对方已经是你的联系人了"));
+      void qc.invalidateQueries({ queryKey: friendRequestsKey });
+      if (res.status !== "sent") {
+        setAddError(t({
+          already_pending: "已发过申请，请等待对方同意",
+          incoming_pending: "对方也申请加你，请到「好友申请」处理",
+          already_friends: "你们已经是好友",
+          try_later: "暂不能重复申请，请稍后再试",
+        }[res.status]));
         return;
       }
       onAdded();
-      // Same first-contact milestone as the form sheet: adding by
-      // ID is still adding your first friend.
-      void api
-        .listContacts({})
-        .then((r) => {
-          if (r.contacts.length === 1 && ahaClaim("contact")) {
-            celebrate(t("第一位联系人 — 点名字就能拨打双语电话"));
-          } else {
-            notify(t("已添加为联系人"));
-          }
-        })
-        .catch(() => notify(t("已添加为联系人")));
+      notify(t("好友申请已发送，等待对方同意"));
     },
     onError: (e) => {
       // The server's own refusal wording shows as-is; a transport
       // failure (no Chinese message to show) falls back to the
       // network wording.
-      const raw = e instanceof Error ? e.message : "";
+      const raw = e instanceof Error ? e.message.replace(/^action sendFriendRequest error: /, "") : "";
       setAddError(
-        /[一-鿿]/.test(raw) ? raw : t("添加失败，请检查网络后重试"),
+        /[一-鿿]/.test(raw) ? t(raw) : t("添加失败，请检查网络后重试"),
       );
     },
   });
@@ -635,12 +616,12 @@ function AddFriendByIdForm({
     <div>
       <p className="text-base font-medium text-[var(--text)]">{t("用对方的 ID 添加好友")}</p>
       <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">
-        {t("对方把他的越聊 ID 发给你后，填在这里就能把他加进联系人。")}
+        {t("输入对方的越聊 ID 发送申请，对方同意后才会成为好友。")}
       </p>
       <label className="mt-3 block">
         <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">{t("对方的越聊 ID")}</span>
         <input
-          {...FIELDS.addFriendById.yueliao_id}
+          {...FIELDS.sendFriendRequest.yueliao_id}
           aria-label={t("对方的越聊 ID")}
           value={friendId}
           onChange={(e) => setFriendId(e.target.value)}
@@ -653,7 +634,7 @@ function AddFriendByIdForm({
       <label className="mt-3 block">
         <span className="mb-1.5 block text-sm font-medium text-[var(--dim)]">{t("对方的名字")}</span>
         <input
-          {...FIELDS.addFriendById.name}
+          {...FIELDS.sendFriendRequest.name}
           aria-label={t("对方的名字")}
           value={friendName}
           onChange={(e) => setFriendName(e.target.value)}
@@ -677,7 +658,7 @@ function AddFriendByIdForm({
         }
         style={submitPrimary ? undefined : { borderWidth: "0.5px" }}
       >
-        {addFriend.isPending ? t("添加中…") : t("添加为联系人")}
+        {addFriend.isPending ? t("发送中…") : t("发送好友申请")}
       </button>
     </div>
   );
@@ -775,12 +756,10 @@ function InviteSheet({
   open,
   onClose,
   notify,
-  celebrate,
 }: {
   open: boolean;
   onClose: () => void;
   notify: (m: string, tone?: "ok" | "error") => void;
-  celebrate: (m: string) => void;
 }) {
   return (
     <Sheet open={open} onClose={onClose} title={t("邀请好友")}>
@@ -790,7 +769,7 @@ function InviteSheet({
         </p>
         <MyInviteBlock notify={notify} />
         <div className="vt-hairline" />
-        <AddFriendByIdForm notify={notify} celebrate={celebrate} onAdded={onClose} />
+        <AddFriendByIdForm notify={notify} onAdded={onClose} />
       </div>
     </Sheet>
   );
@@ -806,26 +785,24 @@ function AddFriendSheet({
   open,
   onClose,
   notify,
-  celebrate,
   onShareMine,
   onManualNew,
 }: {
   open: boolean;
   onClose: () => void;
   notify: (m: string, tone?: "ok" | "error") => void;
-  celebrate: (m: string) => void;
   onShareMine: () => void;
   onManualNew: () => void;
 }) {
   return (
     <Sheet open={open} onClose={onClose} title={t("添加好友")}>
       <div className="flex flex-col gap-3 pb-4">
-        <AddFriendByIdForm notify={notify} celebrate={celebrate} onAdded={onClose} submitPrimary />
+        <AddFriendByIdForm notify={notify} onAdded={onClose} submitPrimary />
         <div className="vt-hairline" />
         <div>
           <p className="text-base font-medium text-[var(--text)]">{t("让对方加你")}</p>
           <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">
-            {t("把你的越聊 ID 发给对方，对方用你的 ID 就能把你加为好友。")}
+            {t("把你的越聊 ID 发给对方，对方可以用它向你发送好友申请。")}
           </p>
           <button
             type="button"
@@ -855,7 +832,7 @@ function AddFriendSheet({
 
 const useContacts = () => useQuery({ queryKey: ["contacts"], queryFn: () => api.listContacts({ session_token: getSessionToken() }) });
 
-export function ContactsPage({ nav }: { nav: Nav }) {
+export function ContactsPage({ nav, friendRequests }: { nav: Nav; friendRequests: ReturnType<typeof useFriendRequests> }) {
   const qc = useQueryClient();
   const contacts = useContacts();
   const [query, setQuery] = useState("");
@@ -863,6 +840,7 @@ export function ContactsPage({ nav }: { nav: Nav }) {
   const [formOpen, setFormOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [requestsOpen, setRequestsOpen] = useState(false);
   const [editing, setEditing] = useState<Contact | null>(null);
   const [active, setActive] = useState<Contact | null>(null);
   const [origin, setOrigin] = useState<AvatarOrigin | null>(null);
@@ -986,6 +964,16 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         className="vt-search-field min-h-0 flex-1 overflow-y-auto pb-32"
         style={searchFocus ? { transform: "translateY(-66px)" } : undefined}
       >
+        {!searchFocus ? (
+          <button type="button" onClick={() => setRequestsOpen(true)}
+            className="vt-card mx-4 mb-2 flex min-h-[44px] w-[calc(100%-2rem)] items-center gap-2 rounded-2xl px-3.5 text-left text-sm font-medium">
+            <span aria-hidden="true" className="text-[var(--accent)]">{I.bell(17)}</span>
+            <span className="flex-1">{t("好友申请")}</span>
+            {friendRequests.data?.pending_count ? <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 tabular-nums text-[var(--accent)]"
+              aria-label={t("{count} 条待处理申请", { count: friendRequests.data.pending_count })}>{Math.min(99, friendRequests.data.pending_count)}{friendRequests.data.pending_count > 99 ? "+" : ""}</span> : null}
+            <span aria-hidden="true">{I.chevR(15)}</span>
+          </button>
+        ) : null}
         {/* The list below carries no key switch on search focus:
             remounting it threw away the scroll position; the FLIP
             hook already animates rows between filtered places. */}
@@ -1134,7 +1122,6 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         open={addOpen}
         onClose={() => setAddOpen(false)}
         notify={nav.notify}
-        celebrate={nav.celebrate}
         onShareMine={() => {
           setAddOpen(false);
           setInviteOpen(true);
@@ -1146,7 +1133,8 @@ export function ContactsPage({ nav }: { nav: Nav }) {
         }}
       />
 
-      <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} notify={nav.notify} celebrate={nav.celebrate} />
+      <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} notify={nav.notify} />
+      <FriendRequestsSheet open={requestsOpen} close={() => setRequestsOpen(false)} requests={friendRequests} notify={nav.notify} />
     </div>
   );
 }

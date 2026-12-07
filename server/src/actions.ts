@@ -14,6 +14,7 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { AccessToken } from "livekit-server-sdk";
 import { privileged } from "./privileged.contract.js";
 import * as schema from "./schema.js";
+import { friendRequestState, inboxOut, listRequests, requestResult, respondToRequest, sendRequest } from "./friend-requests.js";
 import { hashCode, hashPassword, hashSessionToken, hexEqual, randomCode, randomHex, verifyPassword } from "./credentials.js";
 import { activeRoomName, callSignalStatus, readParticipantSignal, RING_WINDOW_MS, signalIdArgs, signalParticipants, signalSession } from "./call-lifecycle.js";
 
@@ -1078,6 +1079,75 @@ export const Actions = {
       if (!created) throw new Error("添加失败，请稍后重试");
       ctx.invalidateQueries();
       return { contact: toOut(created), already_friend: newContact.length === 0 };
+    },
+  }),
+
+  sendFriendRequest: defineAction({
+    description:
+      "Sends a friend request by YueLiao ID: the ID is verified against the accounts table (it must belong to a real account, and not to the caller), then a pending request is created — one per pair. The other side accepts it from the friend-requests sheet; only then do both sides get each other as contacts (via the migration trigger).",
+    request: z.object({
+      yueliao_id: z.string().trim().min(1).max(20),
+      name: z.string().trim().min(1).max(40),
+      session_token: z.string().optional(),
+    }),
+    response: requestResult,
+    privileged: [privileged.livekitEnvCreds],
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      // Pure 9-digit IDs are the current form; the legacy VT
+      // prefix is stripped so an old shared ID still resolves.
+      const targetId = normalizeYueliaoId(args.yueliao_id);
+      if (!/^\d{9}$/.test(targetId)) {
+        throw new Error("越聊 ID 格式不对：应为 9 位数字");
+      }
+      const settings = await readSettings(ctx, args.session_token);
+      const me = await resolveSessionAccount(ctx, args.session_token);
+      if (!me || settings.logged_out) {
+        throw new Error("请先登录越聊账号，再用 ID 添加好友");
+      }
+      const myId = await ensureAccountYueliaoId(ctx, me);
+      if (targetId === myId) throw new Error("这是你自己的 ID");
+      const [target] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.yueliaoId, targetId))
+        .limit(1);
+      if (!target) throw new Error("该越聊 ID 不存在，请确认后重试");
+      const result = await sendRequest(ctx, me, target, myId, targetId, args.name);
+      ctx.invalidateQueries();
+      return result;
+    },
+  }),
+
+  listFriendRequests: defineAction({
+    description:
+      "Lists the authenticated account's friend requests: incoming pending requests and outgoing requests, with the pending count.",
+    request: z.object({
+      session_token: z.string().optional(),
+    }),
+    response: inboxOut,
+    privileged: [privileged.livekitEnvCreds],
+    async handler(ctx, args) {
+      const owner = await requireSessionAccount(ctx, args.session_token);
+      return listRequests(ctx, owner.id);
+    },
+  }),
+
+  respondFriendRequest: defineAction({
+    description:
+      "Accepts or declines a friend request addressed to the authenticated account. Accepting flips the status and the migration trigger inserts both owned contacts; declining only changes the status.",
+    request: z.object({
+      id: z.number().int(),
+      decision: z.enum(["accepted", "declined"]),
+      session_token: z.string().optional(),
+    }),
+    response: z.object({ status: friendRequestState }),
+    privileged: [privileged.livekitEnvCreds],
+    async handler(ctx, args) {
+      const me = await requireSessionAccount(ctx, args.session_token);
+      const result = await respondToRequest(ctx, me.id, args.id, args.decision);
+      ctx.invalidateQueries();
+      return result;
     },
   }),
 
