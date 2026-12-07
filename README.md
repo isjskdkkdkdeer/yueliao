@@ -36,7 +36,8 @@ npm start
 - 同源网页通过 `POST /actions` 发送 `{action,args,actionCallId}`，通常返回 `{data}` 或 `{error,code,requestId}`。部署时同域代理前端和 /actions，不另开放跨域 RPC。
 - 浏览器会话使用 HttpOnly Cookie。自建 API 客户端如需返回 JSON bearer token，仅非浏览器的登录请求可明确发送 `X-YueLiao-Token-Transport: bearer`，之后用 `Authorization: Bearer …`，且不带浏览器 Cookie。
 - `GET /api/health` 在数据库迁移验证成功、服务已启动后返回版本、构建标识及 clientBuilt。它不是供应商的健康检查。
-- `DB_PATH` 建议绝对路径，生产数据放在持久卷，不随发布替换。默认是 `server/data/yueliao.db`。迁移历史分歧会阻止启动；不要改数据库或 journal 伪造通过。
+- `DB_PATH` 建议绝对路径，生产数据放在持久卷，不随发布替换。生产（Nodaroo 启动器）用 `/home/container/data/yueliao.db`，首次切换时启动器把旧发布树内的库复制过去（复制，不移动、不删除旧文件）；本地默认是 `server/data/yueliao.db`。迁移历史分歧会阻止启动；不要改数据库或 journal 伪造通过。
+- 服务器启动器（Nodaroo 根目录 `index.js`，不在本仓库内）：每次部署先把数据库与 `.env` 备份到发布树外的带时间戳目录并校验可读；构建在临时目录进行，健康检查通过后才切换新版，构建或健康检查失败自动回滚到上一版；MT3 预检失败不再整站停机——无 MT3 时以云端通道模式启动并在后台重试接回，仅当所有翻译通道都不可用时才拒绝启动；经 Cloudflare Tunnel 接入时 `TRUST_PROXY_HOPS=1`。
 - 历史上不能确定归属的旧联系人、消息等数据不得自动归给最后登录的账号。升级前备份，有归属问题走独立人工恢复流程。
 
 ## 维护
