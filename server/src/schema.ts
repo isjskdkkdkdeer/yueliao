@@ -1,4 +1,5 @@
-import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { check, index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const accountSettings = sqliteTable("account_settings", {
   accountId: integer("account_id").notNull(),
@@ -27,19 +28,24 @@ export const contacts = sqliteTable("contacts", {
 /* Friend requests: one row per directed request. At most one
    pending request per unordered pair — sendRequest checks both
    directions first, and the unique index below makes the
-   same-direction insert atomic (onConflictDoNothing). Accepting
-   a request creates both owned contacts, not in application code
-   but in the migration's AFTER UPDATE trigger, so the status flip
-   and the two contact inserts land in one statement. */
+   concurrent insert atomic (onConflictDoNothing): it is keyed on
+   the unordered pair (min/max of the two account ids) and only
+   covers pending rows, so a declined request does not block a
+   later re-request. Accepting a request creates both owned
+   contacts, not in application code but in the migration's AFTER
+   UPDATE trigger, so the status flip and the two contact inserts
+   land in one statement. */
 export const friendRequests = sqliteTable("friend_requests", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  senderAccountId: integer("sender_account_id").notNull(),
-  recipientAccountId: integer("recipient_account_id").notNull(),
+  senderAccountId: integer("sender_account_id").notNull()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  recipientAccountId: integer("recipient_account_id").notNull()
+    .references(() => accounts.id, { onDelete: "cascade" }),
   // The name the sender typed for the recipient when sending the
   // request; the sender's contact row (created by the trigger on
   // accept) uses it, while the recipient's row uses the sender's
   // profile name.
-  recipientAlias: text("recipient_alias").notNull().default(""),
+  recipientAlias: text("recipient_alias").notNull(),
   status: text("status", { enum: ["pending", "accepted", "declined"] }).notNull().default("pending"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
@@ -48,8 +54,12 @@ export const friendRequests = sqliteTable("friend_requests", {
     .notNull()
     .$defaultFn(() => new Date()),
 }, (t) => [
-  uniqueIndex("friend_requests_sender_recipient").on(t.senderAccountId, t.recipientAccountId),
-  index("friend_requests_recipient_status").on(t.recipientAccountId, t.status),
+  uniqueIndex("friend_requests_pending_pair")
+    .on(sql`min(${t.senderAccountId}, ${t.recipientAccountId})`, sql`max(${t.senderAccountId}, ${t.recipientAccountId})`)
+    .where(sql`${t.status} = 'pending'`),
+  index("friend_requests_recipient_status").on(t.recipientAccountId, t.status, t.id),
+  index("friend_requests_sender_updated").on(t.senderAccountId, t.updatedAt),
+  check("friend_requests_sender_ne_recipient", sql`${t.senderAccountId} <> ${t.recipientAccountId}`),
 ]);
 
 export const conversations = sqliteTable("conversations", {
@@ -201,6 +211,13 @@ export const accounts = sqliteTable("accounts", {
   profileName: text("profile_name").notNull().default(""),
   profilePicture: text("profile_picture").notNull().default(""),
   telegramUsername: text("telegram_username").notNull().default(""),
+  // The Telegram user's numeric ID for the Mini App identity
+  // (0021_telegram_mini_identity): the Mini App passes this ID,
+  // and the unique index is what binds one Telegram user to one
+  // YueLiao account. Nullable so accounts created before this
+  // column existed stay valid; SQLite unique indexes admit any
+  // number of NULLs, so unbound rows never collide.
+  telegramUserId: text("telegram_user_id").unique(),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
